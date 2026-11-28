@@ -5,6 +5,7 @@ import { assertManualAcceptanceMerge, requireAcceptance } from "./openspec-accep
 import { parseAssociationRepair } from "./openspec-association-repair.mjs";
 import { parseConditionalAcceptance, verifyConditionalAcceptance } from "./openspec-delivery-policy.mjs";
 import { targetBranch } from "./delivery-target.mjs";
+import { classifySpecBase, replaySpecSnapshot } from "./spec-base-impact.mjs";
 
 export function createArchiveReader({ repository, token, fetchImpl = fetch, apiUrl = "https://api.github.com", deadline = Infinity }) {
   if (!/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(repository)) throw archiveFailure("repository-identity");
@@ -74,7 +75,6 @@ export async function inspectVersion3DeliverySnapshot(reader, pull, implementati
   const manifestText = (await snapshot.blob(implementation.acceptanceManifest))?.toString();
   requireAcceptance(manifestText, "delivery-manifest-missing");
   const manifest = parseConditionalAcceptance(manifestText);
-  requireAcceptance(manifest.specBaseSha === pull.base?.sha, "delivery-target-stale");
   const contentPaths = archivePaths.filter(path => path !== implementation.acceptanceManifest);
   const archiveEntries = await snapshotBytes(snapshot, contentPaths);
   const evidenceEntries = archiveEntries.filter(([path]) => /(?:^|\/)(?:evidence\/|implementation-evidence\.md$)/.test(path));
@@ -104,6 +104,19 @@ export async function inspectVersion3DeliverySnapshot(reader, pull, implementati
   "association-repair-corrective");
   const retiredSpecPaths = [...retired].map(capability => `openspec/specs/${capability}/spec.md`);
   return { snapshot, manifest, archiveEntries, specEntries, retiredSpecPaths, evidenceEntries, tasksBytes, scenarios, associationRepair, ...verified };
+}
+
+/** Head integrity is verified first; this classifier then proves whether base advancement matters. */
+export async function inspectDeliveryBaseImpact(reader, pull, implementation, value, { targetSha = pull.base.sha } = {}) {
+  const cache = new Map([[pull.head.sha, value.snapshot]]);
+  const snapshot = sha => {
+    if (!cache.has(sha)) cache.set(sha, snapshotOpenSpec(reader, sha));
+    return cache.get(sha);
+  };
+  return await classifySpecBase({ baseline: value.manifest.specBaseSha, target: targetSha, head: pull.head.sha,
+    change: implementation.change, archive: implementation.archive, ancestor: reader.ancestor, snapshot,
+    replay: options => replaySpecSnapshot({ ...options, body: pull.body, implementation, repository: reader.repository,
+      number: pull.number, targetSha }) });
 }
 
 async function verifyAssociationRepairSource(reader, correctivePull, record) {
@@ -140,10 +153,14 @@ export async function validateVersion3Candidate(reader, number) {
     && pull.base?.repo?.full_name === reader.repository && pull.head?.repo?.full_name === reader.repository
     && SHA.test(pull.base?.sha ?? "") && SHA.test(pull.head?.sha ?? "")
     && files.length > 0 && files.length === pull.changed_files, "delivery-candidate-identity");
-  const target = await reader.get(`${reader.prefix}/git/ref/heads/${targetBranch()}`);
-  requireAcceptance(target.object?.sha === pull.base.sha, "delivery-target-stale");
-  await reader.ancestor(pull.base.sha, pull.head.sha);
+  const targetPath = `${reader.prefix}/git/ref/heads/${targetBranch()}`;
+  const target = await reader.get(targetPath);
+  const targetSha = target.object?.sha;
+  requireAcceptance(SHA.test(targetSha ?? ""), "delivery-target-identity");
   const value = await inspectVersion3DeliverySnapshot(reader, pull, implementation, pull.head.sha);
+  // The PR API base can be historical; classify and replay against this trusted canonical snapshot instead.
+  const impact = await inspectDeliveryBaseImpact(reader, pull, implementation, value, { targetSha });
+  requireAcceptance(impact.disposition === "valid", "delivery-spec-base-invalidated");
   await verifyAssociationRepairSource(reader, pull, value.associationRepair);
   const changed = new Set(files.flatMap(file => [file.filename, ...(file.status === "renamed" ? [file.previous_filename] : [])]));
   requireAcceptance(value.archiveEntries.every(([path]) => changed.has(path)) && changed.has(implementation.acceptanceManifest),
@@ -164,7 +181,10 @@ export async function validateVersion3Candidate(reader, number) {
     }
     if (path.startsWith("openspec/specs/") && !specPaths.has(path)) throw archiveFailure("delivery-unexpected-openspec-path", path);
   }
-  return { disposition: "ready-for-maintainer-integration", pull, implementation, targetSha: target.object.sha, ...value };
+  // A historical PR base is allowed, but a target that moves during validation is not certified.
+  const currentTarget = await reader.get(targetPath);
+  requireAcceptance(currentTarget.object?.sha === targetSha, "delivery-target-stale");
+  return { disposition: "ready-for-maintainer-integration", pull, implementation, targetSha, ...value };
 }
 
 export async function findImplementationValidation(reader, pull) {

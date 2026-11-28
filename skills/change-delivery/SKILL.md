@@ -141,8 +141,10 @@ or caller migration is needed.
 
 1. **Build:** make the change, run only the tests for what you touched, and push. No full local test suite.
 2. **Report immediately after pushing:** CI and the review start together. Do not wait for CI or bot completion
-   to hand off. Include worktree path, branch, exact commit, change, PR, behavior, known gaps, targeted commands
-   and results, and one command the maintainer can run. Plan handoff still stops for approval.
+   to hand off. Read `delivery base-health --repo owner/name` once before the final push and include that exact default-head
+   snapshot (passing/failing/pending/missing/unknown and run links) in the report; do not poll. A green PR is not proof of green main.
+   Include worktree path, branch, exact commit, change, PR, behavior, known gaps, targeted commands and results,
+   and one command the maintainer can run. Plan handoff still stops for approval.
 3. **One combined fix round:** collect CI failures and review findings together, fix the blocking items in the
    same PR, run only the relevant tests and push once. Do not weaken tests or checks. Keep one concern per PR.
 4. **Approval:** approved means the review approved that commit and CI is green on that same commit. Pending
@@ -203,9 +205,9 @@ Do not run it or any live label apply/prune without separate named-repository au
 - Complete old cleanup before replacement. Use one owner per PR or retain the label until that owner's last
   local reviewer ends; plain labels cannot coordinate independent overlapping controllers.
 - All three labels are advisory, never required checks or merge gates; absence is not approval. A retained
-  verdict does not guarantee later commits were reviewed. Closed/merged cleanup removes Build and Review
-  current/historical assignments; Approved stays as the record, including its aliases. No verdict is added;
-  unrelated labels remain untouched. A reopened PR keeps that record until the next review sets one;
+  verdict does not guarantee later commits were reviewed. Closed/merged cleanup removes all three managed roles'
+  current/historical assignments, including Approved and its aliases. No verdict is added;
+  unrelated labels remain untouched. A reopened PR waits until the next review sets one;
   removed assignments are not restored.
   Retain crew PR #7's lifecycle limits: no lease, heartbeat, timed crash expiry or automatic historical sweep. A lost runner
   may leave an open PR labeled until recovery or a person clears it. Crew integration is separate work in crew.
@@ -225,7 +227,7 @@ current/historical name, bot or person. It reads fresh assignments and ranks eac
 Ignore `unlabeled` events entirely when choosing the survivor. One assigned name missing an addition is oldest;
 two or more missing additions fail closed with a warning and no writes. Do not borrow another alias's history.
 It only removes conflicting managed assignments, never adds/restores labels or changes unrelated labels.
-Closed/merged PRs are no-ops; closure cleanup owns them. The existing opt-out applies before token minting or API reads.
+Closed/merged PRs use the shared all-role closure cleanup, including late additions after close. The existing opt-out applies before token minting or API reads.
 The per-PR multi-pending queue serializes this writer; history delays/API failures, queue overflow/cancellation and
 the non-atomic read/DELETE race remain best-effort limits, not a cross-controller lock or timed recovery guarantee.
 Adopt the separate `templates/review-labels-caller.yml` as `.github/workflows/review-labels.yml`, triggered by
@@ -236,7 +238,11 @@ check is published. Public repositories also authorize the new caller path in th
 no policy change or apply is automatic. See `docs/delivery-labels.md` for exact caller files and named-repository
 consent requirements. The earlier xrbuild CI label subscription was repaired separately; never reintroduce it.
 
-Historical recovery is manual-only: `delivery labels-sweep --repo owner/name` reports managed current/historical
+Closure cleanup needs no update for moving-main delivery callers already forwarding `closed`; pinned callers
+update the workflow ref and matching `tools_ref`. Late-addition recovery requires the separate label caller above.
+Optional manual dispatch uses `templates/review-label-sweep-caller.yml` as `.github/workflows/review-label-sweep.yml`,
+with `apply: false` by default. Only separately authorized `apply: true` removes all managed roles, including Approved aliases.
+Never dispatch a sweep as part of implementation. Historical recovery is manual-only: `delivery labels-sweep --repo owner/name` reports managed current/historical
 assignments on closed/merged PRs, read-only by default. Inspect a fresh report and obtain separate named-repository
 authorization before `delivery labels-sweep --repo owner/name --apply`; never run it automatically or as part of
 implementation. It uses the signed-in credential, paginates PRs/assignments, checks current closure before each
@@ -251,6 +257,19 @@ See `docs/delivery-labels.md` in MyWorkflows for the complete manifest/API, tran
 The maintainer merges, or arms auto-merge. An agent merges only when the maintainer explicitly asks, in the
 current conversation, to merge one identified PR. That request is one-shot: it is not remembered, and green CI
 or an earlier approval is not a request.
+
+Before merge preparation, read `delivery base-health --repo owner/name` once and report any failing, pending, missing or
+unknown default-head test evidence to the maintainer. This is advisory, not a new required check or permission to bypass
+protection. Two green PRs can break main together without strict checks; default-branch push CI is the fallback, not a
+pre-merge guarantee. Existing delivery summaries may report unknown if caller read permissions are insufficient.
+
+`delivery fast-merge --repo owner/name` reports effective/classic protection drift and exact strict-bit proposals, read-only.
+It has no apply mode. Never change settings without explicit consent naming each repository and exact change. A strict
+rule is a configuration blocker, not a reason to update a clean ready branch. Independent base advancement must preserve
+ready heads, finalized metadata and existing checks; only actual conflicts or invalidated spec state justify repair.
+Do not add overlap-driven reruns or merge the base just to refresh provenance. Unknown ancestry/spec evidence blocks/defer,
+never silently authorizes branch rewrites. Adopters tracking main receive shared logic on their next event; settings stay
+separately managed. Pinned adopters update the reusable workflow reference and matching tools_ref together.
 
 Immediately before merging, re-read the PR and require: open, not draft, into the default branch, mergeable,
 every required check successful on the current head, and that head finalized if it links a change. Then:
