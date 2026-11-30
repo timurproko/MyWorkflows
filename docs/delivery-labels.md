@@ -4,13 +4,13 @@
 
 `labels/base.json` publishes the accepted contract. Its version-1 `labels` object has these **permanently stable keys**; display names are editable data:
 
-| Key | Initial GitHub name | Color | Previous names |
+| Key | GitHub name | Color | Previous names |
 | --- | --- | --- | --- |
-| `under-review` | 🤖 Review | `840479` | 🤖 Under review |
-| `review-approved` | 🤖 Approved | `1a7f37` | none |
-| `review-changes-needed` | 🤖 Build | `9a6700` | 🤖 Rework, 🤖 Changes needed |
+| `under-review` | Review | `840479` | 🤖 Review, 🤖 Under review |
+| `review-approved` | Approved | `1a7f37` | 🤖 Approved |
+| `review-changes-needed` | Build | `9a6700` | 🤖 Build, 🤖 Rework, 🤖 Changes needed |
 
-The table and JSON example are fixed bootstrap examples, not a second current palette: routine UI edits update only the published manifest and do not require guidance edits. Initially each has an empty description. Initial names start with U+1F916 and one ordinary space, without a variation selector. Future valid UI edits **may remove the robot prefix**: never infer a role from spelling, colour or emoji. The reference is the managed labels on the **timurproko/MyWorkflows GitHub Labels page**, not labels with coincidentally matching names elsewhere.
+The table and JSON example are fixed bootstrap examples, not a second current palette: routine UI edits update only the published manifest and do not require guidance edits. Each has an empty description. Current names are plain text: the earlier names started with U+1F916 and one ordinary space, without a variation selector, and remain `previousNames` so consumer sync renames those definitions in place with their assignments. Valid names **may omit the robot prefix**: never infer a role from spelling, colour or emoji. The reference is the managed labels on the **timurproko/MyWorkflows GitHub Labels page**, not labels with coincidentally matching names elsewhere.
 
 Each entry has this shape (all three keys are present):
 
