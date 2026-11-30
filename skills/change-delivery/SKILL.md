@@ -166,14 +166,14 @@ The calling repository's `DELIVERY_LABELS_ENABLED=false` opts out of all three a
 trimming). Unset, empty, `true` and any other value remain enabled. Do not create or change review labels when opted out.
 `labels/base.json` publishes version 1 with three permanently stable role keys, editable names and `previousNames` arrays:
 
-| Key | Initial name | Color | Previous names |
+| Key | Name | Color | Previous names |
 | --- | --- | --- | --- |
-| `under-review` | 🤖 Review | `840479` | 🤖 Under review |
-| `review-approved` | 🤖 Approved | `1a7f37` | none |
-| `review-changes-needed` | 🤖 Build | `9a6700` | 🤖 Rework, 🤖 Changes needed |
+| `under-review` | Review | `840479` | 🤖 Review, 🤖 Under review |
+| `review-approved` | Approved | `1a7f37` | 🤖 Approved |
+| `review-changes-needed` | Build | `9a6700` | 🤖 Build, 🤖 Rework, 🤖 Changes needed |
 
-Initially each has an empty description, U+1F916 and one ordinary space, with no variation selector.
-Future valid names can omit the robot prefix. Never identify a role from a display name. MyWorkflows' GitHub
+Each has an empty description. Names are plain text; the earlier names began with U+1F916 and one ordinary space,
+with no variation selector, and stay previous names. Valid names can omit the robot prefix. Never identify a role from a display name. MyWorkflows' GitHub
 Labels page is the reference, tied to each key by its source GitHub id/node id. Valid UI edits are published
 through a protected manifest-update bot PR which the person merges, then consumers sync on their next delivery event.
 Created/unmanaged labels are not adopted; a deleted reference warns, never deletes consumers or silently rebinds identities.

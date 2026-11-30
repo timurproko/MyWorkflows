@@ -71,13 +71,14 @@ optional override described below.
 
 `labels/base.json` publishes three permanently stable role keys and their editable names/history:
 
-| Key | Initial name | Color | Previous names |
+| Key | Name | Color | Previous names |
 | --- | --- | --- | --- |
-| `under-review` | 🤖 Review | `840479` | 🤖 Under review |
-| `review-approved` | 🤖 Approved | `1a7f37` | none |
-| `review-changes-needed` | 🤖 Build | `9a6700` | 🤖 Rework, 🤖 Changes needed |
+| `under-review` | Review | `840479` | 🤖 Review, 🤖 Under review |
+| `review-approved` | Approved | `1a7f37` | 🤖 Approved |
+| `review-changes-needed` | Build | `9a6700` | 🤖 Build, 🤖 Rework, 🤖 Changes needed |
 
-Initially each has an empty description; names start with U+1F916 and one ordinary space, without a variation selector.
+Each has an empty description. Names are plain text; the earlier names started with U+1F916 and one ordinary space,
+without a variation selector, and stay as previous names so sync renames those definitions in place.
 The reference is these managed labels on **MyWorkflows' GitHub Labels page**, bound by GitHub id/node id.
 UI edits create a validated manifest-update bot PR; the person merges it through normal protection.
 Created/unmanaged labels are not adopted and deleting a reference never deletes consumers. Future valid names
