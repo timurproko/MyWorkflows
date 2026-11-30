@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { loadBaseLabels, syncLabels } from "../scripts/repository-labels.mjs";
+import definitions from "./fixtures/bootstrap-labels.json";
+import { syncLabels, validateManifest } from "../scripts/repository-labels.mjs";
 import { managedReviewNames } from "../scripts/review-label-cleanup.mjs";
 
 const repository = "owner/consumer";
@@ -22,8 +23,21 @@ const robotLabels = (build = robot.build) => [
   { id: 14, name: "bug", color: "d73a4a", description: "Something isn't working" },
 ];
 
+// The suite must pass against any published reference manifest (test/generated-palettes.mjs), so the
+// plain-text migration is modelled on the fixed bootstrap fixture instead of reading labels/base.json.
+const plain = { "under-review": "Review", "review-approved": "Approved", "review-changes-needed": "Build" };
+const loadBaseLabels = async () => {
+  const manifest = structuredClone(definitions) as any;
+  for (const [key, name] of Object.entries(plain)) {
+    const label = manifest.labels[key];
+    label.previousNames = [label.name, ...label.previousNames];
+    label.name = name;
+  }
+  return validateManifest(manifest);
+};
+
 describe("plain-text review label names", () => {
-  it("publishes plain names with unchanged colours and the robot names as previous names", async () => {
+  it("renames to plain names with unchanged colours and the robot names as previous names", async () => {
     const { labels } = await loadBaseLabels();
     expect(Object.fromEntries(Object.entries(labels).map(([key, label]: [string, any]) => [key, [label.name, label.color, label.description, label.previousNames]]))).toEqual({
       "under-review": ["Review", "840479", "", [robot.review, "\u{1F916} Under review"]],

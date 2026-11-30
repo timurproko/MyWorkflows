@@ -71,12 +71,15 @@ after that bot PR merges. Consumers are unaffected.
 
 ## Consumers outside this repository (no change here)
 
-- **timurproko/crew** (`crew.mjs` `REVIEW_ROLES`/`reviewLabels`, used by review start, verdict, rework, check and
-  abandon hooks; `crew land` and `crew status` do not read labels): fetches `labels/base.json` per hook and matches
-  exact `name` plus `previousNames`, so it follows the new manifest with no change and still removes icon labels.
-  Its built-in fallback (manifest read fails or exceeds 2 s) still uses `🤖 Review`, `🤖 Approved`, `🤖 Rework`;
-  after the rename an add by that name would recreate an icon label. Follow-up in crew: fallback names `Review`,
-  `Approved`, `Build` with the icon names (including `🤖 Build`) as previous names, plus its test fixtures and README.
+- **timurproko/crew** (`crew.mjs` `REVIEW_ROLES`/`reviewLabels`, used by review start, verdict, rework and abandon
+  hooks, and by `crew land` for plain tasks through `reviewLabels(..., 'check')` from `cmdLand`): fetches
+  `labels/base.json` per hook and matches exact `name` plus `previousNames`, so it follows the new manifest with no
+  change and still recognises and removes icon labels. Its built-in fallback (manifest read fails or exceeds 2 s)
+  still uses `🤖 Review`, `🤖 Approved`, `🤖 Rework` with only the older icon aliases. It GETs a definition before
+  adding it and warns on 404, so it does not recreate an icon label; the real risk is that while falling back it
+  cannot recognise or clear plain-named assignments and cannot set a missing stage. Follow-up in crew: fallback names
+  `Review`, `Approved`, `Build` with the icon names (including `🤖 Build`) as previous names, plus its test fixtures
+  and README.
 - **timurproko/herdr-app** (`src/plugins/git/mod/pulls.js` `MANAGED_STAGES`/`pullStage`/`stageLabels`, stage chip
   captions `Review`, `Approved`, `Build N` in `main.js`): hard-coded snapshot that matches each plain name and
   alias with or without the `🤖 ` prefix, so it keeps working and the stage chip already shows plain text; raw
