@@ -20,6 +20,20 @@ export function reportResult(result, log = console.log) {
   return status.exitCode;
 }
 
+export async function writeDeliverySummary(number, result, environment = process.env, { dryRun = false } = {}) {
+  if (environment.GITHUB_STEP_SUMMARY) {
+    await appendFile(environment.GITHUB_STEP_SUMMARY, `## OpenSpec finalization${dryRun ? " audit" : ""}\n${deliverySummary(number, result)}\n`);
+  }
+}
+
+/** Thrown failures always stay failures, including incomplete tasks on ready-PR finalization. */
+export async function reportFailure(error, environment = process.env, log = console.error) {
+  const result = { disposition: "failed", reason: typeof error?.archiveCode === "string" ? error.archiveCode : "internal-error",
+    ...(error?.archiveDetail ? { detail: error.archiveDetail } : {}) };
+  await writeDeliverySummary("unknown", result, environment);
+  return reportResult(result, log);
+}
+
 export async function main(args = process.argv.slice(2), environment = process.env) {
   const { values } = parseArgs({ args, options: { pr: { type: "string" }, "dry-run": { type: "boolean" } } });
   if (!/^[1-9]\d*$/.test(values.pr ?? "")) throw archiveFailure("implementation-pr");
@@ -52,18 +66,14 @@ export async function main(args = process.argv.slice(2), environment = process.e
         toolRoot: resolve(root, "node_modules/@fission-ai/openspec") });
     } finally { await publisher.close().catch(() => { /* Security: token expiry remains the final bound. */ }); }
   }
-  if (environment.GITHUB_STEP_SUMMARY) {
-    await appendFile(environment.GITHUB_STEP_SUMMARY, `## OpenSpec finalization${dryRun ? " audit" : ""}\n${deliverySummary(number, result)}\n`);
-  }
+  await writeDeliverySummary(number, result, environment, { dryRun });
   return result;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   main().then(value => { process.exitCode = reportResult(value); }).catch(async error => {
-    const code = error.archiveCode ?? "internal-error";
-    const detail = error.archiveDetail ? `: ${error.archiveDetail}` : "";
-    console.error(`OpenSpec finalization blocked: ${code}${detail}`);
-    if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, `## OpenSpec finalization\n- blocked: \`${code}${detail}\`; nothing was pushed\n`);
+    // Set failure before summary I/O as even a broken summary destination must not turn a refusal green.
     process.exitCode = 1;
+    await reportFailure(error);
   });
 }

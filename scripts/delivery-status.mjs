@@ -14,6 +14,74 @@ const WAITING = new Map([
 const COUNTED = new Set(["draft", "draft-implementation-progress-incomplete", "draft-tasks-incomplete"]);
 const SUCCESS = new Set(["promoted", "finalized", "refinalized", "already-finalized", "body-updated", "would-reconcile"]);
 
+// Exact code groups, not prefix-based success rules. Bare codes cover thrown ready-finalization failures too.
+const REPAIRS = new Map();
+function repair(codes, action) {
+  for (const code of codes.split(" ")) REPAIRS.set(code, action);
+}
+repair("malformed-metadata metadata-object metadata-fields metadata-size metadata-label metadata-unclosed metadata-duplicate metadata-json metadata-duplicate-key implementation-identity delivery-paths delivery-head specification-pr archive-task-map",
+  "Repair the delivery Automation JSON/fence to its schema and run delivery check-body before pushing again.");
+repair("implementation-progress-missing implementation-progress-legacy-draft",
+  "Add a valid Implementation outcome checklist and run delivery check-body.");
+repair("implementation-progress-duplicate-section implementation-progress-count implementation-progress-item implementation-progress-duplicate implementation-progress-generic implementation-progress-validation",
+  "Repair Implementation to one section of distinct delivered-outcome checkboxes and run delivery check-body.");
+repair("acceptance-checklist-body", "Repair the body encoding/size and run delivery check-body.");
+repair("acceptance-checklist-missing acceptance-checklist-duplicate-section acceptance-checklist-section acceptance-checklist-count acceptance-checklist-item acceptance-checklist-duplicate acceptance-checklist-generic",
+  "Repair Acceptance to one section of 1–10 distinct plain delivered-behavior bullets and run delivery check-body.");
+repair("acceptance-layout-phase acceptance-layout-sections acceptance-layout-proposal acceptance-layout-automation acceptance-version",
+  "Restore the shared Proposal/Implementation/Acceptance/Automation body format and run delivery check-body.");
+repair("missing-implementation-association", "Link the carried OpenSpec change in Automation before promotion.");
+repair("delivery-change-count delivery-change-association",
+  "Carry exactly one OpenSpec change matching Automation; split multiple changes into separate PRs.");
+repair("active-change-path association-diff-identity association-diff",
+  "Repair change paths or restore complete trustworthy PR-diff evidence, then rerun delivery.");
+repair("delivery-target-stale",
+  "Reconcile the unfinished delivery with the current default branch and rerun delivery; never refresh a clean ready head just for provenance.");
+repair("delivery-tasks-missing", "Restore the linked change's tasks.md before rerunning delivery.");
+repair("task-in-fence task-format task-identities task-designation task-designation-continuation",
+  "Repair numbered task checkboxes/designations in tasks.md and rerun pinned validation.");
+repair("tasks-incomplete", "Complete the linked change's open tasks before rerunning finalization.");
+repair("implementation-progress-incomplete", "Complete the open Implementation outcomes before rerunning finalization.");
+repair("artifacts-incomplete", "Supply the missing required planning artifacts and rerun pinned validation.");
+repair("delivery-artifact-missing delta-missing delta-path delivery-spec-missing delivery-content-missing",
+  "Restore the named linked-change artifact/spec or correct its path, then rerun pinned validation.");
+repair("openspec-operation",
+  "Fix the reported OpenSpec diagnostic, rerun delivery openspec validate with --type change --strict --no-interactive, then rerun delivery.");
+repair("openspec-version", "Refresh the trusted installation to the shared pinned OpenSpec version before rerunning delivery.");
+repair("delivery-specs-diverged", "Restore canonical specs to the target baseline and express the change in deltas before rerunning delivery.");
+repair("delivery-spec-base-invalidated", "Reconcile affected specs/configuration with the current target and rerun pinned validation.");
+repair("finalization-merge-conflict", "Resolve the branch's real merge conflict and push the repaired head.");
+repair("finalization-redraft-form", "Restore the finalized archive/metadata form or repair the redrafted change coherently before rerunning delivery.");
+repair("finalization-archive-ambiguous archive-target-collision archive-move archive-target capability-path",
+  "Repair the ambiguous/colliding archive destination or invalid capability path and rerun pinned validation.");
+repair("archive-diff archive-diff-scope", "Repair finalization output so only the linked change/archive and its canonical specs are affected.");
+repair("unsafe-path unsafe-generated-file unsafe-openspec-tree", "Remove unsafe paths, links or non-regular OpenSpec entries before rerunning delivery.");
+repair("delivery-file-size spec-blob-size repository-tree spec-blob spec-blob-identity",
+  "Restore bounded, trustworthy OpenSpec file/tree/blob evidence before rerunning delivery.");
+repair("commit-identity commit-ancestry delivery-target-identity delivery-target-specs",
+  "Restore valid commit/ancestry/target evidence and rerun delivery; do not promote from unknown history.");
+repair("delivery-implementation-identity delivery-not-finalized delivery-known-gaps delivery-digest-input",
+  "Repair the linked delivery identity/finalization inputs and rerun trusted finalization.");
+repair("delivery-manifest-missing delivery-manifest-fields delivery-manifest-identity delivery-manifest-path delivery-manifest-date delivery-manifest-digest delivery-manifest-gaps",
+  "Restore valid acceptance manifest data through trusted finalization, not a forged success record.");
+repair("delivery-implementation-drift delivery-source-drift delivery-acceptance-drift delivery-content-drift delivery-gap-drift",
+  "Reconcile the linked delivery's changed inputs and rerun trusted finalization to regenerate valid acceptance data.");
+repair("archive-deadline finalization-git target-identity target-advanced",
+  "Restore trusted Git/target access or rerun delivery after the operation/target stabilizes.");
+repair("publication-app-setup publication-app-key publication-app-identity publication-app-permissions",
+  "Repair the delivery App installation/id/key/existing permissions and rerun delivery.");
+repair("publication-unavailable publication-request publication-route acceptance-pr-identity pull-request-ready-failed",
+  "Resolve the reported publication/API/PR-identity refusal and rerun delivery.");
+repair("github-unavailable github-not-found github-request github-response-size github-response-json github-pagination github-pagination-limit api-scope",
+  "Restore complete authorized GitHub read access/responses and rerun delivery.");
+repair("implementation-pr repository-identity finalization-candidate-identity ineligible-identity trusted-workflow-required",
+  "Supply a valid same-repository PR/default-target identity through the trusted workflow.");
+
+export function deliveryRepairAction(reason) {
+  const code = typeof reason === "string" ? reason.replace(/^draft-/, "") : "internal-error";
+  return REPAIRS.get(code) ?? "Inspect the named delivery tooling refusal and repair it before rerunning delivery.";
+}
+
 // Treat candidate text as data in Markdown and workflow-command messages, not markup or new commands.
 export function safeStatusText(value) {
   return String(value ?? "").replace(/[\x00-\x1f\x7f-\x9f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 2000)
@@ -45,7 +113,8 @@ export function deliveryStatus(result) {
   }
   if (!reason && SUCCESS.has(result.disposition)) return { exitCode: 0, message: `Delivery ${safeStatusText(result.disposition)}.` };
   const detail = result.detail ? ` ${safeStatusText(result.detail)}` : "";
-  return { exitCode: 1, message: `Delivery refused (${safeStatusText(reason ?? "internal-error")}): inspect the delivery refusal and repair it before rerunning.${detail}` };
+  const prefix = reason?.startsWith("draft-") ? "PR stays draft" : "Delivery refused";
+  return { exitCode: 1, message: `${prefix} (${safeStatusText(reason ?? "internal-error")}): ${deliveryRepairAction(reason)}${detail}` };
 }
 
 export function deliverySummary(number, result) {

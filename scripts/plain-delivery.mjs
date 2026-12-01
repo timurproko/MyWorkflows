@@ -4,7 +4,7 @@ import {
 } from "./openspec-acceptance-checklist.mjs";
 import { archiveFailure, SHA } from "./openspec-archive-policy.mjs";
 import { targetBranch } from "./delivery-target.mjs";
-import { samePromotionSnapshot } from "./openspec-finalization-publication.mjs";
+import { outsidePromotionScope, samePromotionSnapshot } from "./openspec-finalization-publication.mjs";
 
 /**
  * Plain delivery: the same draft, ticks and automatic readiness for a pull request that links no OpenSpec
@@ -42,8 +42,8 @@ export function inspectPlainBody(body, { final = false } = {}) {
 
 /**
  * Mark one complete unlinked draft ready. A draft without an Implementation checklist, or with unticked
- * items, is an ordinary draft and is left alone quietly; a fully ticked one that is refused is `blocked`,
- * so the author sees why it stayed a draft.
+ * items, is an ordinary draft and is left alone. Malformed delivery content is `blocked` even when unfinished,
+ * so the author sees what needs repair rather than a misleading successful skip.
  */
 export async function promotePlainDraft({ reader, publisher, pull, number, inspectUnassociated = inspectUnassociatedPull }) {
   const head = pull.head?.sha ?? null;
@@ -55,20 +55,24 @@ export async function promotePlainDraft({ reader, publisher, pull, number, inspe
     progress = parseImplementationProgress(pull.body ?? "");
   } catch (error) {
     if (error?.archiveCode === "implementation-progress-missing") return skipped("unassociated");
-    if (typeof error?.archiveCode === "string") return skipped(`draft-${error.archiveCode}`);
+    if (typeof error?.archiveCode === "string") return blocked(error.archiveCode);
     throw error;
   }
   if (progress.format !== "checklist") return skipped("draft");
+  try { assertImplementationOnlyProgress(progress.items); } catch (error) {
+    if (typeof error?.archiveCode === "string") return blocked(error.archiveCode);
+    throw error;
+  }
   if (!progress.complete) return { ...skipped("draft"),
     progress: { source: "Implementation", open: progress.items.filter(item => !item.checked).length, total: progress.items.length } };
 
   // Security: only a same-repository branch into the delivery target is promoted with the App identity.
+  if (outsidePromotionScope(pull, reader.repository)) return skipped("draft-ineligible-identity");
   if (pull.base?.ref !== targetBranch() || pull.base.repo?.full_name !== reader.repository
     || pull.head?.repo?.full_name !== reader.repository || !SHA.test(head ?? "") || !SHA.test(pull.base?.sha ?? "")
-    || typeof pull.node_id !== "string" || !pull.node_id) return skipped("draft-ineligible-identity");
+    || typeof pull.node_id !== "string" || !pull.node_id) return blocked("finalization-candidate-identity");
 
   try {
-    assertImplementationOnlyProgress(progress.items);
     parsePlainAcceptanceScenarios(pull.body ?? "");
   } catch (error) {
     if (typeof error?.archiveCode === "string") return blocked(error.archiveCode);
@@ -83,7 +87,7 @@ export async function promotePlainDraft({ reader, publisher, pull, number, inspe
   try {
     await reader.ancestor(target, head);
   } catch (error) {
-    if (typeof error?.archiveCode === "string") return blocked("delivery-target-stale");
+    if (error?.archiveCode === "commit-ancestry") return blocked("delivery-target-stale");
     throw error;
   }
 

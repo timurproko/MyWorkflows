@@ -150,7 +150,7 @@ describe("trusted finalization publication", () => {
   it("fails the run with an annotation only for a blocked draft", () => {
     const lines: string[] = [];
     expect(reportResult({ disposition: "blocked", reason: "draft-acceptance-checklist-item", head: null, commits: [] }, line => lines.push(line))).toBe(1);
-    expect(lines.at(-1)).toContain("::error title=OpenSpec finalization::Delivery refused (draft-acceptance-checklist-item)");
+    expect(lines.at(-1)).toContain("::error title=OpenSpec finalization::PR stays draft (draft-acceptance-checklist-item): Repair Acceptance");
     for (const disposition of ["skipped", "retry", "promoted"] as const) {
       const quiet: string[] = [];
       expect(reportResult({ disposition, ...(disposition === "promoted" ? {} : { reason: "draft-implementation-progress-incomplete",
@@ -250,7 +250,7 @@ describe("trusted finalization publication", () => {
     expect(f.state.readyCalls).toBe(1);
   }, 180_000);
 
-  it("leaves incomplete, refused, legacy, and raced draft snapshots unchanged and blocks only fully checked refusals", async () => {
+  it("leaves incomplete, refused, legacy, and raced draft snapshots unchanged with classified reporting", async () => {
     const incomplete = await fixture();
     incomplete.state.draft = true;
     incomplete.state.body = incomplete.state.body.replace("- [x] Implement the updated", "- [ ] Implement the updated");
@@ -263,7 +263,7 @@ describe("trusted finalization publication", () => {
     legacy.state.draft = true;
     legacy.state.body = legacy.state.body.replace(/- \[x\] Implement[^\n]+\n- \[x\] Reconcile[^\n]+/u, "- Implement the example behavior.");
     await expect(legacy.reconcile()).resolves.toMatchObject({
-      disposition: "skipped", reason: "draft-implementation-progress-legacy-draft",
+      disposition: "blocked", reason: "draft-implementation-progress-legacy-draft",
     });
     expect(legacy.state).toMatchObject({ draft: true, readyCalls: 0 });
 
