@@ -165,6 +165,18 @@ describe("trusted finalization publication", () => {
     expect(f.state.readyCalls).toBe(0);
   }, 120_000);
 
+  it("blocks a ready active head missing metadata without pushing a bogus archive", async () => {
+    const f = await fixture();
+    await commit(f.seed, "omit metadata", { "openspec/changes/example/.openspec.yaml": null });
+    await git(f.seed, ["push", "--quiet", "origin", "feature/example"]);
+    const before = await f.remoteHead();
+    await expect(f.reconcile()).rejects.toMatchObject({ archiveCode: "planning-artifacts-incomplete",
+      archiveDetail: "openspec/changes/example/.openspec.yaml" });
+    expect(await f.remoteHead()).toBe(before);
+    expect(f.state.readyCalls).toBe(0);
+    expect(f.mutations).toEqual([]);
+  }, 120_000);
+
   it("fails actionable refusals and succeeds expected waiting without an error annotation", () => {
     const lines: string[] = [];
     expect(reportResult({ disposition: "blocked", reason: "draft-acceptance-checklist-item", head: null, commits: [] }, line => lines.push(line))).toBe(1);

@@ -45,6 +45,7 @@ repair("implementation-progress-incomplete", "Complete the open Implementation o
 repair("artifacts-incomplete", "Supply the missing required planning artifacts and rerun pinned validation.");
 repair("planning-artifacts-incomplete", "Restore the named required planning files, including .openspec.yaml, and run delivery check-body before publishing.");
 repair("delivery-schema", "Use repository-local spec-driven planning with the required delivery artifacts and rerun delivery check-body.");
+repair("planning-artifacts-unpublished", "Stage the complete change directory, including hidden metadata, and rerun delivery check-body before pushing.");
 repair("delivery-artifact-missing delta-missing delta-path delivery-spec-missing delivery-content-missing",
   "Restore the named linked-change artifact/spec or correct its path, then rerun pinned validation.");
 repair("openspec-operation",

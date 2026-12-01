@@ -112,6 +112,20 @@ describe("in-branch OpenSpec delivery finalization", () => {
     expect(repeated).toMatchObject({ disposition: "already-finalized", changes: [] });
   }, 30_000);
 
+  it("refuses an archived tree missing metadata locally and remotely, even if it was previously finalized", async () => {
+    const root = await fixture();
+    const options = { root, change: "example", repository: "owner/repo", sourcePr: 42, body: body(), specBaseSha: "a".repeat(40),
+      date: "2026-09-15", toolRoot: resolve("node_modules/@fission-ai/openspec") };
+    const prepared = await prepareSinglePrDelivery({ ...options, write: true });
+    const implementation = parseImplementation(prepared.body)!;
+    const path = `${implementation.archive}.openspec.yaml`;
+    await rm(join(root, path));
+    await expect(prepareSinglePrDelivery({ ...options, body: prepared.body })).rejects.toMatchObject({
+      archiveCode: "delivery-artifact-missing", archiveDetail: path });
+    await expect(inspectVersion3DeliverySnapshot(await treeReader(root), { number: 42, body: prepared.body }, implementation, "c".repeat(40)))
+      .rejects.toMatchObject({ archiveCode: "delivery-artifact-missing", archiveDetail: path });
+  }, 30_000);
+
   it("re-finalizes a drifted archive in place and rebuilds specs from an advanced target", async () => {
     const root = await fixture();
     const bodyPath = join(root, "body.md");

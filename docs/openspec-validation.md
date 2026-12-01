@@ -12,7 +12,14 @@ delivery openspec validate <change> --type change --strict --no-interactive
 delivery check-body --body-file <path>
 ```
 
-Run the body check before pushing a plan. Before completing implementation, add `--final`; it checks Acceptance
+Create a change with `delivery openspec new change <change-id>` and publish `.openspec.yaml`, proposal, design, tasks
+and required deltas together. Shared delivery requires design even if upstream describes it as conditional. Specs may
+be omitted only when the pinned tool explicitly reports them skipped. Status and strict validation alone do not
+establish this complete-file contract; preflight and promotion check it explicitly, and the archive gate retains it.
+
+Stage the complete change directory (including hidden metadata), then run the body check before committing/pushing a
+plan. Untracked authoring is supported, but ignored required files and partially staged plans are rejected with named
+paths. Do not repair authoring order by synthesizing metadata in CI. Before completing implementation, add `--final`; it checks Acceptance
 as if the last outcome were ticked. Body-file mode validates the local worktree, including untracked plan files,
 against the merge base with the repository's fetched default branch. Missing comparison/tool evidence fails,
 not silently skips. Keep that remote-tracking ref available. `--pr <number>` instead reads the PR's body, complete

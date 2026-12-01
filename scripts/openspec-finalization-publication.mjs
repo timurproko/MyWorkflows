@@ -165,6 +165,9 @@ async function promoteCompletedDraft({ reader, publisher, pull, implementation, 
       const archive = await archivedForm(checkout, implementation.change);
       const activePresent = (await readdir(join(checkout, `openspec/changes/${implementation.change}/`)).catch(() => null)) !== null;
       if (!archive || activePresent || archive !== implementation.archive) throw archiveFailure("finalization-redraft-form");
+      const manifest = parseConditionalAcceptance(await readFile(join(checkout, implementation.acceptanceManifest), "utf8"));
+      await prepareSinglePrDelivery({ root: checkout, change: implementation.change, repository: reader.repository, sourcePr: number,
+        body: pull.body, specBaseSha: manifest.specBaseSha, knownGaps: manifest.knownGaps, write: false, toolRoot });
     } else {
       const targetSpecs = await readCanonicalSpecs({ cwd: checkout, sha: baseline, env, gitImpl });
       await prepareSinglePrDelivery({ root: checkout, change: implementation.change, repository: reader.repository, sourcePr: number,

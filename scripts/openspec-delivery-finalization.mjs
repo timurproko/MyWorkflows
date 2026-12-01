@@ -8,7 +8,7 @@ import { conditionalAcceptanceBytes, deliveryContentDigest, parseConditionalAcce
   verifyConditionalAcceptance } from "./openspec-delivery-policy.mjs";
 import { loadArchiveTool } from "./openspec-archive-staging.mjs";
 import { validatePinnedChange } from "./openspec-validation.mjs";
-import { inspectPlanningArtifacts } from "./openspec-artifacts.mjs";
+import { inspectPlanningArtifacts, requireDeliveryArtifacts } from "./openspec-artifacts.mjs";
 
 const MAX_FILE = 8 * 1024 * 1024;
 
@@ -84,10 +84,11 @@ function artifactEntries(entries, prefix, except = new Set()) {
 export async function verifyPrepared({ root, body, repository, sourcePr, specBaseSha, knownGaps }) {
   const implementation = parseImplementation(body);
   if (implementation?.version !== 3 || !implementation.archive || !implementation.acceptanceManifest) throw archiveFailure("delivery-not-finalized");
-  const manifestText = await readFile(join(root, implementation.acceptanceManifest), "utf8");
+  const entries = await collect(root);
+  requireDeliveryArtifacts(entries, implementation.archive, { archived: true });
+  const manifestText = entries.get(implementation.acceptanceManifest).toString();
   const manifest = parseConditionalAcceptance(manifestText);
   if (manifest.specBaseSha !== specBaseSha) throw archiveFailure("delivery-target-stale");
-  const entries = await collect(root);
   const archiveEntries = artifactEntries(entries, implementation.archive, new Set([implementation.acceptanceManifest]));
   const evidenceEntries = archiveEntries.filter(([path]) => /(?:^|\/)(?:evidence\/|implementation-evidence\.md$)/.test(path));
   const tasksBytes = entries.get(`${implementation.archive}tasks.md`);
@@ -164,7 +165,6 @@ export async function prepareSinglePrDelivery({ root, change, repository, source
   const implementation = parseImplementation(body);
   if (implementation?.version !== 3 || implementation.change !== change) throw archiveFailure("delivery-implementation-identity");
   const active = `openspec/changes/${change}/`;
-  let source = active;
   let refinalize = false;
   if (implementation.archive || implementation.acceptanceManifest) {
     try {
@@ -174,7 +174,6 @@ export async function prepareSinglePrDelivery({ root, change, repository, source
       if (targetSpecs === null || !error.archiveCode || error.archiveCode === "delivery-not-finalized") throw error;
     }
     refinalize = true;
-    source = implementation.archive;
     date = implementation.archive.slice("openspec/changes/archive/".length, "openspec/changes/archive/".length + 10);
   }
   const scenarios = parseImplementationAcceptanceScenarios(body, 3);

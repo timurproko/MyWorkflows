@@ -78,8 +78,14 @@ A change that needs a plan (new behaviour, a spec change, anything beyond a smal
 in `openspec/changes/<change-id>/` when the repository has an `openspec/` folder. Write `tasks.md` as one task
 group per Implementation outcome, in the same order.
 
-Prepare the body in a file using the format below. Before publishing a plan, run
-`delivery check-body --body-file .artifacts/pr-body.md` from its task worktree; it includes untracked plan files.
+Create the linked change with `delivery openspec new change <change-id>` so `.openspec.yaml` exists. Shared delivery
+requires that metadata plus `proposal.md`, `design.md`, `tasks.md` and required deltas (unless the tool explicitly reports
+specs skipped). Include design even when upstream calls it conditional. Finish that whole repository-local set before
+its first push; never publish Markdown first and add metadata in a repair push.
+
+Prepare the body in a file using the format below. Stage the complete change directory, including dotfiles
+(`git add -- openspec/changes/<change-id>`), then run `delivery check-body --body-file .artifacts/pr-body.md` from its
+task worktree. It supports untracked authoring, but refuses missing/ignored artifacts and partially staged plans.
 Then commit the plan, push, and open a **draft** PR to the default branch
 (`gh pr create --draft --body-file .artifacts/pr-body.md`):
 
