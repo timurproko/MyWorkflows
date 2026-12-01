@@ -188,12 +188,12 @@ trimming). Unset, empty, `true` and any other value remain enabled. Do not creat
 
 | Key | Name | Color | Previous names |
 | --- | --- | --- | --- |
-| `under-review` | Review | `840479` | 🤖 Review, 🤖 Under review |
-| `review-approved` | Approved | `1a7f37` | 🤖 Approved |
-| `review-changes-needed` | Build | `9a6700` | 🤖 Build, 🤖 Rework, 🤖 Changes needed |
+| `under-review` | review | `840479` | Review, 🤖 Review, 🤖 Under review |
+| `review-approved` | approved | `1a7f37` | Approved, 🤖 Approved |
+| `review-changes-needed` | build | `9a6700` | Build, 🤖 Build, 🤖 Rework, 🤖 Changes needed |
 
-Each has an empty description. Names are plain text; the earlier names began with U+1F916 and one ordinary space,
-with no variation selector, and stay previous names. Valid names can omit the robot prefix. Never identify a role from a display name. MyWorkflows' GitHub
+Each has an empty description. Names are lowercase plain text; capitalised names stay previous names ahead of
+the older names beginning with U+1F916 and one ordinary space, with no variation selector. Valid names can omit the robot prefix. Never identify a role from a display name. MyWorkflows' GitHub
 Labels page is the reference, tied to each key by its source GitHub id/node id. Valid UI edits are published
 through a protected manifest-update bot PR which the person merges, then consumers sync on their next delivery event.
 Created/unmanaged labels are not adopted; a deleted reference warns, never deletes consumers or silently rebinds identities.
@@ -232,7 +232,10 @@ Do not run it or any live label apply/prune without separate named-repository au
   Retain crew PR #7's lifecycle limits: no lease, heartbeat, timed crash expiry or automatic historical sweep. A lost runner
   may leave an open PR labeled until recovery or a person clears it. Crew integration is separate work in crew.
 - Consumer sync renames an existing previous-name definition with PATCH `new_name`, preserving assignments.
-  When old and new both exist, keep the new definition, retain/report the old one and never delete automatically.
+  GitHub names are case-insensitively unique: `Review` and `review` resolve to one identity, never an old-plus-new
+  conflict. Explicit same-role case aliases still trigger an exact-spelling rename; do not fold away that comparison.
+  When genuinely distinct old and new definitions both exist, keep the new definition, retain/report the old one
+  and never delete automatically.
   Reference snapshot/pending-PR guards prevent ordinary sync from overwriting unmerged UI drift; GitHub has no
   atomic read/PATCH guard. Initial exact-snapshot reversion before its event is observed remains a bootstrap race.
 - Definition sync needs no caller edit for callers tracking `main`; idle repositories wait. Pinned callers must align the workflow reference
@@ -269,6 +272,15 @@ implementation. It uses the signed-in credential, paginates PRs/assignments, che
 removal, skips open/reopened PRs and preserves unrelated labels and definitions. Local apply honors the environment
 `DELIVERY_LABELS_ENABLED=false`; read-only report mode remains available. Failures are not confirmed absence;
 earlier removals may already have completed. The final state-read/DELETE race is not atomic.
+
+The lowercase release hold is lifted: herdr-app PR 150 (`stage-labels-any-case`) is merged, and the coordinator
+confirms the person's Herdr update includes it. The dependency is satisfied; delivery automation owns readiness.
+Order: Herdr update, lowercase manifest merge,
+then the bot's MyWorkflows `chore/reference-labels-*` follow-up PR updating observed reference snapshots.
+The maintainer merges that follow-up; a pending reference PR can defer remaining source renames to a later sync.
+Do not run a live migration. Crew's manifest path compares exact names plus aliases; its current robot-only
+fallback does not fully recognize capitalised/lowercase assignments. The separate `crew-review-label-fallback`
+follow-up owns that manifest-outage gap; do not silently claim fallback covers the rename.
 
 See `docs/delivery-labels.md` in MyWorkflows for the complete manifest/API, transition and recovery contract.
 

@@ -2,10 +2,11 @@
   "version": 1,
   "labels": {
     "under-review": {
-      "name": "Review",
+      "name": "review",
       "color": "840479",
       "description": "",
       "previousNames": [
+        "Review",
         "🤖 Review",
         "🤖 Under review"
       ],
@@ -18,10 +19,11 @@
       }
     },
     "review-approved": {
-      "name": "Approved",
+      "name": "approved",
       "color": "1a7f37",
       "description": "",
       "previousNames": [
+        "Approved",
         "🤖 Approved"
       ],
       "reference": {
@@ -33,10 +35,11 @@
       }
     },
     "review-changes-needed": {
-      "name": "Build",
+      "name": "build",
       "color": "9a6700",
       "description": "",
       "previousNames": [
+        "Build",
         "🤖 Build",
         "🤖 Rework",
         "🤖 Changes needed"
