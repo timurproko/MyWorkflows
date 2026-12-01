@@ -95,13 +95,14 @@ Definition sync needs no caller edit for callers tracking `main`. Open-PR exclus
 
 ### Lowercase rollout and consumers
 
-**Do not mark the lowercase rename ready or merge it until herdr-app PR [150](https://github.com/timurproko/herdr-app/pull/150)
-(`stage-labels-any-case`) is merged and released, and the coordinator confirms the release.** Herdr's earlier
+**Herdr release hold lifted:** herdr-app PR [150](https://github.com/timurproko/herdr-app/pull/150)
+(`stage-labels-any-case`) is merged, and the coordinator confirms the person's Herdr update includes it.
+The Herdr-first dependency is satisfied; normal delivery automation owns readiness. Herdr's earlier
 `src/plugins/git/mod/pulls.js` snapshot compares capitalised names exactly (optionally robot-prefixed); lowercase
 would otherwise make the stage disappear from the Git panel. Presentation captions can remain capitalised;
 assigned-name matching must accept any case first.
 
-1. Merge and release Herdr's any-case matcher; obtain the coordinator's release confirmation.
+1. Herdr's any-case matcher is merged and installed in the person's updated Herdr, confirmed by the coordinator.
 2. Merge the reviewed lowercase manifest change. Moving-main consumers rename on their next forwarded delivery
    event, preserving ids and assignments; idle repositories wait. No real-repository migration is run by this task.
 3. MyWorkflows' guarded sync renames recorded reference ids. The label `edited` events produce a bot

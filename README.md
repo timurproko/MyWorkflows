@@ -97,9 +97,9 @@ Open-PR exclusivity requires its separate label-only caller as described below.
 Manual dry runs stay read-only even when opted out; optional default pruning needs separate explicit consent
 and excludes managed current/historical names.
 
-**Lowercase rollout blocker:** herdr-app PR [150](https://github.com/timurproko/herdr-app/pull/150)
-(`stage-labels-any-case`) must be merged and released before this rename reaches GitHub; await the coordinator's
-confirmation before readiness or merge. Order: Herdr release, lowercase manifest merge, then the bot's
+**Lowercase release hold lifted:** herdr-app PR [150](https://github.com/timurproko/herdr-app/pull/150)
+(`stage-labels-any-case`) is merged, and the coordinator confirms the person's Herdr update includes it.
+The Herdr-first dependency is satisfied. Order: Herdr update, lowercase manifest merge, then the bot's
 `chore/reference-labels-*` follow-up PR updating MyWorkflows' reference snapshots (reviewed/merged by the maintainer).
 A pending reference PR can defer remaining source renames to the next sync/follow-up. No one-off migration is run.
 Crew matches manifest names plus aliases exactly and follows lowercase on successful reads; its current robot-only

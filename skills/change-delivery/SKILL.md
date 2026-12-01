@@ -273,8 +273,9 @@ removal, skips open/reopened PRs and preserves unrelated labels and definitions.
 `DELIVERY_LABELS_ENABLED=false`; read-only report mode remains available. Failures are not confirmed absence;
 earlier removals may already have completed. The final state-read/DELETE race is not atomic.
 
-Lowercase rollout is gated on herdr-app PR 150 (`stage-labels-any-case`) being merged and released, with the
-coordinator confirming the release before readiness or merge. Order: Herdr release, lowercase manifest merge,
+The lowercase release hold is lifted: herdr-app PR 150 (`stage-labels-any-case`) is merged, and the coordinator
+confirms the person's Herdr update includes it. The dependency is satisfied; delivery automation owns readiness.
+Order: Herdr update, lowercase manifest merge,
 then the bot's MyWorkflows `chore/reference-labels-*` follow-up PR updating observed reference snapshots.
 The maintainer merges that follow-up; a pending reference PR can defer remaining source renames to a later sync.
 Do not run a live migration. Crew's manifest path compares exact names plus aliases; its current robot-only
