@@ -58,7 +58,9 @@ export async function promotePlainDraft({ reader, publisher, pull, number, inspe
     if (typeof error?.archiveCode === "string") return skipped(`draft-${error.archiveCode}`);
     throw error;
   }
-  if (progress.format !== "checklist" || !progress.complete) return skipped("draft");
+  if (progress.format !== "checklist") return skipped("draft");
+  if (!progress.complete) return { ...skipped("draft"),
+    progress: { source: "Implementation", open: progress.items.filter(item => !item.checked).length, total: progress.items.length } };
 
   // Security: only a same-repository branch into the delivery target is promoted with the App identity.
   if (pull.base?.ref !== targetBranch() || pull.base.repo?.full_name !== reader.repository

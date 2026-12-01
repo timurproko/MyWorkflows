@@ -95,17 +95,20 @@ function draftBlock(error, declaredComplete = false) {
   if (error?.archiveCode === "finalization-head-changed") return { disposition: "retry", reason: "draft-head-changed", commits: [] };
   return typeof error?.archiveCode === "string" && !DRAFT_INFRASTRUCTURE_FAILURES.has(error.archiveCode)
     ? { disposition: declaredComplete ? "blocked" : "skipped", reason: `draft-${error.archiveCode}`,
-      ...(error.archiveDetail ? { detail: error.archiveDetail } : {}), commits: [] }
+      ...(error.archiveDetail ? { detail: error.archiveDetail } : {}),
+      ...(error.progress ? { progress: error.progress } : {}), commits: [] }
     : null;
 }
 
 /** Validate one exact completed draft without writing its branch, then perform only the ready mutation. */
 async function promoteCompletedDraft({ reader, publisher, pull, implementation, number, toolRoot, gitImpl, remoteUrl, date, deadline }) {
   let declaredComplete = false;
+  let implementationProgress;
   try {
     const progress = parseImplementationProgress(pull.body ?? "", { requireComplete: true });
     if (progress.format !== "checklist") throw archiveFailure("implementation-progress-legacy-draft");
     declaredComplete = true;
+    implementationProgress = { source: "Implementation", open: 0, total: progress.items.length };
     assertImplementationOnlyProgress(progress.items);
     parseImplementationAcceptanceScenarios(pull.body ?? "", 3);
   } catch (error) {
@@ -164,7 +167,8 @@ async function promoteCompletedDraft({ reader, publisher, pull, implementation, 
     }
   } catch (error) {
     const blocked = draftBlock(error, true);
-    if (blocked) return { ...blocked, head: pull.head.sha };
+    if (blocked) return { ...blocked, head: pull.head.sha,
+      ...(blocked.progress ? { implementationProgress } : {}) };
     throw error;
   } finally { await rm(root, { recursive: true, force: true }); }
   const current = await reader.get(`${reader.prefix}/pulls/${number}`);

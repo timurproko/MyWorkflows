@@ -8,23 +8,16 @@ import { createArchiveReader } from "./openspec-archive-github.mjs";
 import { archiveFailure } from "./openspec-archive-policy.mjs";
 import { createArchivePublisher } from "./openspec-archive-publication.mjs";
 import { classifyFinalizationCandidate, reconcileFinalization } from "./openspec-finalization-publication.mjs";
+import { deliveryStatus, deliverySummary } from "./delivery-status.mjs";
 
 const TRUSTED_EVENTS = ["pull_request_target", "workflow_dispatch"];
 
-function summaryLine(number, result) {
-  const detail = result.reason ? ` (${result.reason})` : "";
-  const commits = result.commits?.length ? `; pushed ${result.commits.map(commit => `${commit.kind} ${commit.sha.slice(0, 8)}`).join(", ")}` : "";
-  const body = result.bodyUpdated ? "; body fence updated" : "";
-  return `- PR #${number}: ${result.disposition}${detail}${commits}${body}${result.archive ? `; archive ${result.archive}` : ""}`;
-}
-
-/** Print one result and return the process exit code; a `blocked` draft fails with an error annotation. */
+/** Print one result and return its reporting status; waiting never changes promotion eligibility. */
 export function reportResult(result, log = console.log) {
   log(JSON.stringify(result, null, 2));
-  if (result.disposition !== "blocked") return 0;
-  // Rationale: every item is checked, so the author expects promotion; a green run would hide the refusal.
-  log(`::error title=OpenSpec finalization::PR stays draft: ${result.reason}`);
-  return 1;
+  const status = deliveryStatus(result);
+  if (status.exitCode) log(`::error title=OpenSpec finalization::${status.message.replaceAll("%", "%25")}`);
+  return status.exitCode;
 }
 
 export async function main(args = process.argv.slice(2), environment = process.env) {
@@ -60,7 +53,7 @@ export async function main(args = process.argv.slice(2), environment = process.e
     } finally { await publisher.close().catch(() => { /* Security: token expiry remains the final bound. */ }); }
   }
   if (environment.GITHUB_STEP_SUMMARY) {
-    await appendFile(environment.GITHUB_STEP_SUMMARY, `## OpenSpec finalization${dryRun ? " audit" : ""}\n${summaryLine(number, result)}\n`);
+    await appendFile(environment.GITHUB_STEP_SUMMARY, `## OpenSpec finalization${dryRun ? " audit" : ""}\n${deliverySummary(number, result)}\n`);
   }
   return result;
 }
