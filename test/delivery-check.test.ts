@@ -1,5 +1,8 @@
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { checkDelivery, describeResult, settleDelivery } from "../scripts/delivery-check.mjs";
+import { checkDelivery, deliveryCheckExitCode, describeResult, main, settleDelivery } from "../scripts/delivery-check.mjs";
 
 const head = "b".repeat(40);
 const archive = "openspec/changes/archive/2026-01-02-example-change/";
@@ -63,6 +66,76 @@ describe("delivery check", () => {
     expect(sleeps).toBe(4);
     expect(await settleDelivery(async () => ({ outcome: "wait", reason: "draft" }), { sleep })).toEqual({ outcome: "wait", reason: "draft" });
     expect(sleeps).toBe(4);
+  });
+
+  it.each([false, true])("retires an obsolete event before inspection (during=%s) without passing its replacement", async during => {
+    const replacement = "d".repeat(40);
+    const current = { number: 5, state: "open", draft: false, body: fence(finalized), head: { sha: head, repo: { full_name: "owner/repo" } },
+      base: { sha: "a".repeat(40), repo: { full_name: "owner/repo" } } };
+    let reads = 0;
+    const reader = { repository: "owner/repo", prefix: "/repos/owner/repo", get: async () => ({ ...current,
+      head: { ...current.head, sha: !during || ++reads > 1 ? replacement : head } }) };
+    const result = await run({}, { reader, validateFinalized: async () => { throw Object.assign(new Error("missing"), { archiveCode: "delivery-artifact-missing" }); } });
+    expect(result).toEqual({ outcome: "superseded", reason: "head-replaced", expectedHead: head, replacementHead: replacement });
+    expect(deliveryCheckExitCode(result)).toBe(0);
+    expect(result.outcome).not.toBe("pass");
+    // The replacement's own event still refuses a missing archive; old-event retirement cannot certify it.
+    current.head.sha = replacement;
+    current.body = fence({ ...finalized, finalizedHead: replacement });
+    const newest = await run({}, { reader, expectedHead: replacement,
+      validateFinalized: async () => { throw Object.assign(new Error("missing"), { archiveCode: "delivery-artifact-missing", archiveDetail: archive + ".openspec.yaml" }); } });
+    expect(newest).toMatchObject({ outcome: "fail", reason: "delivery-artifact-missing" });
+    expect(deliveryCheckExitCode(newest)).toBe(1);
+  });
+
+  it("pins the validator's independent PR reads and retries changed body/target snapshots", async () => {
+    const original = { number: 5, state: "open", draft: false, body: fence(finalized), head: { sha: head }, base: { sha: "a".repeat(40) } };
+    let changed = false;
+    const reader = { repository: "owner/repo", prefix: "/repos/owner/repo", get: async () => changed ? { ...original, body: fence({ ...finalized, change: "changed" }) } : original };
+    const result = await run({}, { reader, validateFinalized: async (pinned: any) => {
+      changed = true;
+      expect(await pinned.get("/repos/owner/repo/pulls/5")).toBe(original);
+    } });
+    expect(result).toEqual({ outcome: "wait", reason: "snapshot-changed" });
+    expect(deliveryCheckExitCode(result)).toBe(1);
+    let calls = 0;
+    const settled = await settleDelivery(async () => ++calls < 2 ? result : { outcome: "pass", reason: "finalized" }, { sleep: async () => {} });
+    expect(settled).toEqual({ outcome: "pass", reason: "finalized" });
+    expect(await settleDelivery(async () => result, { attempts: 2, sleep: async () => {} })).toEqual(result);
+  });
+
+  it("does not authorize an old success after head movement or unknown replacement identity", async () => {
+    let reads = 0;
+    const reader = { repository: "owner/repo", prefix: "/repos/owner/repo", get: async () => ({ number: 5, state: "open", draft: false,
+      body: fence(finalized), head: { sha: ++reads > 1 ? "d".repeat(40) : head } }) };
+    await expect(run({}, { reader })).resolves.toEqual({ outcome: "fail", reason: "event-drift" });
+    expect(deliveryCheckExitCode({ outcome: "superseded", reason: "unknown" })).toBe(1);
+  });
+
+  it("keeps stable missing files and unfinished ready heads red after bounded settling", async () => {
+    const error = Object.assign(new Error("missing"), { archiveCode: "delivery-artifact-missing" });
+    const result = await settleDelivery(() => run({ body: fence(finalized) }, { validateFinalized: async () => { throw error; } }), { attempts: 2, sleep: async () => {} });
+    expect(result).toEqual({ outcome: "fail", reason: "delivery-artifact-missing" });
+    expect(deliveryCheckExitCode(result)).toBe(1);
+    const waiting = await settleDelivery(() => run({ body: fence({ version: 3, change: "example-change" }) }), { attempts: 2, sleep: async () => {} });
+    expect(waiting.outcome).toBe("wait");
+    expect(deliveryCheckExitCode(waiting)).toBe(1);
+  });
+
+  it("writes a non-certifying superseded notice to the command summary", async () => {
+    const root = await mkdtemp(join(tmpdir(), "delivery-check-status-"));
+    try {
+      const summary = join(root, "summary.md"), lines: string[] = [];
+      const replacement = "d".repeat(40);
+      const result = await main({ GITHUB_REPOSITORY: "owner/repo", DELIVERY_PR_NUMBER: "5", DELIVERY_EXPECTED_HEAD: head, GITHUB_STEP_SUMMARY: summary }, {
+        reader: { repository: "owner/repo", prefix: "/repos/owner/repo", get: async () => ({ number: 5, state: "open", draft: false,
+          head: { sha: replacement, repo: { full_name: "owner/repo" } }, base: { repo: { full_name: "owner/repo" } } }) }, log: line => lines.push(line),
+      });
+      expect(result.outcome).toBe("superseded");
+      expect(lines.join("\n")).toContain("::notice title=Delivery superseded::");
+      expect(lines.join("\n")).not.toContain("::error");
+      expect(await readFile(summary, "utf8")).toContain("certifies neither head");
+    } finally { await rm(root, { recursive: true, force: true }); }
   });
 
   it("explains each result for the job summary", () => {

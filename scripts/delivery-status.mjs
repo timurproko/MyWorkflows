@@ -8,7 +8,7 @@ const WAITING = new Map([
   ["draft-ineligible-identity", "PR stays draft: fork or non-target candidate is outside App promotion; nothing changed."],
   ...["draft-head-changed", "draft-changed-before-ready", "draft-target-changed"].map(reason =>
     [reason, "PR stays draft: snapshot changed during inspection; awaiting the next delivery event."]),
-  ...["target-changed-before-push", "head-changed-before-push", "body-changed-before-update", "head-changed-before-body-update"].map(reason =>
+  ...["head-changed-before-inspection", "target-changed-before-push", "head-changed-before-push", "body-changed-before-update", "head-changed-before-body-update"].map(reason =>
     [reason, "Delivery snapshot changed during reconciliation; no stale write was attempted; awaiting the next delivery event."]),
 ]);
 const COUNTED = new Set(["draft", "draft-implementation-progress-incomplete", "draft-tasks-incomplete"]);

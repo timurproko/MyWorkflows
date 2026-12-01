@@ -16,7 +16,7 @@ function job(workflow: string, name: string): string {
 
 // These fixture conditions use the JS-compatible subset of GitHub expressions.
 // Evaluate the actual job guard, not a separately maintained model of its behavior.
-function enabled(section: string, action: string, eventName = "pull_request_target", overrides = {}): boolean {
+function enabled(section: string, action: string, eventName = "pull_request_target", overrides = {}, dependency = "success", isCancelled = false): boolean {
   const lines = section.split("\n");
   const index = lines.findIndex(line => line.startsWith("    if: "));
   if (index < 0) throw new Error("Expected an explicit job event guard");
@@ -29,7 +29,8 @@ function enabled(section: string, action: string, eventName = "pull_request_targ
     }
   }
   return Boolean(runInNewContext(expression, {
-    inputs: {},
+    inputs: {}, always: () => true, cancelled: () => isCancelled,
+    needs: { finalize: { result: dependency } },
     github: {
       event_name: eventName,
       event: {
@@ -97,6 +98,24 @@ describe("label-only delivery events", () => {
     for (const name of ["finalize", "label-sync"]) expect(enabled(job(workflow, name), "", "workflow_dispatch"), name).toBe(true);
     expect(enabled(job(workflow, "refresh"), "completed", "workflow_run")).toBe(true);
     expect(enabled(job(workflow, "check"), "closed")).toBe(false);
+  });
+
+  it("orders the required gate after finalization without skip-success on a refused or Dependabot candidate", async () => {
+    const workflow = await load(sharedPath);
+    const section = job(workflow, "check");
+    expect(section).toContain("    needs: finalize");
+    expect(section).toContain("always() && !cancelled()");
+    expect(section).not.toContain("needs.finalize.result == 'success'");
+    expect(section).toContain("cancel-in-progress: true");
+    expect(job(workflow, "finalize")).toContain("cancel-in-progress: false");
+    // The guard is independent of the dependency result, including intentionally skipped Dependabot finalization.
+    for (const result of ["success", "failure", "skipped"]) {
+      expect(enabled(section, "synchronize", "pull_request_target", { event: {
+        action: "synchronize", repository: { default_branch: "main" },
+        pull_request: { draft: false, base: { ref: "main" }, user: { login: "dependabot[bot]" } },
+      } }, result), result).toBe(true);
+    }
+    expect(enabled(section, "synchronize", "pull_request_target", {}, "success", true)).toBe(false);
   });
 
   it("keeps policy/base-health diagnostics advisory, read-only and independent of merge gates", async () => {

@@ -382,5 +382,15 @@ export async function reconcileFinalization({ reader, publisher, number, toolRoo
     }
     return { disposition: commits.length ? refinalized ? "refinalized" : "finalized" : "body-updated",
       head, pushedHead, commits, bodyUpdated, archive: result.paths?.archive ?? result.implementation?.archive ?? null };
+  } catch (error) {
+    if (error?.archiveCode === "finalization-head-changed") {
+      const current = await reader.get(`${prefix}/pulls/${number}`);
+      if (current.number === number && current.node_id === pull.node_id && SHA.test(current.head?.sha ?? "")
+        && current.head.sha !== head && current.head.ref === branch && current.head.repo?.full_name === reader.repository
+        && current.base?.ref === pull.base.ref && current.base.repo?.full_name === reader.repository) {
+        return { disposition: "retry", reason: "head-changed-before-inspection", head, commits: [], bodyUpdated: false };
+      }
+    }
+    throw error;
   } finally { await rm(root, { recursive: true, force: true }); }
 }

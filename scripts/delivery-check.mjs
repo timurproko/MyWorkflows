@@ -7,6 +7,7 @@ import { inspectRepositoryInstructions } from "./repository-instructions.mjs";
 import { inspectUnassociatedPull } from "./openspec-association-policy.mjs";
 import { createArchiveReader, validateVersion3Candidate } from "./openspec-archive-github.mjs";
 import { parseImplementation, SHA } from "./openspec-archive-policy.mjs";
+import { deliveryRepairAction, safeStatusText } from "./delivery-status.mjs";
 
 /**
  * The delivery gate a repository requires next to its own tests. It answers one question for the
@@ -14,6 +15,7 @@ import { parseImplementation, SHA } from "./openspec-archive-policy.mjs";
  *
  * `pass` means deliverable, `fail` means a blocker the author must act on, and `wait` means trusted
  * automation still has to finalize this head; `wait` also fails the check so the head cannot merge.
+ * `superseded` retires only an obsolete event with a notice; it certifies neither the old nor replacement head.
  */
 export async function checkDelivery({ reader, number, expectedHead,
   inspectUnassociated = inspectUnassociatedPull, validateFinalized = validateVersion3Candidate,
@@ -21,36 +23,70 @@ export async function checkDelivery({ reader, number, expectedHead,
   if (!Number.isSafeInteger(number) || number < 1 || !SHA.test(expectedHead ?? "")) return fail("event-identity");
   const pull = await reader.get(`${reader.prefix}/pulls/${number}`);
   // Invariant: a decision certifies only the head this event named; a newer push receives its own run.
-  if (pull?.number !== number || pull.head?.sha !== expectedHead) return fail("event-drift");
-  if (pull.state !== "open") return pass("closed");
-  if (pull.draft) return wait("draft");
-  // Invariant: attribution is refused before anything else can pass, because a merge makes it permanent.
-  const attribution = await inspectAttribution(reader, pull);
-  if (attribution) return fail("agent-attribution", attribution);
-  // Invariant: delivery rules live in the shared workflow only, so a repository cannot grow its own beside them.
-  const instructions = await inspectInstructions(reader, pull);
-  if (instructions) return fail("repository-instructions", instructions);
-
-  let implementation;
-  try {
-    implementation = parseImplementation(pull.body ?? "");
-  } catch (error) {
-    return fail("malformed-implementation-metadata", codeOf(error));
-  }
-  if (!implementation) {
-    const association = await inspectUnassociated(reader, pull);
-    return association.blocked ? fail(association.reason, association.changes?.join(",")) : pass("unlinked");
-  }
-  if (implementation.version !== 3) return fail("delivery-version", `version ${implementation.version} is no longer delivered`);
-  if (!implementation.archive || implementation.finalizedHead !== expectedHead) return wait("awaiting-finalization");
-  try {
-    await validateFinalized(reader, number);
-  } catch (error) {
+  if (pull?.number !== number) return fail("event-drift");
+  if (pull.head?.sha !== expectedHead) return superseded(pull, reader, number, expectedHead) ?? fail("event-drift");
+  let result;
+  try { result = await inspect(pull); }
+  catch (error) {
     if (typeof error?.archiveCode !== "string") throw error;
-    return fail(error.archiveCode, error.archiveDetail);
+    result = fail(error.archiveCode, error.archiveDetail);
   }
-  return pass("finalized");
+  // Every decision (including a refusal) belongs to one coherent head/body/target snapshot.
+  const current = await reader.get(`${reader.prefix}/pulls/${number}`);
+  if (current?.number !== number) return fail("event-drift");
+  if (current.head?.sha !== expectedHead) return superseded(current, reader, number, expectedHead) ?? fail("event-drift");
+  if (current.node_id !== pull.node_id || current.head?.ref !== pull.head?.ref
+    || current.head?.repo?.full_name !== pull.head?.repo?.full_name
+    || current.base?.repo?.full_name !== pull.base?.repo?.full_name) return fail("event-drift");
+  if (current.body !== pull.body || current.draft !== pull.draft || current.state !== pull.state
+    || current.base?.sha !== pull.base?.sha || current.base?.ref !== pull.base?.ref) return wait("snapshot-changed");
+  return result;
+
+  async function inspect(pull) {
+    if (pull.state !== "open") return pass("closed");
+    if (pull.draft) return wait("draft");
+    // Invariant: attribution is refused before anything else can pass, because a merge makes it permanent.
+    const attribution = await inspectAttribution(reader, pull);
+    if (attribution) return fail("agent-attribution", attribution);
+    // Invariant: delivery rules live in the shared workflow only, so a repository cannot grow its own beside them.
+    const instructions = await inspectInstructions(reader, pull);
+    if (instructions) return fail("repository-instructions", instructions);
+
+    let implementation;
+    try {
+      implementation = parseImplementation(pull.body ?? "");
+    } catch (error) {
+      return fail("malformed-implementation-metadata", codeOf(error));
+    }
+    if (!implementation) {
+      const association = await inspectUnassociated(reader, pull);
+      return association.blocked ? fail(association.reason, association.changes?.join(",")) : pass("unlinked");
+    }
+    if (implementation.version !== 3) return fail("delivery-version", `version ${implementation.version} is no longer delivered`);
+    if (!implementation.archive || implementation.finalizedHead !== expectedHead) return wait("awaiting-finalization");
+    try {
+      // The validator must not independently fetch a replacement PR/body while certifying this event's head.
+      const pinnedReader = { ...reader, get: path => path === `${reader.prefix}/pulls/${number}` ? Promise.resolve(pull) : reader.get(path) };
+      await validateFinalized(pinnedReader, number);
+    } catch (error) {
+      if (typeof error?.archiveCode !== "string") throw error;
+      return fail(error.archiveCode, error.archiveDetail);
+    }
+    return pass("finalized");
+  }
 }
+
+function superseded(pull, reader, number, expectedHead) {
+  // A different head is not a deliverable pass. Only a trustworthy same-repository PR read may retire this event.
+  if (pull?.number !== number || !SHA.test(pull.head?.sha ?? "") || pull.head.sha === expectedHead
+    || pull.head?.repo?.full_name !== reader.repository || pull.base?.repo?.full_name !== reader.repository
+    || !["open", "closed"].includes(pull.state) || typeof pull.draft !== "boolean") return null;
+  return { outcome: "superseded", reason: "head-replaced", expectedHead, replacementHead: pull.head.sha };
+}
+
+export const deliveryCheckExitCode = result => result.outcome === "pass" || result.outcome === "superseded"
+  && result.reason === "head-replaced" && SHA.test(result.expectedHead ?? "") && SHA.test(result.replacementHead ?? "")
+  && result.expectedHead !== result.replacementHead ? 0 : 1;
 
 const pass = reason => ({ outcome: "pass", reason });
 const wait = reason => ({ outcome: "wait", reason });
@@ -63,6 +99,8 @@ const EXPLANATION = {
   unlinked: "The pull request links no OpenSpec change and adds no active change, so nothing needs finalizing.",
   finalized: "The linked change is archived and its specifications are synchronized at this exact head.",
   closed: "The pull request is no longer open.",
+  "head-replaced": "This event's head is no longer the PR tip. Its result certifies neither head; the replacement receives its own required check.",
+  "snapshot-changed": "The PR body, draft state or target changed during validation; a coherent snapshot must be rechecked.",
   "repository-instructions": "The pull request adds to what this repository tells agents. AGENTS.md is the shared template unchanged (delivery instructions --apply writes it), CLAUDE.md contains only @AGENTS.md, and no other agent instruction file is added or extended. Put what is specific to the repository in docs/, and propose a delivery rule in timurproko/MyWorkflows.",
   "agent-attribution": "A commit, the title or the body names an AI agent as author or co-author. Rewrite those commits under the maintainer identity without the trailer (git rebase, then git push --force-with-lease), so the squash merge cannot copy the agent into the contributors.",
 };
@@ -73,7 +111,8 @@ const EXPLANATION = {
  */
 export async function settleDelivery(check, { attempts = 9, delayMs = 10_000, sleep = ms => new Promise(done => setTimeout(done, ms)) } = {}) {
   let result = await check();
-  for (let attempt = 1; attempt < attempts && result.outcome === "wait" && result.reason === "awaiting-finalization"; attempt += 1) {
+  for (let attempt = 1; attempt < attempts && (result.outcome === "wait" && ["awaiting-finalization", "snapshot-changed"].includes(result.reason)
+    || result.outcome === "fail" && result.reason === "delivery-target-stale"); attempt += 1) {
     await sleep(delayMs);
     result = await check();
   }
@@ -82,24 +121,26 @@ export async function settleDelivery(check, { attempts = 9, delayMs = 10_000, sl
 
 /** One Markdown paragraph for the job summary. */
 export function describeResult(result) {
-  const detail = result.detail ? ` (${result.detail})` : "";
+  const detail = result.detail ? ` (${safeStatusText(result.detail)})` : "";
   const explanation = EXPLANATION[result.reason] ? `\n\n${EXPLANATION[result.reason]}` : "";
-  return `Delivery check: **${result.outcome}**; reason: \`${result.reason}\`${detail}.${explanation}`;
+  const repair = deliveryCheckExitCode(result) ? `\n\nRepair: ${deliveryRepairAction(result.reason)}` : "";
+  return `Delivery check: **${safeStatusText(result.outcome)}**; reason: \`${safeStatusText(result.reason)}\`${detail}.${explanation}${repair}`;
 }
 
-async function main(environment = process.env) {
+export async function main(environment = process.env, { reader: providedReader, check = checkDelivery, settle = {}, log = console.log } = {}) {
   const repository = environment.GITHUB_REPOSITORY ?? "";
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)) throw new Error("GITHUB_REPOSITORY is required");
-  const reader = createArchiveReader({ repository, token: environment.GITHUB_TOKEN ?? environment.GH_TOKEN });
-  const result = await settleDelivery(() => checkDelivery({ reader, number: Number(environment.DELIVERY_PR_NUMBER),
-    expectedHead: environment.DELIVERY_EXPECTED_HEAD }));
+  const reader = providedReader ?? createArchiveReader({ repository, token: environment.GITHUB_TOKEN ?? environment.GH_TOKEN });
+  const result = await settleDelivery(() => check({ reader, number: Number(environment.DELIVERY_PR_NUMBER),
+    expectedHead: environment.DELIVERY_EXPECTED_HEAD }), settle);
   if (environment.GITHUB_STEP_SUMMARY) await appendFile(environment.GITHUB_STEP_SUMMARY, `## Delivery\n\n${describeResult(result)}\n`);
-  console.log(JSON.stringify(result));
-  if (result.outcome !== "pass") {
-    const title = result.outcome === "wait" ? "Not deliverable yet" : "Blocked";
-    console.log(`::error title=Delivery::${title}: ${result.reason}${result.detail ? ` (${result.detail})` : ""}`);
-    process.exitCode = 1;
+  log(JSON.stringify(result));
+  if (deliveryCheckExitCode(result)) {
+    log(`::error title=Delivery::${safeStatusText(result.reason)}: ${deliveryRepairAction(result.reason)}${result.detail ? ` ${safeStatusText(result.detail)}` : ""}`);
+  } else if (result.outcome === "superseded") {
+    log(`::notice title=Delivery superseded::Head ${result.expectedHead} was replaced by ${result.replacementHead}; no deliverable certification from this event.`);
   }
+  return result;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) await main();
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) process.exitCode = deliveryCheckExitCode(await main());
