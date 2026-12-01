@@ -171,7 +171,7 @@ instead; run `delivery install` again to return to the managed copy.
 
 | Command | Purpose |
 | --- | --- |
-| `delivery check-body --body-file <path> --final` | Validate a pull-request body with the rules the bot applies |
+| `delivery check-body --body-file <path> [--final]` | Check body rules, single-change scope and pinned strict OpenSpec validation before publishing a plan or completing implementation |
 | `delivery labels --repo <owner/name>` | Read-only base-label diff; explicit `--apply` syncs definitions; `--prune-unused-defaults` instead reports defaults eligible for separately authorized pruning |
 | `delivery labels-sweep --repo <owner/name> [--apply]` | Report managed assignments on closed/merged PRs; explicit apply removes them with fresh closure checks, never automatically |
 | `delivery labels-reference [--apply]` | Read-only reconciliation from MyWorkflows' live reference labels; explicit apply publishes a protected manifest PR, never writes labels |
@@ -198,7 +198,7 @@ A task's checkout comes only from `delivery start`. Two things hold agents to th
   way: have that hook run `delivery guard`, hand it the command, and treat exit code 2 as a refusal. An agent
   without such a hook is covered by the report only.
 | `delivery install` | Download or update the managed copy and link its skill and command |
-| `delivery update` | Fast-forward the managed copy now |
+| `delivery update` | Refresh the managed copy and generated skill guidance now |
 | `delivery openspec <arguments>` | Run OpenSpec at the version this repository pins |
 | `delivery instructions` | Report agent instruction files that differ from `templates/AGENTS.md`; `--apply` writes `AGENTS.md` and `CLAUDE.md` |
 | `delivery bootstrap` | What a repository's bootstrap file runs: download if missing, update hourly, relink only what is absent; silent when nothing changes and never fails |
@@ -210,12 +210,28 @@ A task's checkout comes only from `delivery start`. Two things hold agents to th
 locally, and a repository's CI runs it through the `actions/openspec` action
 (`uses: timurproko/MyWorkflows/actions/openspec@main`), so no repository pins a version of its own. Dependabot opens a
 pull request here when a newer version is published; this repository's tests run against it, and merging it updates
-the bot, every machine and every repository's CI at once.
+the shared source; main-tracking workflows receive it on their next event and machines on their next managed refresh.
+Pinned workflow callers must align the workflow reference and matching tooling reference separately.
+
+Use `delivery openspec status --change <change>` and
+`delivery openspec validate <change> --type change --strict --no-interactive`. **Never validate with the bare
+global command:** its version is not the shared pin. Ordinary CLI startup prints one stderr warning on a detected
+global mismatch without modifying that installation; the high-frequency pre-command guard remains process-free.
+
+A PR carrying OpenSpec work must carry **exactly one change** and link it in Automation. Before publishing a plan,
+run `delivery check-body --body-file <path>`; before the last implementation tick, add `--final`. These commands
+also validate untracked local plans using the pinned tool and reject multiple carried changes. `--pr <number>`
+checks that remote PR's immutable snapshot instead. Unrelated active changes inherited from base do not count.
+Keep requirement introductions within **500 characters**; put examples in scenarios or split behaviors. Strict
+validation rejects overlong ADDED text and MODIFIED text that exceeds the limit and grows beyond existing text.
+See [pinned validation and rollout](docs/openspec-validation.md) for diagnostics, limits and consumer follow-ups.
 
 The OpenSpec skills agents use (propose, apply, explore, update) come from the same version. Each machine generates
 them with OpenSpec itself into the managed copy's ignored `.generated/` folder and links them next to
-`change-delivery`, and generates them again the first time it runs after the pinned version changes. No repository
-carries a copy. The skills that archive a change or synchronize specifications by hand are withheld, because the
+`change-delivery`. Generation normalizes upstream commands to `delivery openspec` and adds the shared validation
+rules. The cache includes both the package pin and a guidance revision, so wording fixes refresh even without a
+version bump. Explicit `delivery update`, hourly managed refresh, bootstrap and install refresh/link generated skills.
+No repository carries a copy; an existing real directory instead of a link is reported and left for its owner. The skills that archive a change or synchronize specifications by hand are withheld, because the
 delivery bot does both.
 
 ## Branch and tag protection

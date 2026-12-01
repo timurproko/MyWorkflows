@@ -4,8 +4,8 @@ import { parseArgs } from "node:util";
 
 const USAGE = `Usage: delivery <command>
 
-  check-body --body-file <path> [--final]   Validate a pull-request body before pushing it
-  check-body --pr <number> [--final]        Validate the current body of a pull request
+  check-body --body-file <path> [--final]   Check body, change scope and pinned OpenSpec before publication
+  check-body --pr <number> [--final]        Check the remote PR body and immutable OpenSpec head snapshot
   start <type>/<short-name> [--base <branch>]
                                             Start, or return to, one task's checkout and print its path: a slot
                                             from the treehouse pool when pooled worktrees are on, else
@@ -56,6 +56,12 @@ try {
     const { refreshManagedCopy } = await import("../scripts/managed-copy.mjs");
     const note = await refreshManagedCopy();
     if (note) console.error(note);
+  }
+  // The pre-command guard must never start another process. Every ordinary CLI start probes read-only.
+  if (command !== "guard") {
+    const { globalOpenspecWarning } = await import("../scripts/openspec-version.mjs");
+    const warning = await globalOpenspecWarning();
+    if (warning) console.error(warning);
   }
   if (command === "check-body") {
     const { main } = await import("../scripts/check-delivery-body.mjs");

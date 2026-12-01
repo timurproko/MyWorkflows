@@ -6,6 +6,7 @@ import { parseAssociationRepair } from "./openspec-association-repair.mjs";
 import { parseConditionalAcceptance, verifyConditionalAcceptance } from "./openspec-delivery-policy.mjs";
 import { targetBranch } from "./delivery-target.mjs";
 import { classifySpecBase, replaySpecSnapshot } from "./spec-base-impact.mjs";
+import { assertSingleChange } from "./openspec-validation.mjs";
 
 export function createArchiveReader({ repository, token, fetchImpl = fetch, apiUrl = "https://api.github.com", deadline = Infinity }) {
   if (!/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(repository)) throw archiveFailure("repository-identity");
@@ -149,6 +150,7 @@ export async function validateVersion3Candidate(reader, number) {
   requireAcceptance(implementation?.version === 3, "delivery-version");
   requireAcceptance(implementation.finalizedHead === pull.head?.sha, "delivery-head-stale");
   const files = await reader.pages(`/pulls/${number}/files`, 3000);
+  assertSingleChange(files.flatMap(file => [file.filename, ...(file.previous_filename ? [file.previous_filename] : [])]), implementation);
   requireAcceptance(pull.number === number && pull.state === "open" && pull.draft === false && pull.base?.ref === targetBranch()
     && pull.base?.repo?.full_name === reader.repository && pull.head?.repo?.full_name === reader.repository
     && SHA.test(pull.base?.sha ?? "") && SHA.test(pull.head?.sha ?? "")

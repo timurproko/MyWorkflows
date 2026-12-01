@@ -1,0 +1,118 @@
+import { execFile } from "node:child_process";
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { archiveFailure, assertRepositoryPath, parseImplementation } from "./openspec-archive-policy.mjs";
+import { archiveReaderFromGet, inspectVersion3DeliverySnapshot } from "./openspec-archive-github.mjs";
+import { loadArchiveTool, snapshotOpenSpec } from "./openspec-archive-staging.mjs";
+import { parseConditionalAcceptance } from "./openspec-delivery-policy.mjs";
+import { verifyPrepared } from "./openspec-delivery-finalization.mjs";
+import { assertSingleChange, validatePinnedChange } from "./openspec-validation.mjs";
+import { gitOpenSpecSnapshot } from "./openspec-delivery-git.mjs";
+import { inspectUnassociatedActiveDelivery } from "./openspec-association-policy.mjs";
+
+const execute = promisify(execFile);
+const TOOL_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../node_modules/@fission-ai/openspec");
+const OPTIONS = { timeout: 30_000, maxBuffer: 8 * 1024 * 1024 };
+
+async function localEntries(root) {
+  const entries = new Map();
+  let size = 0;
+  async function walk(path) {
+    const info = await lstat(join(root, path));
+    if (info.isSymbolicLink() || !info.isFile() && !info.isDirectory()) throw archiveFailure("unsafe-openspec-tree", path);
+    if (info.isDirectory()) {
+      for (const name of await readdir(join(root, path))) await walk(`${path}/${name}`);
+    } else {
+      assertRepositoryPath(path);
+      if (info.size > OPTIONS.maxBuffer || (size += info.size) > 32 * 1024 * 1024 || entries.size >= 20_000) throw archiveFailure("spec-blob-size");
+      entries.set(path, await readFile(join(root, path)));
+    }
+  }
+  await walk("openspec");
+  return entries;
+}
+
+async function stage(entries, action) {
+  const root = await mkdtemp(join(tmpdir(), "delivery-preflight-"));
+  try {
+    for (const [path, bytes] of entries) {
+      assertRepositoryPath(path);
+      await mkdir(dirname(join(root, path)), { recursive: true });
+      await writeFile(join(root, path), bytes);
+    }
+    return await action(root);
+  } finally { await rm(root, { recursive: true, force: true }); }
+}
+
+/** Read-only validation of the local worktree, including untracked plan files, against the default merge base. */
+export async function checkLocalOpenSpec(body, { cwd = process.cwd(), run = execute, toolRoot = TOOL_ROOT } = {}) {
+  const implementation = parseImplementation(body);
+  const root = (await run("git", ["rev-parse", "--show-toplevel"], { ...OPTIONS, cwd })).stdout.trim();
+  const info = await lstat(join(root, "openspec")).catch(error => { if (error.code === "ENOENT") return null; throw error; });
+  const branch = (await run("gh", ["repo", "view", "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"], { ...OPTIONS, cwd: root })).stdout.trim();
+  if (!branch || branch.startsWith("-") || /[\s\x00]/.test(branch)) throw archiveFailure("delivery-target-identity");
+  const base = (await run("git", ["merge-base", "HEAD", `refs/remotes/origin/${branch}`], { ...OPTIONS, cwd: root })).stdout.trim();
+  const tracked = (await run("git", ["diff", "--name-only", "--no-renames", "-z", base], { ...OPTIONS, cwd: root })).stdout;
+  const staged = (await run("git", ["diff", "--cached", "--name-only", "--no-renames", "-z", base], { ...OPTIONS, cwd: root })).stdout;
+  const untracked = (await run("git", ["ls-files", "--others", "--exclude-standard", "-z"], { ...OPTIONS, cwd: root })).stdout;
+  // Include staged paths too: deleting a root from the worktree must not hide an index or committed plan.
+  const paths = [...new Set(`${tracked}${staged}${untracked}`.split("\0").filter(Boolean))];
+  const ids = assertSingleChange(paths, implementation, { association: Boolean(implementation) });
+  if (!implementation) {
+    if (ids.length) {
+      const head = (await run("git", ["rev-parse", "HEAD"], { ...OPTIONS, cwd: root })).stdout.trim();
+      const association = inspectUnassociatedActiveDelivery({ pull: { changed_files: paths.length, base: { sha: base }, head: { sha: head } },
+        files: paths.map(filename => ({ filename, status: "modified" })),
+        base: await gitOpenSpecSnapshot({ cwd: root, sha: base, gitImpl: run }),
+        head: { entries: info ? await localEntries(root) : new Map() } });
+      if (association.blocked) throw archiveFailure(association.reason, `Link the OpenSpec change ${association.changes.join(", ")} in the Automation block.`);
+    }
+    return;
+  }
+  if (!info) throw archiveFailure("delivery-change-missing", implementation.change);
+  const entries = await localEntries(root);
+  await stage(entries, async sandbox => {
+    if (implementation.archive) {
+      const manifest = parseConditionalAcceptance((entries.get(implementation.acceptanceManifest) ?? Buffer.alloc(0)).toString());
+      await verifyPrepared({ root: sandbox, body, repository: manifest.repository, sourcePr: manifest.sourcePr,
+        specBaseSha: manifest.specBaseSha, knownGaps: manifest.knownGaps });
+    } else {
+      const tool = await loadArchiveTool(toolRoot);
+      await validatePinnedChange(tool, sandbox, implementation.change);
+    }
+  });
+}
+
+/** Fetch a PR snapshot through the caller's gh credential; never validate a different local checkout for --pr. */
+export async function checkPullOpenSpec(body, number, { run = execute, cwd = process.cwd(), toolRoot = TOOL_ROOT } = {}) {
+  const repository = (await run("gh", ["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"], { ...OPTIONS, cwd })).stdout.trim();
+  const reader = archiveReaderFromGet(repository, async path => {
+    const response = await run("gh", ["api", path], { ...OPTIONS, cwd });
+    return JSON.parse(response.stdout);
+  });
+  const pull = await reader.get(`${reader.prefix}/pulls/${number}`);
+  if (pull.body !== body || pull.number !== Number(number)) throw archiveFailure("event-drift");
+  const implementation = parseImplementation(body);
+  const files = await reader.pages(`/pulls/${number}/files`, 3000);
+  if (files.length !== pull.changed_files) throw archiveFailure("association-diff-identity");
+  const ids = assertSingleChange(files.flatMap(file => [file.filename, ...(file.previous_filename ? [file.previous_filename] : [])]),
+    implementation, { association: Boolean(implementation) });
+  if (!implementation && ids.length) {
+    const association = inspectUnassociatedActiveDelivery({ pull, files,
+      base: await snapshotOpenSpec(reader, pull.base.sha), head: await snapshotOpenSpec(reader, pull.head.sha) });
+    if (association.blocked) throw archiveFailure(association.reason, `Link the OpenSpec change ${association.changes.join(", ")} in the Automation block.`);
+  }
+  if (implementation?.archive) {
+    await inspectVersion3DeliverySnapshot(reader, pull, implementation, pull.head.sha);
+  } else if (implementation) {
+    const snapshot = await snapshotOpenSpec(reader, pull.head.sha);
+    const entries = new Map();
+    for (const path of snapshot.entries.keys()) entries.set(path, await snapshot.blob(path));
+    await stage(entries, async root => validatePinnedChange(await loadArchiveTool(toolRoot), root, implementation.change));
+  }
+  const current = await reader.get(`${reader.prefix}/pulls/${number}`);
+  if (current.head?.sha !== pull.head?.sha || current.base?.sha !== pull.base?.sha || current.body !== body) throw archiveFailure("event-drift");
+}

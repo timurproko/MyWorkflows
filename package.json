@@ -13,7 +13,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@fission-ai/openspec": "2.1.1"
+    "@fission-ai/openspec": "2.2.0"
   },
   "devDependencies": {
     "vitest": "5.1.2",

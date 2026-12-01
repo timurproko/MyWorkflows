@@ -17,7 +17,10 @@ export async function loadArchiveTool(packageRoot, { deadline = Infinity } = {})
   const root = resolve(packageRoot);
   const pkg = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
   // Security: only the version this repository pins, and so reviewed and tested here, may finalize a change.
-  if (pkg.name !== "@fission-ai/openspec" || pkg.version !== await openspecVersion()) throw archiveFailure("openspec-version");
+  const pinned = await openspecVersion();
+  if (pkg.name !== "@fission-ai/openspec" || pkg.version !== pinned) {
+    throw archiveFailure("openspec-version", `The installed delivery tool does not match pinned OpenSpec ${pinned}; run delivery install to refresh the managed tool installation.`);
+  }
   const parser = await import(pathToFileURL(join(root, "dist/core/parsers/requirement-blocks.js")).href);
   const apply = await import(pathToFileURL(join(root, "dist/core/specs-apply.js")).href);
   const fences = await import(pathToFileURL(join(root, "dist/core/parsers/code-fence.js")).href);
@@ -32,7 +35,12 @@ export async function loadArchiveTool(packageRoot, { deadline = Infinity } = {})
     try {
       const result = await execute(process.execPath, [join(root, "bin/openspec.js"), ...args], { cwd, env, timeout: Math.min(30_000, remaining), maxBuffer: MAX_BLOB });
       return args.includes("--json") ? JSON.parse(result.stdout) : result.stdout;
-    } catch { throw archiveFailure("openspec-operation", args[0]); }
+    } catch (error) {
+      // Preserve pinned-validator diagnostics for the same actionable local/CI refusal. The child has no secrets.
+      const output = [error.stdout, error.stderr].filter(Boolean).join("\n")
+        .replaceAll(cwd, "<project>").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "").replaceAll("::", ": :").trim().slice(0, 12_000);
+      throw archiveFailure("openspec-operation", `${args[0]}${output ? `: ${output}` : ""}`);
+    }
   }
   return { ...parser, ...apply, ...fences, yaml, command };
 }

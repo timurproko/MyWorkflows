@@ -55,7 +55,8 @@ export async function ensureManagedCopy({ home = homedir(), url = SOURCE_URL, gi
  * only when this process runs from it. A development clone is never touched, and a failure (offline,
  * no access) is reported in one line and never blocks the command. Local edits in the managed copy are discarded.
  */
-export async function refreshManagedCopy({ home = homedir(), root = currentRoot(), now = Date.now(), force = false, git = defaultGit } = {}) {
+export async function refreshManagedCopy({ home = homedir(), root = currentRoot(), now = Date.now(), force = false,
+  git = defaultGit, refreshSkills = refreshOpenspecSkills } = {}) {
   if (!same(root, managedRoot(home))) return force ? "not the managed copy; nothing to update" : null;
   const stamp = join(root, ".git", STAMP);
   const last = (await stat(stamp).catch(() => null))?.mtimeMs ?? 0;
@@ -66,10 +67,17 @@ export async function refreshManagedCopy({ home = homedir(), root = currentRoot(
     // Rationale: a fetch that brings nothing may leave the stamp untouched, which would retry on every command.
     await utimes(stamp, new Date(now), new Date(now)).catch(() => {});
     const after = (await git(root, ["rev-parse", "HEAD"])).trim();
-    return before === after ? (force ? "already up to date" : null) : `shared workflow updated to ${after.slice(0, 7)}`;
+    const skillNotes = await refreshSkills({ home, root });
+    const update = before === after ? (force ? "already up to date" : null) : `shared workflow updated to ${after.slice(0, 7)}`;
+    return [update, ...skillNotes].filter(Boolean).join("\n") || null;
   } catch (error) {
     return `shared workflow not updated: ${String(error.stderr ?? error.message).trim().split("\n")[0]}`;
   }
+}
+
+async function refreshOpenspecSkills(options) {
+  const { installOpenspecSkills } = await import("./install.mjs");
+  return (await installOpenspecSkills(options)).filter(line => !line.startsWith("already linked"));
 }
 
 // Invariant: the managed copy is a mirror, never a place to edit, so it is reset to its upstream. A tool that
