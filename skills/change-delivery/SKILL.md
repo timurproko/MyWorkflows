@@ -56,13 +56,31 @@ branch. Implementation approval is not merge permission.
 - Continue an existing task in its existing worktree, branch and PR. One concern per pull request; unrelated
   changes and non-blocking follow-ups belong in separate work.
 
+## OpenSpec: use the shared pin
+
+Always use `delivery openspec <arguments>`, including `delivery openspec status --change <change>` and
+`delivery openspec validate <change> --type change --strict --no-interactive`. Never use the bare global
+command for validation: its version is not the shared workflow's pinned version, even if it reports success.
+Translate bare command hints printed by upstream into the delivery wrapper. A startup warning names global
+version drift; it does not change the global installation.
+
+A pull request carrying OpenSpec work must carry **exactly one OpenSpec change** and link that change in
+Automation. Split multiple changes into separate PRs; unrelated active changes inherited from the base do not count.
+Keep requirement introductions within **500 characters** and move examples/edge cases into scenarios or split
+behaviors. Strict validation rejects overlong ADDED introductions and MODIFIED introductions that exceed the limit
+and grow beyond the existing text. Preserve existing scenarios in MODIFIED replacements, and give each scenario
+a WHEN/GIVEN trigger and a THEN outcome. `delivery check-body` runs pinned validation and enforces change scope,
+not just body formatting; never substitute global validation for this pre-publication check.
+
 ## 2. Plan as a draft PR
 
 A change that needs a plan (new behaviour, a spec change, anything beyond a small fix) starts as an OpenSpec change
 in `openspec/changes/<change-id>/` when the repository has an `openspec/` folder. Write `tasks.md` as one task
 group per Implementation outcome, in the same order.
 
-Commit the plan, push, and open a **draft** PR to the default branch with the body in a file
+Prepare the body in a file using the format below. Before publishing a plan, run
+`delivery check-body --body-file .artifacts/pr-body.md` from its task worktree; it includes untracked plan files.
+Then commit the plan, push, and open a **draft** PR to the default branch
 (`gh pr create --draft --body-file .artifacts/pr-body.md`):
 
 ````markdown
@@ -124,7 +142,9 @@ Before ticking the **last** outcome:
 2. Add `## Acceptance` before `## Automation`: one to ten plain bullets (not checkboxes) saying what now holds,
    specific to this change, each one line of 20 to 300 bytes with the same content rules as Implementation.
 3. Push the final implementation head; do not merge the base merely to satisfy an up-to-date requirement.
-4. Check the final body: `delivery check-body --body-file .artifacts/pr-body.md --final`.
+4. Check the final body and pinned OpenSpec validation: `delivery check-body --body-file .artifacts/pr-body.md --final`.
+   Fix every refusal before the last tick; `delivery check-body --pr <number> --final` checks the remote PR head,
+   not local unpublished edits.
 
 Then tick the last outcome and report as soon as the work is pushed. CI and the review start together; do not
 wait for green CI before reporting or starting review. The bot keeps its existing behavior: it verifies the

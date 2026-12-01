@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { installOpenspecSkills } from "../scripts/install.mjs";
-import { ensureOpenspecSkills, generatedSkills, openspecInitArguments } from "../scripts/openspec-skills.mjs";
+import { ensureOpenspecSkills, generatedSkills, openspecInitArguments, pinnedSkillGuidance } from "../scripts/openspec-skills.mjs";
+import { openspecVersion } from "../scripts/openspec-version.mjs";
 
 const roots: string[] = [];
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
@@ -29,6 +30,54 @@ function generator(names: string[], calls: string[] = []) {
 const ALL = ["openspec-propose", "openspec-apply-change", "openspec-archive-change", "openspec-sync-specs"];
 
 describe("OpenSpec skills", () => {
+  it("normalizes upstream commands without double-wrapping commands or altering frontmatter and paths", () => {
+    const upstream = '---\nname: openspec-propose\nallowed-tools: Bash(openspec:*)\n---\n\n' +
+      '`openspec status --change example`\n```bash\nopenspec validate example --strict\n```\n' +
+      '`delivery openspec status --json`\n`openspec new change example`\n`npx openspec validate example`\nopenspec/specs/example/spec.md\n';
+    const normalized = pinnedSkillGuidance(upstream);
+    expect(normalized).toMatch(/^---\nname: openspec-propose\nallowed-tools: Bash\(delivery:\*\)\n---/);
+    expect(normalized).toContain('delivery openspec validate example --strict');
+    expect(normalized).toContain('delivery openspec status --change example');
+    expect(normalized).toContain('delivery openspec new change example');
+    expect(normalized).not.toContain('delivery delivery');
+    expect(normalized).not.toContain('npx delivery');
+    expect(normalized).toContain('openspec/specs/example/spec.md');
+    expect(normalized).toContain('Exactly one OpenSpec change');
+    expect(normalized).toContain('500 characters');
+    expect(normalized).toContain('Never use the bare global command for validation');
+    expect(normalized).not.toMatch(/(?<!delivery )openspec (?:validate|status)\b/);
+  });
+
+  it("keeps worker-facing validation and status examples pinned without copying the pin number", async () => {
+    const pinned = await openspecVersion();
+    for (const path of ['skills/change-delivery/SKILL.md', 'README.md', 'docs/openspec-validation.md']) {
+      const text = await readFile(path, 'utf8');
+      expect(text).not.toMatch(/(?<!delivery )\bopenspec (?:validate|status)\b/);
+      expect(text).not.toContain(pinned);
+      expect(text).toContain('500 characters');
+      expect(text).toMatch(/exactly one/i);
+      expect(text).toContain('delivery check-body');
+      expect(text).toMatch(/(?:Never|never)[\s\S]{0,100}global/);
+    }
+  });
+
+  it("refreshes old generated skills at the unchanged manifest pin and updates their installed links", async () => {
+    const pinned = await openspecVersion();
+    const { root, home } = await checkout(pinned);
+    const generate = async (directory: string) => {
+      const target = join(directory, '.agents', 'skills', 'openspec-propose');
+      await mkdir(target, { recursive: true });
+      await writeFile(join(target, 'SKILL.md'), '---\nname: openspec-propose\n---\n\n`openspec validate example --strict`\n');
+    };
+    await installOpenspecSkills({ home, root, generate });
+    const linked = join(home, '.agents', 'skills', 'openspec-propose', 'SKILL.md');
+    await writeFile(linked, 'old instructions: openspec validate example --strict\n');
+    await writeFile(join(root, '.generated', 'openspec-version'), `${pinned}\n`);
+    expect(await installOpenspecSkills({ home, root, generate })).toContain(`generated 1 OpenSpec ${pinned} skills`);
+    expect(await readFile(linked, 'utf8')).toContain('delivery openspec validate example --strict');
+    expect(await readFile(join(root, '.generated', 'openspec-version'), 'utf8')).toContain('delivery-guidance-v1');
+  });
+
   it("generates the pinned version once, withholds the skills the bot owns, and links the rest for every agent", async () => {
     const { root, home } = await checkout();
     const generate = generator(ALL);

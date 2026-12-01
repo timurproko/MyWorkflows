@@ -33,9 +33,8 @@ async function write(root: string, entries: Record<string, string>) {
 }
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), "delivery-preflight-test-")); roots.push(root);
-  const git = (args: string[]) => execute("git", args, { cwd: root });
+  const git = (args: string[]) => execute("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", ...args], { cwd: root });
   await git(["init", "--quiet", "-b", "main"]);
-  await git(["config", "user.name", "Fixture"]); await git(["config", "user.email", "fixture@example.test"]);
   await write(root, { "openspec/config.yaml": "schema: spec-driven\n", "openspec/specs/example/spec.md": canonical,
     "openspec/changes/inherited/proposal.md": "An unrelated plan inherited from main.\n" });
   await git(["add", "."]); await git(["commit", "--quiet", "-m", "baseline"]);
@@ -85,6 +84,29 @@ describe("pinned OpenSpec publication preflight", () => {
     expect(() => assertSingleChange(["openspec/changes/example/tasks.md", "openspec/changes/renamed/tasks.md"], { change: "example" }))
       .toThrow("delivery-change-count");
   });
+
+  it("rejects an untracked active plan whose body omits its association", async () => {
+    const { root, checkLocal } = await fixture();
+    await writeFile(join(root, 'body.md'), body.split('## Automation')[0]);
+    await expect(main(['--body-file', join(root, 'body.md')], { checkLocal })).resolves.toMatchObject({ ok: false,
+      reason: 'draft-missing-implementation-association' });
+  }, 20_000);
+
+  it("preserves plain deliveries and rejects multiple changes even when the whole root was deleted", async () => {
+    const { root, git, checkLocal } = await fixture();
+    await rm(join(root, 'openspec/changes/example'), { recursive: true });
+    await write(root, { 'openspec/changes/another/proposal.md': 'An inherited second plan.\n' });
+    await git(['add', '.']); await git(['commit', '--quiet', '-m', 'two inherited plans']);
+    const base = (await git(['rev-parse', 'HEAD'])).stdout.trim();
+    await git(['update-ref', 'refs/remotes/origin/main', base]);
+    const plain = body.split('## Automation')[0];
+    await expect(checkLocal(plain)).resolves.toBeUndefined();
+    await rm(join(root, 'openspec'), { recursive: true });
+    await git(['add', '-A']);
+    await expect(checkLocal(plain)).rejects.toMatchObject({ archiveCode: 'delivery-change-count' });
+    await git(['commit', '--quiet', '-m', 'remove OpenSpec root']);
+    await expect(checkLocal(plain)).rejects.toMatchObject({ archiveCode: 'delivery-change-count' });
+  }, 20_000);
 
   it("does not fall back to a differently versioned tool installation", async () => {
     const { root, run } = await fixture();

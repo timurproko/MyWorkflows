@@ -52,17 +52,14 @@ export async function checkLocalOpenSpec(body, { cwd = process.cwd(), run = exec
   const implementation = parseImplementation(body);
   const root = (await run("git", ["rev-parse", "--show-toplevel"], { ...OPTIONS, cwd })).stdout.trim();
   const info = await lstat(join(root, "openspec")).catch(error => { if (error.code === "ENOENT") return null; throw error; });
-  if (!info && !implementation) {
-    // A deleted openspec root can still carry several changes in the PR diff.
-    const tracked = await run("git", ["ls-files", "-z", "--", "openspec"], { ...OPTIONS, cwd: root });
-    if (!tracked.stdout) return;
-  }
   const branch = (await run("gh", ["repo", "view", "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"], { ...OPTIONS, cwd: root })).stdout.trim();
   if (!branch || branch.startsWith("-") || /[\s\x00]/.test(branch)) throw archiveFailure("delivery-target-identity");
   const base = (await run("git", ["merge-base", "HEAD", `refs/remotes/origin/${branch}`], { ...OPTIONS, cwd: root })).stdout.trim();
   const tracked = (await run("git", ["diff", "--name-only", "--no-renames", "-z", base], { ...OPTIONS, cwd: root })).stdout;
+  const staged = (await run("git", ["diff", "--cached", "--name-only", "--no-renames", "-z", base], { ...OPTIONS, cwd: root })).stdout;
   const untracked = (await run("git", ["ls-files", "--others", "--exclude-standard", "-z"], { ...OPTIONS, cwd: root })).stdout;
-  const paths = [...new Set(`${tracked}${untracked}`.split("\0").filter(Boolean))];
+  // Include staged paths too: deleting a root from the worktree must not hide an index or committed plan.
+  const paths = [...new Set(`${tracked}${staged}${untracked}`.split("\0").filter(Boolean))];
   const ids = assertSingleChange(paths, implementation, { association: Boolean(implementation) });
   if (!implementation) {
     if (ids.length) {
