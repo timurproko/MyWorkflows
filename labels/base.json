@@ -2,45 +2,49 @@
   "version": 1,
   "labels": {
     "under-review": {
-      "name": "🤖 Review",
+      "name": "Review",
       "color": "840479",
       "description": "",
       "previousNames": [
+        "🤖 Review",
         "🤖 Under review"
       ],
       "reference": {
         "id": 13190967182,
         "nodeId": "LA_kwDOVy9vAc8AAAADEj4vjg",
-        "name": "🤖 Review",
+        "name": "Review",
         "color": "840479",
         "description": ""
       }
     },
     "review-approved": {
-      "name": "🤖 Approved",
+      "name": "Approved",
       "color": "1a7f37",
       "description": "",
-      "previousNames": [],
+      "previousNames": [
+        "🤖 Approved"
+      ],
       "reference": {
         "id": 13192323713,
         "nodeId": "LA_kwDOVy9vAc8AAAADElLigQ",
-        "name": "🤖 Approved",
+        "name": "Approved",
         "color": "1a7f37",
         "description": ""
       }
     },
     "review-changes-needed": {
-      "name": "🤖 Build",
+      "name": "Build",
       "color": "9a6700",
       "description": "",
       "previousNames": [
+        "🤖 Build",
         "🤖 Rework",
         "🤖 Changes needed"
       ],
       "reference": {
         "id": 13192323855,
         "nodeId": "LA_kwDOVy9vAc8AAAADElLjDw",
-        "name": "🤖 Build",
+        "name": "Build",
         "color": "9a6700",
         "description": ""
       }
