@@ -150,8 +150,11 @@ Then tick the last outcome and report as soon as the work is pushed. CI and the 
 wait for green CI before reporting or starting review. The bot keeps its existing behavior: it verifies the
 completed draft snapshot and marks ready, then commits `docs(openspec): finalize <change-id>` and records the
 archive and finalized head in Automation. Agents never mark a pull request ready. Always `git pull` before
-pushing again; never revert a finalization commit, push fixes on top. A fully ticked draft that stays draft
-means the bot refused it: read the Delivery workflow result for the reason.
+pushing again; never revert a finalization commit, push fixes on top. While outcomes or OpenSpec tasks are
+open, the **Promote or finalize the delivery** check stays green with `PR stays draft: N of M outcomes are open`
+in its summary; that is waiting, not a failure. A red check names the reason and one line saying what to repair:
+fix it and push. A fully ticked draft that stays draft means the bot refused it: read that line.
+Details: `docs/delivery-status.md` in MyWorkflows.
 
 A PR that links no change follows the same flow with the Automation section left out: the bot marks it ready
 when every outcome is ticked and the body is valid, and there is nothing to finalize. No review-approval dispatch

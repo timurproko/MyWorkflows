@@ -1,6 +1,6 @@
 # Expected draft waiting is not a failed delivery
 
-Status: proposed; implementation requires plan approval. This PR changes only this plan.
+Status: approved and implemented in this PR; see `docs/delivery-status.md` for the user-facing description.
 
 ## Problem and boundary
 
