@@ -135,6 +135,24 @@ describe("trusted finalization publication", () => {
     expect(f.state.readyCalls).toBe(0);
   }, 120_000);
 
+  it.each([".openspec.yaml", "proposal.md", "design.md", "tasks.md", "specs/example/spec.md"])("keeps a completed draft missing %s green without writes", async missing => {
+    const f = await fixture();
+    f.state.draft = true;
+    await commit(f.seed, "unfinished planning", { [`openspec/changes/example/${missing}`]: null });
+    await git(f.seed, ["push", "--quiet", "origin", "feature/example"]);
+    const before = await f.remoteHead();
+    const result = await f.reconcile();
+    expect(result).toMatchObject({ disposition: "blocked", reason: "draft-artifacts-incomplete",
+      missingArtifacts: [`openspec/changes/example/${missing.startsWith("specs/") ? "specs/**/spec.md" : missing}`] });
+    const lines: string[] = [];
+    expect(reportResult(result, line => lines.push(line))).toBe(0);
+    expect(lines.join("\n")).not.toContain("::error");
+    expect(deliverySummary(7, result)).toContain("planning files are still missing:");
+    expect(await f.remoteHead()).toBe(before);
+    expect(f.state).toMatchObject({ draft: true, readyCalls: 0 });
+    expect(f.mutations).toEqual([]);
+  }, 120_000);
+
   it("preserves pinned validator diagnostics when a completed draft has an overlong introduction", async () => {
     const f = await fixture();
     f.state.draft = true;

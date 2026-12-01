@@ -43,6 +43,8 @@ repair("task-in-fence task-format task-identities task-designation task-designat
 repair("tasks-incomplete", "Complete the linked change's open tasks before rerunning finalization.");
 repair("implementation-progress-incomplete", "Complete the open Implementation outcomes before rerunning finalization.");
 repair("artifacts-incomplete", "Supply the missing required planning artifacts and rerun pinned validation.");
+repair("planning-artifacts-incomplete", "Restore the named required planning files, including .openspec.yaml, and run delivery check-body before publishing.");
+repair("delivery-schema", "Use repository-local spec-driven planning with the required delivery artifacts and rerun delivery check-body.");
 repair("delivery-artifact-missing delta-missing delta-path delivery-spec-missing delivery-content-missing",
   "Restore the named linked-change artifact/spec or correct its path, then rerun pinned validation.");
 repair("openspec-operation",
@@ -96,6 +98,12 @@ function validProgress(value, source) {
 /** An explicit waiting allowlist; neither a skipped disposition nor an unknown reason implies success. */
 export function deliveryStatus(result) {
   const reason = result.reason;
+  if (result.disposition !== "failed" && reason === "draft-artifacts-incomplete"
+    && Array.isArray(result.missingArtifacts) && result.missingArtifacts.length > 0
+    && result.missingArtifacts.every(path => typeof path === "string"
+      && /^openspec\/changes\/[a-z0-9]+(?:-[a-z0-9]+)*\/(?:\.openspec\.yaml|proposal\.md|design\.md|tasks\.md|specs\/\*\*\/spec\.md)$/.test(path))) {
+    return { exitCode: 0, message: `PR stays draft: planning files are still missing: ${result.missingArtifacts.map(safeStatusText).join(", ")}. No promotion or writes.` };
+  }
   if (result.disposition !== "failed" && COUNTED.has(reason) && result.progress) {
     const source = reason === "draft-tasks-incomplete" ? "OpenSpec tasks" : "Implementation";
     if (validProgress(result.progress, source)) {

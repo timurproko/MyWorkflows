@@ -98,7 +98,8 @@ const DRAFT_INFRASTRUCTURE_FAILURES = new Set([
 function draftBlock(error) {
   if (error?.archiveCode === "finalization-head-changed") return { disposition: "retry", reason: "draft-head-changed", commits: [] };
   return typeof error?.archiveCode === "string" && !DRAFT_INFRASTRUCTURE_FAILURES.has(error.archiveCode)
-    ? { disposition: error.archiveCode === "implementation-progress-incomplete" ? "skipped" : "blocked", reason: `draft-${error.archiveCode}`,
+    ? { disposition: error.archiveCode === "implementation-progress-incomplete" ? "skipped" : "blocked", reason: error.archiveCode === "planning-artifacts-incomplete" ? "draft-artifacts-incomplete" : `draft-${error.archiveCode}`,
+      ...(error.missingArtifacts ? { missingArtifacts: error.missingArtifacts } : {}),
       ...(error.archiveDetail ? { detail: error.archiveDetail } : {}),
       ...(error.progress ? { progress: error.progress } : {}), commits: [] }
     : null;

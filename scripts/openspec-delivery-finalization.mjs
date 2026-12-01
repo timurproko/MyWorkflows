@@ -8,6 +8,7 @@ import { conditionalAcceptanceBytes, deliveryContentDigest, parseConditionalAcce
   verifyConditionalAcceptance } from "./openspec-delivery-policy.mjs";
 import { loadArchiveTool } from "./openspec-archive-staging.mjs";
 import { validatePinnedChange } from "./openspec-validation.mjs";
+import { inspectPlanningArtifacts } from "./openspec-artifacts.mjs";
 
 const MAX_FILE = 8 * 1024 * 1024;
 
@@ -176,8 +177,6 @@ export async function prepareSinglePrDelivery({ root, change, repository, source
     source = implementation.archive;
     date = implementation.archive.slice("openspec/changes/archive/".length, "openspec/changes/archive/".length + 10);
   }
-  const taskText = await readFile(join(root, source, "tasks.md"), "utf8").catch(() => { throw archiveFailure("delivery-tasks-missing"); });
-  inspectTasks(taskText);
   const scenarios = parseImplementationAcceptanceScenarios(body, 3);
   if (!Array.isArray(knownGaps) || knownGaps.some(gap => typeof gap !== "string" || !gap.trim())) throw archiveFailure("delivery-known-gaps");
   const before = await collect(root);
@@ -191,9 +190,9 @@ export async function prepareSinglePrDelivery({ root, change, repository, source
       await rename(join(sandbox, implementation.archive), join(sandbox, active)).catch(() => { throw archiveFailure("delivery-artifact-missing"); });
     }
     const tool = await loadArchiveTool(toolRoot);
-    const status = await tool.command(sandbox, ["status", "--change", change, "--json"]);
-    if (status.schemaName !== "spec-driven" || status.planningHome?.kind !== "repo"
-      || status.artifacts?.some(item => !["done", "skipped"].includes(item.status))) throw archiveFailure("artifacts-incomplete");
+    const planningEntries = refinalize ? await collect(sandbox) : before;
+    const status = await inspectPlanningArtifacts(tool, sandbox, change, planningEntries);
+    inspectTasks(planningEntries.get(`${active}tasks.md`).toString());
     await validatePinnedChange(tool, sandbox, change);
     const deltaPaths = status.artifactPaths.specs?.existingOutputPaths ?? [];
     const capabilities = deltaPaths.map(path => {
