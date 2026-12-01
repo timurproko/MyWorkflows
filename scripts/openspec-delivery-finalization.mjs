@@ -7,6 +7,7 @@ import { parseImplementationAcceptanceScenarios } from "./openspec-acceptance-ch
 import { conditionalAcceptanceBytes, deliveryContentDigest, parseConditionalAcceptance,
   verifyConditionalAcceptance } from "./openspec-delivery-policy.mjs";
 import { loadArchiveTool } from "./openspec-archive-staging.mjs";
+import { validatePinnedChange } from "./openspec-validation.mjs";
 
 const MAX_FILE = 8 * 1024 * 1024;
 
@@ -79,7 +80,7 @@ function artifactEntries(entries, prefix, except = new Set()) {
   return [...entries].filter(([path]) => path.startsWith(prefix) && !except.has(path));
 }
 
-async function verifyPrepared({ root, body, repository, sourcePr, specBaseSha, knownGaps }) {
+export async function verifyPrepared({ root, body, repository, sourcePr, specBaseSha, knownGaps }) {
   const implementation = parseImplementation(body);
   if (implementation?.version !== 3 || !implementation.archive || !implementation.acceptanceManifest) throw archiveFailure("delivery-not-finalized");
   const manifestText = await readFile(join(root, implementation.acceptanceManifest), "utf8");
@@ -193,7 +194,7 @@ export async function prepareSinglePrDelivery({ root, change, repository, source
     const status = await tool.command(sandbox, ["status", "--change", change, "--json"]);
     if (status.schemaName !== "spec-driven" || status.planningHome?.kind !== "repo"
       || status.artifacts?.some(item => !["done", "skipped"].includes(item.status))) throw archiveFailure("artifacts-incomplete");
-    await tool.command(sandbox, ["validate", change, "--type", "change", "--strict", "--no-interactive"]);
+    await validatePinnedChange(tool, sandbox, change);
     const deltaPaths = status.artifactPaths.specs?.existingOutputPaths ?? [];
     const capabilities = deltaPaths.map(path => {
       const rel = relative(sandbox, path).replaceAll("\\", "/");

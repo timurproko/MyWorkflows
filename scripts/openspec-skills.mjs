@@ -7,6 +7,17 @@ import { openspecVersion } from "./openspec-version.mjs";
 const PACKAGE = "@fission-ai/openspec";
 const GENERATED = ".generated";
 const MARKER = "openspec-version";
+const GUIDANCE_REVISION = "delivery-guidance-v1";
+
+/** Normalize upstream-generated commands without maintaining a fork of the pinned skills. */
+export function pinnedSkillGuidance(text) {
+  const commands = "validate|status|new|instructions|list|show|doctor|context|schemas|view|store|init|update|archive";
+  const normalized = text.replace(new RegExp(`(?<![\\w/-])(?<!delivery )(?:npx(?: --yes| -y)? )?openspec(?= (?:${commands})\\b)`, "g"), "delivery openspec")
+    .replaceAll("Bash(openspec:*)", "Bash(delivery:*)");
+  const guidance = "## Shared delivery validation\n\nUse `delivery openspec` for every OpenSpec command, including status and validation. Never use the bare global command for validation: its version is not the shared workflow's pinned version. Translate bare command hints printed by upstream into the delivery wrapper. Exactly one OpenSpec change is allowed per linked pull request. Keep requirement introductions within 500 characters; move examples into scenarios. Strict validation also rejects growing overlong MODIFIED introductions. Before publishing a plan or completing implementation, run `delivery check-body --body-file <path>` (add `--final` before the last outcome).\n\n";
+  const frontmatter = /^(---\r?\n[\s\S]*?\r?\n---\r?\n)/.exec(normalized);
+  return frontmatter ? normalized.replace(frontmatter[0], `${frontmatter[0]}\n${guidance}`) : `${guidance}${normalized}`;
+}
 // Rationale: synchronizing specifications and archiving a change belong to the delivery bot, so the skills that
 // let an agent do either by hand are not handed out.
 const WITHHELD = new Set(["openspec-archive-change", "openspec-sync-specs"]);
@@ -31,8 +42,9 @@ export async function generatedSkills(root) {
 export async function ensureOpenspecSkills({ root, generate = generateWithOpenspec, version } = {}) {
   const pinned = version ?? await openspecVersion(join(root, "package.json"));
   const marker = join(root, GENERATED, MARKER);
+  const expected = `${pinned}\n${GUIDANCE_REVISION}`;
   const current = (await readFile(marker, "utf8").catch(() => "")).trim();
-  if (current === pinned && (await generatedSkills(root)).length > 0) return null;
+  if (current === expected && (await generatedSkills(root)).length > 0) return null;
 
   const scratch = await mkdtemp(join(tmpdir(), "delivery-openspec-skills-"));
   try {
@@ -42,6 +54,10 @@ export async function ensureOpenspecSkills({ root, generate = generateWithOpensp
     const complete = [];
     for (const name of names) if (await stat(join(produced, name, "SKILL.md")).catch(() => null)) complete.push(name);
     if (complete.length === 0) throw new Error(`OpenSpec ${pinned} produced no skills`);
+    for (const name of complete) {
+      const skill = join(produced, name, "SKILL.md");
+      await writeFile(skill, pinnedSkillGuidance(await readFile(skill, "utf8")));
+    }
     // Invariant: the previous skills stay in place until the new ones exist, so a failed generation loses nothing.
     const target = generatedSkillsRoot(root);
     await mkdir(target, { recursive: true });
@@ -50,7 +66,7 @@ export async function ensureOpenspecSkills({ root, generate = generateWithOpensp
       await rm(join(target, name), { recursive: true, force: true });
       await cp(join(produced, name), join(target, name), { recursive: true });
     }
-    await writeFile(marker, `${pinned}\n`);
+    await writeFile(marker, `${expected}\n`);
     return `generated ${complete.length} OpenSpec ${pinned} skills`;
   } finally {
     await rm(scratch, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});

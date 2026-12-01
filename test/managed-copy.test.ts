@@ -82,6 +82,18 @@ describe("managed copy", () => {
     expect(await refreshManagedCopy({ home, root, force: true })).toBe("already up to date");
   });
 
+  it("refreshes generated skill guidance on an explicit update even when the checkout head is unchanged", async () => {
+    const { origin, home } = await upstream();
+    await ensureManagedCopy({ home, url: origin });
+    const root = managedRoot(home);
+    const calls: unknown[] = [];
+    const note = await refreshManagedCopy({ home, root, force: true, refreshSkills: async (options: unknown) => {
+      calls.push(options); return ["generated pinned OpenSpec skills with current delivery guidance"];
+    } });
+    expect(calls).toEqual([{ home, root }]);
+    expect(note).toBe("already up to date\ngenerated pinned OpenSpec skills with current delivery guidance");
+  });
+
   it("reports a failed refresh in one line without throwing", async () => {
     const { origin, home } = await upstream();
     await ensureManagedCopy({ home, url: origin });

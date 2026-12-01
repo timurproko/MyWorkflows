@@ -56,7 +56,8 @@ describe("delivery body check", () => {
     try {
       await writeFile(join(root, "body.md"), body({ acceptance: "- Rows render as <job> placeholders in the list." }));
       await expect(main(["--body-file", join(root, "body.md")])).resolves.toMatchObject({ ok: false, reason: "draft-acceptance-checklist-item" });
-      await expect(main(["--pr", "773"], { readPullBody: async number => { expect(number).toBe("773"); return body(); } }))
+      await expect(main(["--pr", "773"], { readPullBody: async number => { expect(number).toBe("773"); return body(); },
+        checkPull: async (text, number) => { expect(text).toBe(body()); expect(number).toBe("773"); } }))
         .resolves.toEqual({ ok: true, complete: true });
       await expect(main([])).rejects.toThrow("exactly one");
     } finally { await rm(root, { recursive: true, force: true }); }

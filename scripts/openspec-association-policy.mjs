@@ -1,6 +1,7 @@
 import { classifyDocumentationAutoMerge } from "./documentation-auto-merge.mjs";
 import { snapshotOpenSpec } from "./openspec-archive-staging.mjs";
 import { archiveFailure, CHANGE, SHA } from "./openspec-archive-policy.mjs";
+import { assertSingleChange } from "./openspec-validation.mjs";
 
 const ACTIVE_PREFIX = "openspec/changes/";
 const ARCHIVE_PREFIX = `${ACTIVE_PREFIX}archive/`;
@@ -23,6 +24,7 @@ export function inspectUnassociatedActiveDelivery({ pull, files, base, head }) {
     || !SHA.test(pull.base?.sha ?? "") || !SHA.test(pull.head?.sha ?? "")) throw archiveFailure("association-diff-identity");
   const paths = classifyDocumentationAutoMerge(files);
   if (!paths.examinedPaths.length) throw archiveFailure("association-diff");
+  assertSingleChange(paths.examinedPaths, null, { association: false });
   const changes = [...new Set(paths.examinedPaths.map(activeChange).filter(Boolean))].sort();
   const blocking = changes.filter(change => {
     const inBase = snapshotHasChange(base, change);

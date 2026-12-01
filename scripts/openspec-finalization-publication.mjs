@@ -14,6 +14,7 @@ import { classifySpecBase, replaySpecSnapshot } from "./spec-base-impact.mjs";
 import { archiveFailure, archivePaths, assertArchiveDiff, parseImplementation, SHA } from "./openspec-archive-policy.mjs";
 import { targetBranch } from "./delivery-target.mjs";
 import { promotePlainDraft } from "./plain-delivery.mjs";
+import { assertSingleChange } from "./openspec-validation.mjs";
 
 const execute = promisify(execFile);
 const ARCHIVE_ROOT = "openspec/changes/archive/";
@@ -93,7 +94,8 @@ const DRAFT_INFRASTRUCTURE_FAILURES = new Set([
 function draftBlock(error, declaredComplete = false) {
   if (error?.archiveCode === "finalization-head-changed") return { disposition: "retry", reason: "draft-head-changed", commits: [] };
   return typeof error?.archiveCode === "string" && !DRAFT_INFRASTRUCTURE_FAILURES.has(error.archiveCode)
-    ? { disposition: declaredComplete ? "blocked" : "skipped", reason: `draft-${error.archiveCode}`, commits: [] }
+    ? { disposition: declaredComplete ? "blocked" : "skipped", reason: `draft-${error.archiveCode}`,
+      ...(error.archiveDetail ? { detail: error.archiveDetail } : {}), commits: [] }
     : null;
 }
 
@@ -138,6 +140,8 @@ async function promoteCompletedDraft({ reader, publisher, pull, implementation, 
     if (await git(["rev-parse", "refs/remotes/origin/candidate"]) !== pull.head.sha) throw archiveFailure("finalization-head-changed");
     await git(["checkout", "--quiet", "--detach", pull.head.sha]);
     const baseline = await git(["merge-base", target, pull.head.sha]);
+    const paths = await git(["diff", "--name-only", "--no-renames", "-z", baseline, pull.head.sha, "--", "openspec"]);
+    assertSingleChange(paths.split("\0").filter(Boolean), implementation);
     const impact = await classifySpecBase({ baseline, target, head: pull.head.sha, change: implementation.change,
       archive: implementation.archive, snapshot: sha => gitOpenSpecSnapshot({ cwd: checkout, sha, env, gitImpl }),
       ancestor: async (base, tip) => {
@@ -241,6 +245,8 @@ export async function reconcileFinalization({ reader, publisher, number, toolRoo
     const scope = archivePaths(change, effectiveDate, capabilities);
 
     const mergeBase = await git(["merge-base", target, head]);
+    const changedPaths = await git(["diff", "--name-only", "--no-renames", "-z", mergeBase, head, "--", "openspec"]);
+    assertSingleChange(changedPaths.split("\0").filter(Boolean), implementation);
     const manifest = archive ? parseConditionalAcceptance(await readFile(join(checkout, archive, "acceptance.md"), "utf8")) : null;
     const baseline = manifest?.specBaseSha ?? mergeBase;
     // Never repair a corrupt record on the same certified head. Developer fixes on a new head can be re-finalized.
