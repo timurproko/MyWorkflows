@@ -6,11 +6,11 @@
 
 | Key | GitHub name | Color | Previous names |
 | --- | --- | --- | --- |
-| `under-review` | Review | `840479` | 🤖 Review, 🤖 Under review |
-| `review-approved` | Approved | `1a7f37` | 🤖 Approved |
-| `review-changes-needed` | Build | `9a6700` | 🤖 Build, 🤖 Rework, 🤖 Changes needed |
+| `under-review` | review | `840479` | Review, 🤖 Review, 🤖 Under review |
+| `review-approved` | approved | `1a7f37` | Approved, 🤖 Approved |
+| `review-changes-needed` | build | `9a6700` | Build, 🤖 Build, 🤖 Rework, 🤖 Changes needed |
 
-The table and JSON example are fixed bootstrap examples, not a second current palette: routine UI edits update only the published manifest and do not require guidance edits. Each has an empty description. Current names are plain text: the earlier names started with U+1F916 and one ordinary space, without a variation selector, and remain `previousNames` so consumer sync renames those definitions in place with their assignments. Valid names **may omit the robot prefix**: never infer a role from spelling, colour or emoji. The reference is the managed labels on the **timurproko/MyWorkflows GitHub Labels page**, not labels with coincidentally matching names elsewhere.
+The table and JSON example are fixed bootstrap examples, not a second current palette: routine UI edits update only the published manifest and do not require guidance edits. Each has an empty description. Current names are lowercase plain text: capitalised names are prepended to `previousNames` ahead of the older names starting with U+1F916 and one ordinary space, without a variation selector, so consumer sync renames definitions in place with their assignments. Valid names **may omit the robot prefix**: never infer a role from spelling, colour or emoji. The reference is the managed labels on the **timurproko/MyWorkflows GitHub Labels page**, not labels with coincidentally matching names elsewhere.
 
 Each entry has this shape (all three keys are present):
 
@@ -19,14 +19,14 @@ Each entry has this shape (all three keys are present):
   "version": 1,
   "labels": {
     "under-review": {
-      "name": "🤖 Review",
+      "name": "review",
       "color": "840479",
       "description": "",
-      "previousNames": ["🤖 Under review"],
+      "previousNames": ["Review", "🤖 Review", "🤖 Under review"],
       "reference": {
         "id": 13190967182,
         "nodeId": "LA_kwDOVy9vAc8AAAADEj4vjg",
-        "name": "🤖 Under review",
+        "name": "Review",
         "color": "840479",
         "description": ""
       }
@@ -35,7 +35,7 @@ Each entry has this shape (all three keys are present):
 }
 ```
 
-`previousNames` is always an array, empty when there is no history. `reference.id` and the `nodeId` node id identify the source GitHub label across renames; they are **not ids of labels in consumers**. The remaining reference fields record the last accepted source observation. The initial manifest deliberately requests the shortened names while recording the observed old reference names; normal default-on sync after merge aligns those source labels in place. No agent runs a live label-write command for this change.
+`previousNames` is always an array, empty when there is no history. `reference.id` and the `nodeId` node id identify the source GitHub label across renames; they are **not ids of labels in consumers**. The remaining reference fields record the last accepted source observation. The lowercase migration deliberately requests lowercase names while retaining the last accepted capitalised reference snapshots; normal default-on sync after merge aligns those source labels in place. No agent runs a live label-write command for this change.
 
 ## Reference UI edits, reconciliation and protection
 
@@ -89,9 +89,44 @@ Each consumer receives a changed manifest on its **next forwarded delivery event
 | Neither current nor previous exists | Create the current definition |
 | Multiple previous definitions, or ambiguous case/normalization collision | Refuse rather than guess, duplicate or delete |
 
-Renaming preserves the GitHub label id and existing issue/PR assignments. If old and new both exist, the new one wins, the old one is left alone and reported; assignments are not merged automatically. Report mode shows each planned rename and conflict with zero mutation. Sync never deletes definitions or directly modifies assignments. Removed manifest entries become unmanaged. GitHub write payloads contain only the endpoint's supported fields, not reference metadata/history. Permission/API failures remain visible warnings and summaries, independently of promotion, finalization and the Delivery check. No label job is a prerequisite of required delivery jobs.
+Renaming preserves the GitHub label id and existing issue/PR assignments. GitHub label names are case-insensitively unique: capitalised `Review` and lowercase `review` cannot be separate live definitions. The existing PATCH `new_name` path changes spelling on that same identity; folded lookup must not suppress the exact spelling comparison. Explicit same-role case aliases resolve that definition once, not as a collision or two previous definitions. An impossible listing containing both case spellings fails validation before writes. If genuinely distinct old and new definitions both exist (for example `🤖 Review` and `review`), the new one wins, the old one is left alone and reported; assignments are not merged automatically. Report mode shows each planned rename and conflict with zero mutation. Sync never deletes definitions or directly modifies assignments. Removed manifest entries become unmanaged. GitHub write payloads contain only the endpoint's supported fields, not reference metadata/history. Permission/API failures remain visible warnings and summaries, independently of promotion, finalization and the Delivery check. No label job is a prerequisite of required delivery jobs.
 
 Definition sync needs no caller edit for callers tracking `main`. Open-PR exclusivity separately requires the tiny label-only caller described below, not edits to delivery triggers. Version-pinned callers must update the workflow reference and matching `tools_ref` to the same reviewed revision; `tools_ref` defaults to `main`. A workflow pin alone does not pin scripts: pin tooling to the same old revision until upgrading both together. A previous read-only snapshot found a1, crew, herdr-app, xrbuild and its private workspace tracking main with default tooling; MyWorkflows calls its local workflow. None of these six consumers needs an update for a moving-main definition-sync rollout; this is not a maintained inventory or a promise of automatic label-event subscription.
+
+### Lowercase rollout and consumers
+
+**Do not mark the lowercase rename ready or merge it until herdr-app PR [150](https://github.com/timurproko/herdr-app/pull/150)
+(`stage-labels-any-case`) is merged and released, and the coordinator confirms the release.** Herdr's earlier
+`src/plugins/git/mod/pulls.js` snapshot compares capitalised names exactly (optionally robot-prefixed); lowercase
+would otherwise make the stage disappear from the Git panel. Presentation captions can remain capitalised;
+assigned-name matching must accept any case first.
+
+1. Merge and release Herdr's any-case matcher; obtain the coordinator's release confirmation.
+2. Merge the reviewed lowercase manifest change. Moving-main consumers rename on their next forwarded delivery
+   event, preserving ids and assignments; idle repositories wait. No real-repository migration is run by this task.
+3. MyWorkflows' guarded sync renames recorded reference ids. The label `edited` events produce a bot
+   `chore/reference-labels-*` follow-up PR updating `reference` snapshots to lowercase; the maintainer merges it.
+   A pending reference PR can block remaining source renames: the next sync after its merge finishes them and can
+   produce another follow-up. Reference snapshots must not be preemptively rewritten in the rename PR.
+
+Crew's `crew.mjs` `reviewLabels` loads current names plus `previousNames` and compares assignments/removals exactly.
+Explicit lowercase, capitalised and robot aliases therefore work when the manifest loads. Its current built-in
+fallback is still robot Review/Approved/Rework plus older robot aliases, missing capitalised/lowercase forms and
+robot Build. It warns on manifest failure and does not recreate missing definitions, but cannot fully recognize,
+clear or set these stages during an outage. Keep this gap in the separate `crew-review-label-fallback` follow-up;
+do not call fallback a successful migration. No Crew or Herdr code is changed here.
+
+MyWorkflows' `managedReviewNames`, cleanup and reconciliation retain exact current and previous spellings;
+sweep shares cleanup. A real assignment is listed/deleted once, not once per case alias. Reconciliation ranks
+history for each exact assigned spelling: it does not borrow history from another casing or a distinct robot
+alias. A renamed assignment without a matching event keeps the existing missing-history fail-closed rules.
+Prune protects case-folded current, previous and reference names. Reference publication deduplicates exact
+strings, retaining `Review` beside current `review` without making `review` its own alias.
+
+`test/lowercase-review-labels.test.ts` builds the transition from the fixed bootstrap fixture, not the live
+manifest. Its case-insensitive API model accepts PATCH to one's own new casing, rejects a different definition's
+folded name, and checks ids, assignments, collision handling, retries and idempotence. This is offline contract
+coverage, not a claim that a live-server PATCH was performed. No live apply, prune, sweep or migration is authorized.
 
 ## Scheduling and assignment-only events
 

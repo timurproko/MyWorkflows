@@ -73,12 +73,12 @@ optional override described below.
 
 | Key | Name | Color | Previous names |
 | --- | --- | --- | --- |
-| `under-review` | Review | `840479` | 🤖 Review, 🤖 Under review |
-| `review-approved` | Approved | `1a7f37` | 🤖 Approved |
-| `review-changes-needed` | Build | `9a6700` | 🤖 Build, 🤖 Rework, 🤖 Changes needed |
+| `under-review` | review | `840479` | Review, 🤖 Review, 🤖 Under review |
+| `review-approved` | approved | `1a7f37` | Approved, 🤖 Approved |
+| `review-changes-needed` | build | `9a6700` | Build, 🤖 Build, 🤖 Rework, 🤖 Changes needed |
 
-Each has an empty description. Names are plain text; the earlier names started with U+1F916 and one ordinary space,
-without a variation selector, and stay as previous names so sync renames those definitions in place.
+Each has an empty description. Names are lowercase plain text; capitalised names remain previous names ahead of
+the older names starting with U+1F916 and one ordinary space (without a variation selector), so sync renames in place.
 The reference is these managed labels on **MyWorkflows' GitHub Labels page**, bound by GitHub id/node id.
 UI edits create a validated manifest-update bot PR; the person merges it through normal protection.
 Created/unmanaged labels are not adopted and deleting a reference never deletes consumers. Future valid names
@@ -89,11 +89,22 @@ Sync, open-PR exclusivity and closed-PR cleanup are **enabled by default**. The 
 (case-insensitive, without whitespace trimming). Unset, empty, `true` and any other value remain enabled.
 After the reference PR merges, each consumer syncs on its next delivery event; idle repositories wait.
 Renames use `previousNames` and PATCH `new_name` to preserve existing assignments. When old and new both exist,
-keep the new one, preserve/report the old one and never delete automatically. Reference sync guards unmerged UI drift.
+keep the new one, preserve/report the old one and never delete automatically. GitHub names are case-insensitively
+unique: `Review` and `review` are one definition, not an old-plus-new conflict. An explicit case-only alias still
+triggers PATCH `new_name`; exact spelling is not folded away. Reference sync guards unmerged UI drift.
 Definition sync needs no caller edit for callers tracking `main`; pinned callers must align the workflow reference and matching `tools_ref`.
 Open-PR exclusivity requires its separate label-only caller as described below.
 Manual dry runs stay read-only even when opted out; optional default pruning needs separate explicit consent
 and excludes managed current/historical names.
+
+**Lowercase rollout blocker:** herdr-app PR [150](https://github.com/timurproko/herdr-app/pull/150)
+(`stage-labels-any-case`) must be merged and released before this rename reaches GitHub; await the coordinator's
+confirmation before readiness or merge. Order: Herdr release, lowercase manifest merge, then the bot's
+`chore/reference-labels-*` follow-up PR updating MyWorkflows' reference snapshots (reviewed/merged by the maintainer).
+A pending reference PR can defer remaining source renames to the next sync/follow-up. No one-off migration is run.
+Crew matches manifest names plus aliases exactly and follows lowercase on successful reads; its current robot-only
+fallback does not recognize all capitalised/lowercase assignments. The separate `crew-review-label-fallback`
+follow-up owns that known outage limitation. See [the transition contract](docs/delivery-labels.md#lowercase-rollout-and-consumers).
 
 Runners read the version-1 manifest by stable key at each operation from
 `GET /repos/timurproko/MyWorkflows/contents/labels/base.json` with `Accept: application/vnd.github.raw+json`.
