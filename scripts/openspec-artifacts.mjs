@@ -17,7 +17,9 @@ export function requireDeliveryArtifacts(entries, prefix, options) {
 export async function inspectPlanningArtifacts(tool, root, change, entries) {
   const status = await tool.command(root, ["status", "--change", change, "--json"]);
   if (status.schemaName !== "spec-driven" || status.planningHome?.kind !== "repo"
-    || !Array.isArray(status.artifacts) || ["proposal", "design", "specs", "tasks"].some(id => !status.artifacts.some(item => item.id === id))) {
+    || !Array.isArray(status.artifacts) || status.artifacts.length !== 4
+    || status.artifacts.some(item => !["done", "skipped", "ready", "blocked"].includes(item.status))
+    || ["proposal", "design", "specs", "tasks"].some(id => !status.artifacts.some(item => item.id === id))) {
     throw archiveFailure("delivery-schema", "Delivery requires repository-local spec-driven planning.");
   }
   const prefix = `openspec/changes/${change}/`;

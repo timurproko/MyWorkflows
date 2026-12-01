@@ -1,55 +1,105 @@
-# Delivery status: waiting versus repair
+# Delivery status: waiting, superseded events and repair
 
-The shared **Promote or finalize the delivery** job (`finalize` in `.github/workflows/delivery.yml`, run by
-`scripts/publish-openspec-finalization.mjs`) writes one line per pull request to the job summary. Its exit status
-now distinguishes two kinds of "PR stays draft":
+The shared **Promote or finalize the delivery** job writes one line per PR to its summary:
 
-- **Waiting**: expected, nothing to repair. The job succeeds (green) with a plain notice and no `::error`
-  annotation. Example: `PR stays draft: 3 of 6 outcomes are open (Implementation).`
-- **Repair**: a worker or the person must fix something. The job fails (red) with one line naming the reason
-  code and what to do, plus sanitized diagnostic detail where available. Example:
-  `PR stays draft (draft-delivery-target-stale): Reconcile the unfinished delivery with the current default branch and rerun delivery; never refresh a clean ready head just for provenance.`
-
-Only the colour of the check changes. Every guard still applies: a waiting pull request is never promoted, marked
-ready, pushed to or edited. The required **Delivery check**, ready-PR finalization and merge gating are unchanged.
+- **Waiting**: expected unfinished draft work. Green notice, no error annotation and no promotion, push, archive
+  or body edit. Examples: `PR stays draft: 3 of 6 outcomes are open (Implementation).` and
+  `PR stays draft: planning files are still missing: openspec/changes/example/design.md. Complete and stage the plan, then run delivery check-body. No promotion or writes.`
+- **Repair**: an invalid input or operational refusal. Red, with its reason, a one-line fix and sanitized diagnostic
+  detail. Unknown reasons fail closed; an arbitrary `skipped` or `blocked` disposition is not enough for green.
 
 ## Waiting reasons (green)
 
-| Reason | Summary |
+| Reason | Summary / evidence required |
 | --- | --- |
-| `draft`, `draft-implementation-progress-incomplete` | `PR stays draft: N of M outcomes are open (Implementation).` |
-| `draft-tasks-incomplete` | `PR stays draft: N of M outcomes are open (OpenSpec tasks).` When every PR Implementation box is ticked but tasks.md is not, the line adds that the PR outcomes are all checked and the OpenSpec tasks remain open. |
+| `draft`, `draft-implementation-progress-incomplete` | N of M Implementation outcomes remain open. |
+| `draft-tasks-incomplete` | N of M OpenSpec tasks remain open. If PR outcomes are all checked, the summary identifies that mismatch rather than claiming no open work. |
+| `draft-artifacts-incomplete` | A structured list names missing required planning files: metadata, proposal, design, tasks or required deltas. A draft with all PR outcomes checked still waits without promotion. |
 | `closed`, `unassociated`, `legacy-version-1`, `legacy-version-2` | Not a delivery candidate; nothing to promote or finalize. |
 | `draft-ineligible-identity` (fork or non-target) | Outside App promotion; nothing changed. |
-| `draft-head-changed`, `draft-changed-before-ready`, `draft-target-changed`, and the ready-side `*-changed-before-*` snapshot races | Snapshot changed during inspection; no stale write; the next delivery event retries. |
+| `draft-head-changed`, `draft-changed-before-ready`, `draft-target-changed` | Draft snapshot changed; no stale write. |
+| `head-changed-before-inspection` | Ready candidate changed before Git inspection; a fresh same-PR/ref/repository read proves a different full head SHA. Without that proof the original failure stays red. |
+| `target-changed-before-push`, `head-changed-before-push`, `body-changed-before-update`, `head-changed-before-body-update` | Reconciliation snapshot changed; no stale write. |
 
-Counted waiting needs structured open/total counts from the parser. Without valid counts the result is not
-treated as waiting.
+Counted waiting requires valid structured counts. Missing-file waiting requires a bounded, coherent list of known
+planning paths from repository-local spec-driven inspection. A bare `artifacts-incomplete` code without that evidence,
+unsupported schema/home, malformed content, missing association and strict-validation failure are **not** waiting.
 
-## Repair reasons (red)
+## Publication and promotion use the archive's artifact contract
 
-Everything else fails, including any reason not listed here: an unknown reason never turns green. Typical repairs:
+Create a change with `delivery openspec new change <change-id>` and retain `.openspec.yaml`. Complete proposal,
+design, tasks and required deltas before the first plan push. Design is mandatory for shared delivery even if upstream
+calls it conditional. Deltas may be omitted only if the pinned tool explicitly reports specs skipped.
 
-- Body format (Implementation, Acceptance, layout, malformed Automation JSON): fix the body and run
-  `delivery check-body`. Malformed metadata used to be a silent skip; it now fails.
-- Association (`missing-implementation-association`, change count/paths): link exactly one OpenSpec change.
-- `draft-delivery-target-stale`: reconcile the unfinished branch with the current default branch.
-- Artifacts (`delivery-artifact-missing`, deltas, specs, tasks.md format) and OpenSpec validation
-  (`draft-openspec-operation`, `draft-openspec-version`): restore the artifact or fix the reported diagnostic and
-  rerun `delivery openspec validate <change> --type change --strict --no-interactive`.
-- Archive, integrity, manifest and drift codes: repair the named input and rerun trusted finalization.
-- Operational codes (GitHub API, App credentials, Git, identity): restore access or the trusted identity and rerun.
+Stage the complete change directory, including dotfiles, then run `delivery check-body`. Untracked authoring is
+supported, but ignored required files and partially staged plans are rejected with named paths. Strict validation
+and upstream file-existence status alone do not guarantee this delivery contract.
 
-`scripts/delivery-status.mjs` holds the complete code-to-action table; `docs/plans/delivery-draft-not-failure.md`
-holds the approved classification. `test/delivery-status-reasons.test.ts` asserts every reason's exit status,
-annotation and summary text and fails if the plan names a reason the tests do not cover.
+The same mandatory-file list is used by promotion/finalization and local/remote archive verification. The archive
+still requires `.openspec.yaml`, `proposal.md`, `design.md`, `tasks.md` and `acceptance.md`. Missing ready artifacts
+remain red; CI never fabricates metadata to make a plan pass. Restoring a missing archive input needs trusted
+refinalization, not a forged acceptance record.
 
-A thrown failure on a ready pull request (for example `tasks-incomplete` during finalization) always fails; the
-waiting rules apply only to drafts that correctly stay drafts.
+## Exact-head required checking
+
+**Delivery check** runs **after** finalization. Its explicit status-function guard still runs it when finalization
+fails or is intentionally skipped (for example Dependabot); failed dependencies cannot silently skip the merge gate.
+The existing ready-event/default-target conditions and required check name remain. Check jobs retain latest-run
+cancellation; the serialized publication job is not cancelled between branch push and body update.
+
+The check pins one PR/head/body/target snapshot, including the validator's otherwise independent PR read, and
+re-reads before returning either success or refusal:
+
+- Same-head body/draft/target mutation or the normal archive-push/body-update window gets bounded settling.
+  A target that moves during verification is also retried, not mistaken for an immutable missing artifact.
+- A trustworthy same-repository PR read with a different full head retires the **obsolete event** as `superseded`
+  with `head-replaced` and a notice. This is not a deliverable pass for either head. The event head is no longer the
+  mergeable PR tip; the replacement receives its own exact-head required check. No successor check is invented,
+  dispatched, or certified by the old run. This terminal notice avoids a false red even when cancellation arrives late.
+- Unknown/malformed replacement identity remains red. A still-current ready head without valid finalization remains
+  red after bounded settling. Missing immutable archive files, invalid digests, scope/association violations and
+  strict-validation errors are never waved through as races.
+
+A required-check success for a deliverable candidate still means that exact head passed all validators. A green
+**draft waiting** notice never authorizes readiness or merge, and a superseded event cannot authorize its replacement.
+
+## Repairs that remain red
+
+| Refusal | One-line fix |
+| --- | --- |
+| Missing/unpublished planning files | Restore the named files, stage the entire change directory including metadata, and run `delivery check-body`. |
+| Missing ready archive artifact | Restore the named artifact and rerun trusted finalization; do not remove the archive guard. |
+| Body or Automation layout/JSON | Repair the shared body format and run `delivery check-body`. |
+| Missing/multiple/mismatched association or unrelated OpenSpec paths | Link exactly the carried change and split/remove unrelated deliveries. |
+| Pinned OpenSpec diagnostic | Fix that diagnostic and rerun `delivery openspec validate <change> --type change --strict --no-interactive`. |
+| Real merge conflict | Resolve the conflict and push; no provenance-only refresh or settings change. |
+| Open tasks/outcomes on a ready PR | Finish the actual work or return unfinished work to draft; do not blindly tick boxes. |
+| Manifest/digest/spec-base drift | Repair the named input and rerun trusted finalization. |
+| Unknown identity/API/tooling failure | Restore trustworthy evidence/access and rerun; no fallback credential or green default. |
+
+Finalizer, required-check and refresh reporting retain safe diagnostic detail and one-line repairs. Refresh continues
+independent candidates after a candidate failure and still aborts on rejected credentials/read authorization. Its
+existing blocked/deferred behavior is unchanged; missing/invalid ready deliveries remain blocked by the required gate.
+
+## Evidence and regression coverage
+
+[The 40-run audit](plans/delivery-spec-false-reds.md) classifies every observed failure. In particular xrbuild run
+46731653400 was not an archive race: its finalized tree lacked metadata, which an author commit subsequently added.
+GitHub's historical run metadata records that run's `head_sha` as the same `98e1825a...` expected by its check, not
+a replacement PR tip; retiring an obsolete event does not publish a result for the new head. Nine direct
+`delivery-artifact-missing` check heads in the sample had the same metadata defect. Publication/promotion now
+catch it before readiness instead of producing an archive that the strict gate refuses.
+
+The first classification in `docs/plans/delivery-draft-not-failure.md` is amended by this follow-up: structured absent
+draft planning files are waiting, not repair. `scripts/delivery-status.mjs` holds the explicit code-to-action policy.
+Reason-table tests cover both classifications and the fail-closed fallback; pinned-tool, publication, check, workflow
+and refresh tests cover real paths, race controls, summary/CLI output and no-mutation refusals.
 
 ## Consumer rollout
 
-Callers that use `timurproko/MyWorkflows/.github/workflows/delivery.yml@main` with `tools_ref` omitted or `main`
-(herdr-app, xrbuild, .xrbuild and crew) need no change: they get the new reporting on their next forwarded delivery
-event after the merge. Earlier red runs are not recoloured. Pinned callers update the workflow reference and the
-matching `tools_ref` together. The shared skill text reaches agents through `delivery update`.
+xrbuild, herdr-app, .xrbuild and crew use `delivery.yml@main` with tooling defaulting to `main`. They receive the
+merged shared logic on their next forwarded delivery event; **no consumer file needs changing**. Historical reds
+are not recoloured, idle consumers wait, and an existing genuinely incomplete consumer plan still needs its author's
+repair. Pinned consumers align the reusable-workflow reference and matching `tools_ref` together. Shared and
+regenerated OpenSpec guidance reaches machines through `delivery update` or normal managed refresh. No protection,
+permission, required-check-name, label or test-trigger migration is needed.

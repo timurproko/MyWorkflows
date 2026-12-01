@@ -1,8 +1,10 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { checkDelivery, deliveryCheckExitCode, describeResult, main, settleDelivery } from "../scripts/delivery-check.mjs";
+import { checkDelivery, deliveryCheckExitCode, describeResult, main, reportCheckResult, settleDelivery } from "../scripts/delivery-check.mjs";
 
 const head = "b".repeat(40);
 const archive = "openspec/changes/archive/2026-01-02-example-change/";
@@ -68,14 +70,16 @@ describe("delivery check", () => {
     expect(sleeps).toBe(4);
   });
 
-  it.each([false, true])("retires an obsolete event before inspection (during=%s) without passing its replacement", async during => {
+  it.each([[false, false], [true, false], [true, true]])("retires an obsolete event (during=%s, refused=%s) without passing its replacement", async (during, refused) => {
     const replacement = "d".repeat(40);
     const current = { number: 5, state: "open", draft: false, body: fence(finalized), head: { sha: head, repo: { full_name: "owner/repo" } },
       base: { sha: "a".repeat(40), repo: { full_name: "owner/repo" } } };
     let reads = 0;
     const reader = { repository: "owner/repo", prefix: "/repos/owner/repo", get: async () => ({ ...current,
       head: { ...current.head, sha: !during || ++reads > 1 ? replacement : head } }) };
-    const result = await run({}, { reader, validateFinalized: async () => { throw Object.assign(new Error("missing"), { archiveCode: "delivery-artifact-missing" }); } });
+    const result = await run({}, { reader, validateFinalized: async () => {
+      if (refused) throw Object.assign(new Error("missing"), { archiveCode: "delivery-artifact-missing" });
+    } });
     expect(result).toEqual({ outcome: "superseded", reason: "head-replaced", expectedHead: head, replacementHead: replacement });
     expect(deliveryCheckExitCode(result)).toBe(0);
     expect(result.outcome).not.toBe("pass");
@@ -135,6 +139,50 @@ describe("delivery check", () => {
       expect(lines.join("\n")).toContain("::notice title=Delivery superseded::");
       expect(lines.join("\n")).not.toContain("::error");
       expect(await readFile(summary, "utf8")).toContain("certifies neither head");
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it.each(["body", "target", "draft"])("does not certify a same-head %s mutation", async kind => {
+    const pull = { number: 5, state: "open", draft: false, body: fence(finalized), head: { sha: head }, base: { sha: "a".repeat(40) } };
+    const changed = { ...pull, ...(kind === "body" ? { body: "changed" } : kind === "target" ? { base: { sha: "c".repeat(40) } } : { draft: true }) };
+    let reads = 0;
+    const reader = { prefix: "/repos/owner/repo", get: async () => ++reads === 1 ? pull : changed };
+    await expect(run({}, { reader })).resolves.toEqual({ outcome: "wait", reason: "snapshot-changed" });
+  });
+
+  it.each(["delivery-artifact-missing", "delivery-unexpected-openspec-path", "openspec-operation", "finalization-merge-conflict",
+    "missing-implementation-association", "implementation-progress-incomplete", "tasks-incomplete", "new-refusal"])("keeps stable %s red with a safe repair", async reason => {
+    const result = await run({ body: fence(finalized) }, { validateFinalized: async () => {
+      throw Object.assign(new Error(reason), { archiveCode: reason, archiveDetail: "diagnostic\n::error:: <script> %0A" });
+    } });
+    expect(deliveryCheckExitCode(result)).toBe(1);
+    const lines: string[] = [];
+    await reportCheckResult(result, {}, line => lines.push(line));
+    expect(lines.at(-1)).toMatch(/^::error title=Delivery::/);
+    expect(lines.at(-1)).toContain(reason + ": ");
+    expect(lines.at(-1)).not.toContain("<script>");
+    expect(lines.at(-1)).toContain("%250A");
+    expect(describeResult(result)).toContain("Repair: ");
+  });
+
+  it("retries only proven transient target evidence, never a missing immutable artifact", async () => {
+    let reads = 0;
+    const result = await settleDelivery(async () => ++reads === 1 ? { outcome: "fail", reason: "delivery-target-stale" } : { outcome: "pass", reason: "finalized" }, { sleep: async () => {} });
+    expect(result.outcome).toBe("pass");
+    expect(reads).toBe(2);
+  });
+
+  it("actual required-check CLI fails invalid events with a summary and one-line repair", async () => {
+    const root = await mkdtemp(join(tmpdir(), "delivery-check-cli-"));
+    try {
+      const summary = join(root, "summary.md");
+      const result = await promisify(execFile)(process.execPath, [resolve("scripts/delivery-check.mjs")], {
+        env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, GITHUB_REPOSITORY: "owner/repo",
+          DELIVERY_PR_NUMBER: "0", DELIVERY_EXPECTED_HEAD: head, GITHUB_STEP_SUMMARY: summary }, timeout: 10_000,
+      }).then(() => { throw new Error("CLI incorrectly succeeded"); }, error => error);
+      expect(result.code).toBe(1);
+      expect(result.stdout).toContain("::error title=Delivery::event-identity: Restore trustworthy event");
+      expect(await readFile(summary, "utf8")).toContain("Repair: Restore trustworthy event");
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 

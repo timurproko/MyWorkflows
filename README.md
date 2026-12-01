@@ -19,9 +19,11 @@ for that PR, and only with green CI on its current head. Promotion remains autom
 no approval dispatch or caller migration is needed.
 
 A draft that stays a draft for an expected reason (for example `PR stays draft: 3 of 6 outcomes are open`) leaves
-the **Promote or finalize the delivery** check green with that notice in the job summary. Only a refusal someone
-must repair fails the check, with one line saying what to do. Guards and ready-PR checks are unchanged; see
-[docs/delivery-status.md](docs/delivery-status.md).
+the **Promote or finalize the delivery** check green with that notice in the job summary. Incomplete required draft planning files also wait green with their missing paths and no writes. A refusal someone
+must repair stays red with one line saying what to do. Publish scaffold metadata, proposal, design, tasks and required
+deltas together: preflight and promotion now enforce the archive's complete-file contract, including `.openspec.yaml`.
+The required check follows finalization, pins one exact snapshot and retires a proven obsolete event without certifying
+its replacement. Current invalid ready heads remain blocked; see [docs/delivery-status.md](docs/delivery-status.md).
 
 Keep one concern per pull request. Run only tests for what changed, not the full local suite, then push and report.
 One fix round combines CI failures and blocking review findings. Reviewers mark every finding BLOCKING or FOLLOW-UP;

@@ -158,8 +158,12 @@ completed draft snapshot and marks ready, then commits `docs(openspec): finalize
 archive and finalized head in Automation. Agents never mark a pull request ready. Always `git pull` before
 pushing again; never revert a finalization commit, push fixes on top. While outcomes or OpenSpec tasks are
 open, the **Promote or finalize the delivery** check stays green with `PR stays draft: N of M outcomes are open`
-in its summary; that is waiting, not a failure. A red check names the reason and one line saying what to repair:
-fix it and push. A fully ticked draft that stays draft means the bot refused it: read that line.
+in its summary; that is waiting, not a failure. Missing required draft planning files also wait green with their paths,
+without promotion or writes, even if PR outcomes were prematurely checked. Finish and publish the complete plan; never
+fake completion or synthesize metadata in CI. A red check names the reason and one line saying what to repair: fix it
+and push. A fully ticked draft can still be waiting for named planning files or refused for an actual error; read that line.
+The required check follows finalization and retires a proven replaced event with a superseded notice, not certification
+of its replacement. A still-current ready head without valid archived artifacts remains blocked.
 Details: `docs/delivery-status.md` in MyWorkflows.
 
 A PR that links no change follows the same flow with the Automation section left out: the bot marks it ready

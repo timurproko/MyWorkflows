@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
+import { archiveFailure } from "../scripts/openspec-archive-policy.mjs";
 import { buildRuleset, DEFAULT_DECLARATIONS } from "../scripts/repository-protection.mjs";
 import {
   classifyRefreshCandidate,
@@ -349,6 +350,17 @@ describe("ready pull-request refresh reconciliation", () => {
     expect(results[0]).not.toHaveProperty("permissionDenied");
   });
 
+  it.each(["openspec-operation", "finalization-merge-conflict", "delivery-artifact-missing"])("retains %s diagnostic detail while refreshing independent candidates", async code => {
+    const github = new FakeGitHub([{ number: 1, head: sha(1), behind: 1 }, { number: 2, head: sha(2), behind: 1 }]);
+    const request: RefreshRequester = async (path, options) => {
+      if (path.includes(`/compare/${target}...${sha(1)}`)) throw archiveFailure(code, "validate: specific repair diagnostic");
+      return github.request(path, options);
+    };
+    const results = await refreshReadyPullRequests({ repository, request });
+    expect(results[0]).toMatchObject({ disposition: "failed", reason: code, detail: "validate: specific repair diagnostic" });
+    expect(results[1]).toMatchObject({ disposition: "updated", number: 2 });
+  });
+
   it("aborts on rejected credentials instead of reporting a refresh", async () => {
     const github = new FakeGitHub([{ number: 1, head: sha(1), behind: 2, updateStatus: 401 }, { number: 2, head: sha(2), behind: 1 }]);
     await expect(refreshReadyPullRequests({ repository, request: github.request })).rejects.toMatchObject({ status: 401 });
@@ -433,7 +445,10 @@ describe("ready pull-request refresh command", () => {
     expect(success.stdout).toContain('"disposition":"updated","pullRequest":1');
     expect(success.stdout).toContain('"disposition":"skipped","pullRequest":2');
     expect(success.authorization).toEqual(["Bearer app"]);
-    await expect(runCommand({ BRANCH_REFRESH_TOKEN: "app" }, [{ number: 1, head: sha(1), behind: 1, updateStatus: 500 }])).rejects.toThrow(/branch refresh failed for #1/);
+    await expect(runCommand({ BRANCH_REFRESH_TOKEN: "app" }, [{ number: 1, head: sha(1), behind: 1, updateStatus: 500 }])).rejects.toMatchObject({
+      stderr: expect.stringContaining("branch refresh failed for #1"),
+      stdout: expect.stringContaining("::error title=Delivery refresh::PR #1 (GitHub REST PUT /repos/timurproko/a1/pulls/1/update-branch returned 500:"),
+    });
   });
 });
 

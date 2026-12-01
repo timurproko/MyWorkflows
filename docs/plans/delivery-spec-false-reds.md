@@ -1,12 +1,12 @@
 # Delivery OpenSpec false reds: complete plans and exact-head checks
 
-Status: proposed; implementation requires approval of this draft PR.
+Status: approved by the coordinator; implemented in PR #52. See `docs/delivery-status.md` for current behavior.
 
 ## Boundary
 
 Fix ordinary draft waiting and self-healing snapshot races without weakening promotion, finalization or merge guards. A ready PR without a complete, strictly valid linked delivery must remain blocked. Never turn an arbitrary validation error, missing ready artifact, unknown reason or infrastructure error into success.
 
-This repository has no `openspec/` directory. This plan lives in `docs/plans/` and its PR omits Automation. Only this plan is being published; no implementation, readiness mutation, merge, consumer edit or settings change is authorized yet.
+This repository has no `openspec/` directory. This plan lives in `docs/plans/` and its PR omits Automation. The initial publication contained only this plan. Subsequent approval authorized all four implementation outcomes, but no agent readiness mutation, merge, consumer edit or settings change.
 
 ## Investigation and evidence
 
@@ -84,7 +84,7 @@ Non-failing refresh reasons in these logs (`draft pull request`, `mergeability i
 
 ## Verification after approval
 
-Run focused tests as the relevant outcomes land; CI owns the full integration suite. The brief's later explicit no-full-local-suite rule takes precedence over its earlier general full-suite request.
+Run focused tests as the relevant outcomes land. The coordinator's implementation approval explicitly requests one full repository suite before the final report, overriding the initial targeted-only local-test rule for this task.
 
 - `npx vitest run test/delivery-status.test.ts test/delivery-status-reasons.test.ts test/publish-delivery-status.test.ts`
 - `npx vitest run test/openspec-preflight.test.ts test/openspec-delivery-finalization.test.ts test/openspec-finalization-publication.test.ts`
@@ -107,6 +107,12 @@ Authenticated default-branch contents reads confirmed these four `.github/workfl
 
 They receive merged workflow/tooling changes on their next forwarded event; historical reds remain historical. Machines receive shared and regenerated OpenSpec skill guidance through `delivery update` or normal managed refresh. Pinned consumers must separately align workflow ref and `tools_ref`. Existing consumer PRs with genuinely missing files still require their author to restore those files; no consumer repair is bundled into this task. No settings, permissions, required check names, labels or test triggers need changing.
 
-## Handoff
+## Implemented choices and handoff
 
-Publish this plan in a draft PR with all four outcomes unchecked, then stop for approval. Implementation is not authorized by the initial task. Never mark this PR ready or merge it. After approval, deliver and tick outcomes in order, preserving the task's draft-only handoff requirement.
+- Missing draft files use a structured `draft-artifacts-incomplete` result; unsupported schema/home and unstructured failures remain red. All such drafts retain zero mutation.
+- Publication preflight rejects absent or ignored required artifacts and a partly staged/indexed plan. Promotion, local archive verification and remote verification share the mandatory-file contract; missing metadata is never synthesized by the bot.
+- The required check depends on finalization with explicit status functions so failed/skipped finalization cannot skip the gate. It pins the validator's PR reads and re-reads both successful and refused snapshots. Proven replaced heads terminate as non-certifying `superseded` notices; current invalid ready heads stay red. Existing per-PR latest-check cancellation remains, without interrupting publication. Same-head drift/metadata lag and target movement receive bounded settling.
+- Ready-side fetch races need a fresh same-PR/ref/repository replacement-head proof before returning retry. Missing proof stays red. Refresh retains diagnostics and repairs without changing existing refresh eligibility/write rules.
+- Regression suites cover observed reason contexts, immutable missing metadata, source authoring guidance, staged-plan omissions, no-write controls, dependency failure/skip, concurrent snapshot changes, and command/summary output. Full-suite verification is requested once before final reporting.
+
+The initial plan handoff stopped for approval. Implementation now follows the approved four outcomes, ticked in order as written and pushed. Agents never mark the PR ready or merge it; automatic bot readiness remains owned by the shared workflow. No consumer/settings mutation is part of this task.

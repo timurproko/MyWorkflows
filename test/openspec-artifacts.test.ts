@@ -25,6 +25,15 @@ describe("delivery planning artifact contract", () => {
       .rejects.toMatchObject({ archiveCode: "delivery-schema" });
   });
 
+  it.each(["extra", "duplicate", "unknown-status"])("does not mask %s status evidence as missing-file waiting", async mode => {
+    const value = status();
+    if (mode === "extra") value.artifacts.push({ id: "unknown", status: "ready" });
+    if (mode === "duplicate") value.artifacts[0]!.id = "design";
+    if (mode === "unknown-status") value.artifacts[0]!.status = "unknown";
+    await expect(inspectPlanningArtifacts({ command: async () => value }, "fixture", "example", new Map()))
+      .rejects.toMatchObject({ archiveCode: "delivery-schema" });
+  });
+
   it("honors only the tool's explicit skipped specs status", async () => {
     const entries = files(); entries.delete(prefix + "specs/example/spec.md");
     const value = status(); value.artifacts.find(item => item.id === "specs")!.status = "skipped";
@@ -37,7 +46,7 @@ describe("delivery planning artifact contract", () => {
     const result = { disposition: "blocked", reason: "draft-artifacts-incomplete", missingArtifacts: [prefix + "design.md"] };
     const lines: string[] = [];
     expect(reportResult(result, line => lines.push(line))).toBe(0);
-    expect(deliverySummary(7, result)).toBe(`- PR #7: PR stays draft: planning files are still missing: ${prefix}design.md. No promotion or writes.`);
+    expect(deliverySummary(7, result)).toBe(`- PR #7: PR stays draft: planning files are still missing: ${prefix}design.md. Complete and stage the plan, then run delivery check-body. No promotion or writes.`);
     expect(lines.join("\n")).not.toContain("::error");
     for (const invalid of [[], ["../design.md"], ["unknown"], null]) {
       expect(deliveryStatus({ ...result, missingArtifacts: invalid }).exitCode).toBe(1);
@@ -45,5 +54,6 @@ describe("delivery planning artifact contract", () => {
     expect(deliveryStatus({ ...result, disposition: "failed" }).exitCode).toBe(1);
     expect(deliveryStatus({ ...result, reason: "planning-artifacts-incomplete" }).exitCode).toBe(1);
     expect(deliveryStatus({ ...result, reason: "draft-new-reason" }).exitCode).toBe(1);
+    expect(deliveryStatus({ ...result, missingArtifacts: [prefix + "design.md", "openspec/changes/other/tasks.md"] }).exitCode).toBe(1);
   });
 });

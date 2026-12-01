@@ -133,14 +133,24 @@ export async function main(environment = process.env, { reader: providedReader, 
   const reader = providedReader ?? createArchiveReader({ repository, token: environment.GITHUB_TOKEN ?? environment.GH_TOKEN });
   const result = await settleDelivery(() => check({ reader, number: Number(environment.DELIVERY_PR_NUMBER),
     expectedHead: environment.DELIVERY_EXPECTED_HEAD }), settle);
+  return await reportCheckResult(result, environment, log);
+}
+
+export async function reportCheckResult(result, environment = process.env, log = console.log) {
   if (environment.GITHUB_STEP_SUMMARY) await appendFile(environment.GITHUB_STEP_SUMMARY, `## Delivery\n\n${describeResult(result)}\n`);
   log(JSON.stringify(result));
   if (deliveryCheckExitCode(result)) {
-    log(`::error title=Delivery::${safeStatusText(result.reason)}: ${deliveryRepairAction(result.reason)}${result.detail ? ` ${safeStatusText(result.detail)}` : ""}`);
+    const message = `${safeStatusText(result.reason)}: ${deliveryRepairAction(result.reason)}${result.detail ? ` ${safeStatusText(result.detail)}` : ""}`;
+    log(`::error title=Delivery::${message.replaceAll("%", "%25")}`);
   } else if (result.outcome === "superseded") {
     log(`::notice title=Delivery superseded::Head ${result.expectedHead} was replaced by ${result.replacementHead}; no deliverable certification from this event.`);
   }
   return result;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) process.exitCode = deliveryCheckExitCode(await main());
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  main().then(result => { process.exitCode = deliveryCheckExitCode(result); }).catch(async error => {
+    process.exitCode = 1;
+    await reportCheckResult(fail(typeof error?.archiveCode === "string" ? error.archiveCode : "internal-error", error?.archiveDetail), process.env, console.error);
+  });
+}
