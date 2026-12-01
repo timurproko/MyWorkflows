@@ -147,7 +147,7 @@ describe("trusted finalization publication", () => {
     expect(f.state.readyCalls).toBe(0);
   }, 120_000);
 
-  it("fails the run with an annotation only for a blocked draft", () => {
+  it("fails actionable refusals and succeeds expected waiting without an error annotation", () => {
     const lines: string[] = [];
     expect(reportResult({ disposition: "blocked", reason: "draft-acceptance-checklist-item", head: null, commits: [] }, line => lines.push(line))).toBe(1);
     expect(lines.at(-1)).toContain("::error title=OpenSpec finalization::PR stays draft (draft-acceptance-checklist-item): Repair Acceptance");

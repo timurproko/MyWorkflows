@@ -30,8 +30,9 @@ export async function writeDeliverySummary(number, result, environment = process
 export async function reportFailure(error, environment = process.env, log = console.error) {
   const result = { disposition: "failed", reason: typeof error?.archiveCode === "string" ? error.archiveCode : "internal-error",
     ...(error?.archiveDetail ? { detail: error.archiveDetail } : {}) };
+  const exitCode = reportResult(result, log);
   await writeDeliverySummary("unknown", result, environment);
-  return reportResult(result, log);
+  return exitCode;
 }
 
 export async function main(args = process.argv.slice(2), environment = process.env) {
