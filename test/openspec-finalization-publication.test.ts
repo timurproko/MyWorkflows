@@ -122,6 +122,30 @@ async function fixture() {
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))); });
 
 describe("trusted finalization publication", () => {
+  it("rejects two carried changes with the same scope diagnostic as local preflight", async () => {
+    const f = await fixture();
+    f.state.draft = true;
+    await commit(f.seed, "second plan", { "openspec/changes/second/proposal.md": "Second plan.\n" });
+    await git(f.seed, ["push", "--quiet", "origin", "feature/example"]);
+    const before = await f.remoteHead();
+    await expect(f.reconcile()).resolves.toMatchObject({ disposition: "blocked", reason: "draft-delivery-change-count",
+      detail: expect.stringContaining("Exactly one OpenSpec change per pull request is allowed; found 2: example, second") });
+    expect(await f.remoteHead()).toBe(before);
+    expect(f.state.readyCalls).toBe(0);
+  }, 120_000);
+
+  it("preserves pinned validator diagnostics when a completed draft has an overlong introduction", async () => {
+    const f = await fixture();
+    f.state.draft = true;
+    await commit(f.seed, "overlong introduction", {
+      "openspec/changes/example/specs/example/spec.md": `## MODIFIED Requirements\n\n${requirement("Example behavior", "preserve updated behavior " + "with additional detail ".repeat(26))}`,
+    });
+    await git(f.seed, ["push", "--quiet", "origin", "feature/example"]);
+    await expect(f.reconcile()).resolves.toMatchObject({ disposition: "blocked", reason: "draft-openspec-operation",
+      detail: expect.stringContaining("Requirement text is very long (>500 characters)") });
+    expect(f.state.readyCalls).toBe(0);
+  }, 120_000);
+
   it("fails the run with an annotation only for a blocked draft", () => {
     const lines: string[] = [];
     expect(reportResult({ disposition: "blocked", reason: "draft-acceptance-checklist-item", head: null, commits: [] }, line => lines.push(line))).toBe(1);

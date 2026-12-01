@@ -1,0 +1,131 @@
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { promisify } from "node:util";
+import { afterEach, describe, expect, it } from "vitest";
+import { main } from "../scripts/check-delivery-body.mjs";
+import { checkLocalOpenSpec, checkPullOpenSpec } from "../scripts/openspec-preflight.mjs";
+import { assertSingleChange, validatePinnedChange } from "../scripts/openspec-validation.mjs";
+import { loadArchiveTool } from "../scripts/openspec-archive-staging.mjs";
+import { openspecVersion } from "../scripts/openspec-version.mjs";
+import { prepareSinglePrDelivery } from "../scripts/openspec-delivery-finalization.mjs";
+
+const execute = promisify(execFile);
+const roots: string[] = [];
+const toolRoot = resolve("node_modules/@fission-ai/openspec");
+const body = `## Proposal\n\nDeliver the updated example behavior.\n\n## Implementation\n\n- [ ] Example behavior preserves the expected observable result.\n\n## Automation\n\n<details>\n<summary>Used by CI to link this PR to its OpenSpec change</summary>\n\n\`\`\`openspec-implementation\n{"version":3,"change":"example"}\n\`\`\`\n\n</details>\n`;
+const requirement = (text: string) => `### Requirement: Example behavior\nThe system SHALL ${text}.\n\n#### Scenario: Example\n- **WHEN** an example is evaluated\n- **THEN** the expected result is returned\n`;
+const canonical = `# example Specification\n\n## Purpose\n\nDescribe the example behavior for pinned validation fixtures.\n\n## Requirements\n\n${requirement("preserve existing behavior")}`;
+const files = (text = "preserve updated behavior") => ({
+  "openspec/changes/example/.openspec.yaml": "schema: spec-driven\ncreated: 2026-09-15\n",
+  "openspec/changes/example/proposal.md": "## Why\n\nImprove example behavior.\n\n## What Changes\n\n- Improve it.\n\n## Capabilities\n\n### Modified Capabilities\n\n- `example`: Improve behavior.\n\n## Impact\n\nFixture only.\n",
+  "openspec/changes/example/design.md": "## Context\n\nFixture design.\n",
+  "openspec/changes/example/tasks.md": "## 1. Work\n\n- [ ] 1.1 Implement example behavior.\n",
+  "openspec/changes/example/specs/example/spec.md": `## MODIFIED Requirements\n\n${requirement(text)}`,
+});
+async function write(root: string, entries: Record<string, string>) {
+  for (const [path, content] of Object.entries(entries)) {
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), content);
+  }
+}
+async function fixture() {
+  const root = await mkdtemp(join(tmpdir(), "delivery-preflight-test-")); roots.push(root);
+  const git = (args: string[]) => execute("git", args, { cwd: root });
+  await git(["init", "--quiet", "-b", "main"]);
+  await git(["config", "user.name", "Fixture"]); await git(["config", "user.email", "fixture@example.test"]);
+  await write(root, { "openspec/config.yaml": "schema: spec-driven\n", "openspec/specs/example/spec.md": canonical,
+    "openspec/changes/inherited/proposal.md": "An unrelated plan inherited from main.\n" });
+  await git(["add", "."]); await git(["commit", "--quiet", "-m", "baseline"]);
+  const base = (await git(["rev-parse", "HEAD"])).stdout.trim();
+  await git(["update-ref", "refs/remotes/origin/main", base]);
+  await write(root, files());
+  const run = async (command: string, args: string[], options: any) => command === "gh"
+    ? { stdout: "main\n", stderr: "" } : execute(command, args, options);
+  await writeFile(join(root, "body.md"), body);
+  const checkLocal = (text: string) => checkLocalOpenSpec(text, { cwd: root, run, toolRoot });
+  return { root, run, git, base, checkLocal };
+}
+afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
+
+describe("pinned OpenSpec publication preflight", () => {
+  it("runs the manifest pin and the same strict invocation used by finalization", async () => {
+    const tool = await loadArchiveTool(toolRoot);
+    expect((await tool.command(process.cwd(), ["--version"])).trim()).toBe(await openspecVersion());
+    const calls: unknown[] = [];
+    await validatePinnedChange({ command: async (...args: unknown[]) => { calls.push(args); } }, "fixture", "example");
+    expect(calls).toEqual([["fixture", ["validate", "example", "--type", "change", "--strict", "--no-interactive"]]]);
+    const { root, checkLocal } = await fixture();
+    await expect(main(["--body-file", join(root, "body.md")], { checkLocal })).resolves.toMatchObject({ ok: true });
+    // The local check includes untracked plans and ignores an unrelated inherited active change.
+    expect(await readFile(join(root, "openspec/changes/example/tasks.md"), "utf8")).toContain("[ ]");
+  }, 20_000);
+
+  it("rejects a legacy-compatible growing MODIFIED introduction with the pinned validator's message, for plans and --final", async () => {
+    const { root, checkLocal } = await fixture();
+    // Accepted under the legacy validator in the documented compatibility probe; examples belong in scenarios.
+    await write(root, files("preserve updated behavior " + "with additional detail ".repeat(26)));
+    const completeBody = body.replace("## Automation", "## Acceptance\n\n- Example behavior preserves the expected observable result.\n\n## Automation");
+    await writeFile(join(root, "body.md"), completeBody);
+    for (const args of [["--body-file", join(root, "body.md")], ["--body-file", join(root, "body.md"), "--final"]]) {
+      await expect(main(args, { checkLocal })).resolves.toMatchObject({ ok: false, reason: "draft-openspec-operation",
+        detail: expect.stringContaining("Requirement text is very long (>500 characters)") });
+    }
+  }, 20_000);
+
+  it("fails locally for two changes and for missing or mismatched association", async () => {
+    const { root, checkLocal } = await fixture();
+    await write(root, { "openspec/changes/second/proposal.md": "A second carried plan.\n" });
+    await expect(main(["--body-file", join(root, "body.md")], { checkLocal })).resolves.toMatchObject({ ok: false,
+      reason: "draft-delivery-change-count", detail: expect.stringContaining("found 2: example, second") });
+    expect(() => assertSingleChange(["openspec/changes/example/tasks.md"], null)).toThrow("missing-implementation-association");
+    expect(() => assertSingleChange(["openspec/changes/other/tasks.md"], { change: "example" })).toThrow("delivery-change-association");
+    expect(() => assertSingleChange(["openspec/changes/example/tasks.md", "openspec/changes/renamed/tasks.md"], { change: "example" }))
+      .toThrow("delivery-change-count");
+  });
+
+  it("does not fall back to a differently versioned tool installation", async () => {
+    const { root, run } = await fixture();
+    const wrong = join(root, "wrong-tool"); await mkdir(wrong);
+    await writeFile(join(wrong, "package.json"), JSON.stringify({ name: "@fission-ai/openspec", version: "0.0.0" }));
+    await expect(checkLocalOpenSpec(body, { cwd: root, run, toolRoot: wrong })).rejects.toMatchObject({ archiveCode: "openspec-version" });
+  });
+
+  it("checks archived integrity without attempting to validate a nonexistent active change", async () => {
+    const { root, base, checkLocal } = await fixture();
+    await write(root, { "openspec/changes/example/tasks.md": "## 1. Work\n\n- [x] 1.1 Implement example behavior.\n" });
+    const complete = body.replace("- [ ]", "- [x]").replace("## Automation", "## Acceptance\n\n- Example behavior preserves the expected observable result.\n\n## Automation");
+    const prepared = await prepareSinglePrDelivery({ root, body: complete, change: "example", repository: "owner/repo", sourcePr: 7,
+      specBaseSha: base, date: "2026-09-15", write: true, toolRoot });
+    await expect(checkLocal(prepared.body)).resolves.toBeUndefined();
+    await write(root, { "openspec/changes/archive/2026-09-15-example/tasks.md": "corrupted" });
+    await expect(checkLocal(prepared.body)).rejects.toMatchObject({ archiveCode: expect.stringMatching(/^delivery-|tasks-/) });
+  }, 20_000);
+
+  it("validates --pr's immutable head, not files from the local checkout, and rejects snapshot drift", async () => {
+    const entries = { "openspec/config.yaml": "schema: spec-driven\n", "openspec/specs/example/spec.md": canonical, ...files() };
+    const blobs = new Map<string, Buffer>();
+    const tree = Object.entries(entries).map(([path, text]) => {
+      const bytes = Buffer.from(text); const sha = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+      blobs.set(sha, bytes); return { path, sha, mode: "100644", type: "blob" };
+    });
+    let drift = false, reads = 0;
+    const changed = Object.keys(files()).map(filename => ({ filename, status: "added" }));
+    const run = async (_command: string, args: string[]) => {
+      let value: unknown;
+      if (args[0] === "repo") return { stdout: "owner/repo\n", stderr: "" };
+      const path = args[1];
+      if (path === "/repos/owner/repo/pulls/7") value = { number: 7, body, changed_files: changed.length,
+        head: { sha: drift && ++reads > 1 ? "d".repeat(40) : "c".repeat(40) }, base: { sha: "a".repeat(40) } };
+      else if (path.includes("/files?")) value = changed;
+      else if (path.includes("/git/trees/")) value = { truncated: false, tree };
+      else { const bytes = blobs.get(path.split("/").at(-1)!)!; value = { encoding: "base64", size: bytes.length, content: bytes.toString("base64") }; }
+      return { stdout: JSON.stringify(value), stderr: "" };
+    };
+    await expect(checkPullOpenSpec(body, "7", { run, toolRoot })).resolves.toBeUndefined();
+    drift = true;
+    await expect(checkPullOpenSpec(body, "7", { run, toolRoot })).rejects.toMatchObject({ archiveCode: "event-drift" });
+  }, 20_000);
+});

@@ -32,7 +32,12 @@ export async function loadArchiveTool(packageRoot, { deadline = Infinity } = {})
     try {
       const result = await execute(process.execPath, [join(root, "bin/openspec.js"), ...args], { cwd, env, timeout: Math.min(30_000, remaining), maxBuffer: MAX_BLOB });
       return args.includes("--json") ? JSON.parse(result.stdout) : result.stdout;
-    } catch { throw archiveFailure("openspec-operation", args[0]); }
+    } catch (error) {
+      // Preserve pinned-validator diagnostics for the same actionable local/CI refusal. The child has no secrets.
+      const output = [error.stdout, error.stderr].filter(Boolean).join("\n")
+        .replaceAll(cwd, "<project>").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "").trim().slice(0, 12_000);
+      throw archiveFailure("openspec-operation", `${args[0]}${output ? `: ${output}` : ""}`);
+    }
   }
   return { ...parser, ...apply, ...fences, yaml, command };
 }

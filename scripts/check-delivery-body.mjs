@@ -9,6 +9,7 @@ import {
 } from "./openspec-acceptance-checklist.mjs";
 import { archiveFailure, parseImplementation } from "./openspec-archive-policy.mjs";
 import { inspectPlainBody } from "./plain-delivery.mjs";
+import { checkLocalOpenSpec, checkPullOpenSpec } from "./openspec-preflight.mjs";
 
 /** Check every Implementation item so `--final` validates the body the author is about to complete. */
 function withImplementationChecked(body) {
@@ -42,12 +43,22 @@ export function inspectDeliveryBody(body, { final = false } = {}) {
   }
 }
 
-export async function main(args = process.argv.slice(2), { readPullBody = defaultReadPullBody } = {}) {
+export async function main(args = process.argv.slice(2), { readPullBody = defaultReadPullBody,
+  checkLocal = checkLocalOpenSpec, checkPull = checkPullOpenSpec } = {}) {
   const { values } = parseArgs({ args, options: { "body-file": { type: "string" }, pr: { type: "string" }, final: { type: "boolean" } } });
   if (Boolean(values["body-file"]) === Boolean(values.pr)) throw new Error("pass exactly one of --body-file <path> or --pr <number>");
   if (values.pr && !/^[1-9]\d*$/.test(values.pr)) throw new Error("--pr must be a pull request number");
   const body = values.pr ? await readPullBody(values.pr) : await readFile(values["body-file"], "utf8");
-  return inspectDeliveryBody(body, { final: Boolean(values.final) });
+  const result = inspectDeliveryBody(body, { final: Boolean(values.final) });
+  if (!result.ok) return result;
+  try {
+    if (values.pr) await checkPull(body, values.pr);
+    else await checkLocal(body);
+    return result;
+  } catch (error) {
+    if (typeof error?.archiveCode !== "string") throw error;
+    return { ...result, ok: false, reason: `draft-${error.archiveCode}`, ...(error.archiveDetail ? { detail: error.archiveDetail } : {}) };
+  }
 }
 
 async function defaultReadPullBody(number) {
