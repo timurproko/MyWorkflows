@@ -57,6 +57,12 @@ try {
     const note = await refreshManagedCopy();
     if (note) console.error(note);
   }
+  // The pre-command guard must never start another process. Every ordinary CLI start probes read-only.
+  if (command !== "guard") {
+    const { globalOpenspecWarning } = await import("../scripts/openspec-version.mjs");
+    const warning = await globalOpenspecWarning();
+    if (warning) console.error(warning);
+  }
   if (command === "check-body") {
     const { main } = await import("../scripts/check-delivery-body.mjs");
     const result = await main(args);
