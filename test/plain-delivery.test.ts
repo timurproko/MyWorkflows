@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { inspectDeliveryBody } from "../scripts/check-delivery-body.mjs";
 import { inspectPlainBody, promotePlainDraft } from "../scripts/plain-delivery.mjs";
+import { inspectUnassociatedActiveDelivery } from "../scripts/openspec-association-policy.mjs";
 
 const head = "b".repeat(40);
 const base = "a".repeat(40);
@@ -39,6 +40,19 @@ describe("plain delivery body", () => {
 });
 
 describe("plain draft promotion", () => {
+  it("preserves legitimate percent-containing filenames through the real association policy", async () => {
+    for (const filename of ["public/100%.png", "docs/coverage-100%.md"]) {
+      const association = inspectUnassociatedActiveDelivery({
+        pull: { changed_files: 1, base: { sha: base }, head: { sha: head } },
+        files: [{ filename, status: "added" }], base: { entries: new Map() }, head: { entries: new Map() },
+      });
+      expect(association).toMatchObject({ blocked: false, reason: "no-active-delivery-path", changes: [] });
+      const { run, ready } = setup({ association });
+      await expect(run()).resolves.toMatchObject({ disposition: "promoted", head });
+      expect(ready).toEqual([[4, "PR_node"]]);
+    }
+  });
+
   it("marks a complete, current, same-repository draft ready", async () => {
     const { run, ready } = setup();
     await expect(run()).resolves.toMatchObject({ disposition: "promoted", head, promoted: true });

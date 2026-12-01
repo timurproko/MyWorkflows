@@ -4,11 +4,13 @@ import { archiveFailure, assertRepositoryPath, CHANGE } from "./openspec-archive
 export function assertSingleChange(paths, implementation, { association = true } = {}) {
   const changes = new Set();
   for (const path of paths) {
-    assertRepositoryPath(path);
+    if (typeof path !== "string") throw archiveFailure("unsafe-path");
     const active = /^openspec\/changes\/(?!archive\/)([^/]+)\//.exec(path);
     const archived = /^openspec\/changes\/archive\/\d{4}-\d{2}-\d{2}-([^/]+)\//.exec(path);
     const change = active?.[1] ?? archived?.[1];
     if (!change) continue;
+    // Archive containment restrictions apply to change artifacts, not arbitrary repository filenames.
+    assertRepositoryPath(path);
     if (!CHANGE.test(change)) throw archiveFailure("active-change-path", path);
     changes.add(change);
   }

@@ -24,14 +24,19 @@ A PR carrying OpenSpec work must carry **exactly one OpenSpec change**, matching
 Changed paths include both sides of renames and dated archives. Multiple carried changes fail with
 `delivery-change-count`, naming the changes and asking for separate PRs. Unrelated active plans inherited from
 the base do not count. Existing plain deliveries retain their association policy; adding an active plan without
-Automation is refused. Repositories without OpenSpec retain plain body checking.
+Automation is refused. Archive-path restrictions apply to OpenSpec change artifacts, not unrelated repository
+filenames such as `public/100%.png` or `docs/coverage-100%.md`. Repositories without OpenSpec retain plain body checking.
 
 The local check and trusted promotion/finalization invoke the same strict pinned validator. A validator refusal
 includes its actionable output in `detail`, not merely `draft-openspec-operation`. This is a pre-publication check,
 not a replacement for required CI or finalized-head verification. Bootstrap remains non-blocking; it is not itself
 a validation gate. Ordinary CLI starts probe the global version with a short timeout and warn once on stderr if
-it differs, naming the pinned alternative. Missing/unprobeable commands do not break delivery. The pre-command
-guard is deliberately process-free and does not probe. The global installation is never changed.
+it differs, naming the pinned alternative. Resolution uses absolute PATH entries only and excludes cwd/repository
+locations, including resolved links. The resolved target runs from its own non-checkout directory with a filtered
+PATH and minimal environment, so Windows cwd shims, checkout-owned helpers and inherited code-loading flags or
+credentials cannot participate. Windows command shims use the absolute system interpreter, never cwd lookup or
+an inherited ComSpec override. Missing/unsafe/unprobeable commands do not break delivery. The pre-command guard
+is deliberately process-free and does not probe. The global installation is never changed.
 
 ## Authoring limits and compatibility findings
 

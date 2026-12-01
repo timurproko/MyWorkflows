@@ -31,16 +31,16 @@ async function write(root: string, entries: Record<string, string>) {
     await writeFile(join(root, path), content);
   }
 }
-async function fixture() {
+async function fixture({ openSpec = true } = {}) {
   const root = await mkdtemp(join(tmpdir(), "delivery-preflight-test-")); roots.push(root);
   const git = (args: string[]) => execute("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", ...args], { cwd: root });
   await git(["init", "--quiet", "-b", "main"]);
-  await write(root, { "openspec/config.yaml": "schema: spec-driven\n", "openspec/specs/example/spec.md": canonical,
-    "openspec/changes/inherited/proposal.md": "An unrelated plan inherited from main.\n" });
+  await write(root, openSpec ? { "openspec/config.yaml": "schema: spec-driven\n", "openspec/specs/example/spec.md": canonical,
+    "openspec/changes/inherited/proposal.md": "An unrelated plan inherited from main.\n" } : { "README.md": "Plain repository fixture.\n" });
   await git(["add", "."]); await git(["commit", "--quiet", "-m", "baseline"]);
   const base = (await git(["rev-parse", "HEAD"])).stdout.trim();
   await git(["update-ref", "refs/remotes/origin/main", base]);
-  await write(root, files());
+  if (openSpec) await write(root, files());
   const run = async (command: string, args: string[], options: any) => command === "gh"
     ? { stdout: "main\n", stderr: "" } : execute(command, args, options);
   await writeFile(join(root, "body.md"), body);
@@ -50,6 +50,20 @@ async function fixture() {
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
 
 describe("pinned OpenSpec publication preflight", () => {
+  it("preserves percent-containing asset and document paths in plain local deliveries", async () => {
+    const { root, git, checkLocal } = await fixture({ openSpec: false });
+    const paths = ["public/100%.png", "docs/coverage-100%.md"];
+    await write(root, Object.fromEntries(paths.map(path => [path, "A normal repository file.\n"])));
+    await writeFile(join(root, "body.md"), body.split("## Automation")[0]);
+    for (const stage of [false, true]) {
+      if (stage) await git(["add", "--", ...paths]);
+      await expect(main(["--body-file", join(root, "body.md")], { checkLocal })).resolves.toMatchObject({ ok: true, linked: false });
+    }
+    expect(assertSingleChange(paths, null, { association: false })).toEqual([]);
+    expect(() => assertSingleChange(["openspec/changes/example/public/100%.png"], { change: "example" })).toThrow("unsafe-path");
+  }, 20_000);
+
+
   it("runs the manifest pin and the same strict invocation used by finalization", async () => {
     const tool = await loadArchiveTool(toolRoot);
     expect((await tool.command(process.cwd(), ["--version"])).trim()).toBe(await openspecVersion());
