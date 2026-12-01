@@ -143,7 +143,11 @@ export function inspectTasks(text, mapping = {}, { allowIncomplete = false } = {
     allowed.add(id);
   }
   const blocked = tasks.filter(task => !task.done && !allowed.has(task.id));
-  if (blocked.length && !allowIncomplete) throw archiveFailure("tasks-incomplete", blocked.map(task => task.id).join(","));
+  if (blocked.length && !allowIncomplete) {
+    const error = archiveFailure("tasks-incomplete", blocked.map(task => task.id).join(","));
+    error.progress = { source: "OpenSpec tasks", open: blocked.length, total: tasks.filter(task => !allowed.has(task.id)).length };
+    throw error;
+  }
   return tasks;
 }
 

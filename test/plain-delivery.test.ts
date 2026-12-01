@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { inspectDeliveryBody } from "../scripts/check-delivery-body.mjs";
 import { inspectPlainBody, promotePlainDraft } from "../scripts/plain-delivery.mjs";
 import { inspectUnassociatedActiveDelivery } from "../scripts/openspec-association-policy.mjs";
+import { deliveryStatus, deliverySummary } from "../scripts/delivery-status.mjs";
 
 const head = "b".repeat(40);
 const base = "a".repeat(40);
@@ -76,6 +77,32 @@ describe("plain draft promotion", () => {
     for (const [options, reason] of cases) {
       const { run, ready } = setup(options);
       await expect(run()).resolves.toMatchObject({ disposition: "blocked", reason });
+      expect(ready).toEqual([]);
+    }
+  });
+
+  it("fails malformed content before completion rather than hiding it as waiting", async () => {
+    for (const [pullBody, reason] of [
+      [body({ second: " " }).replace("- [x] Implement", "- [X] Implement"), "draft-implementation-progress-item"],
+      [body({ second: " " }).replace("Reconcile the example documentation with the new behavior.", "Manually validate the updated example behavior."), "draft-implementation-progress-validation"],
+      [body({ second: " " }) + "\n## Implementation\n", "draft-implementation-progress-duplicate-section"],
+    ]) {
+      const { run, ready } = setup({ pullBody });
+      const result = await run();
+      expect(result).toMatchObject({ disposition: "blocked", reason });
+      expect(deliveryStatus(result).exitCode).toBe(1);
+      expect(deliverySummary(4, result)).toContain("Repair Implementation");
+      expect(ready).toEqual([]);
+    }
+  });
+
+  it("fails malformed same-repository identities without treating them as forks", async () => {
+    for (const pull of [{ node_id: null }, { head: { ref: "feat/example", sha: "short", repo: { full_name: "owner/repo" } } },
+      { base: { ref: "develop", sha: base } }]) {
+      const { run, ready } = setup({ pull });
+      const result = await run();
+      expect(result).toMatchObject({ disposition: "blocked", reason: "draft-finalization-candidate-identity" });
+      expect(deliveryStatus(result).exitCode).toBe(1);
       expect(ready).toEqual([]);
     }
   });

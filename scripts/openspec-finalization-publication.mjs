@@ -24,6 +24,13 @@ function utcDate(now = Date.now()) {
   return new Date(now).toISOString().slice(0, 10);
 }
 
+/** Only known fork/non-target identities are ordinary non-candidates; missing evidence is an error. */
+export function outsidePromotionScope(pull, repository) {
+  const identities = [pull.base?.ref, pull.base?.repo?.full_name, pull.head?.repo?.full_name];
+  if (!identities.every(value => typeof value === "string" && value.length > 0)) return false;
+  return pull.base.ref !== targetBranch() || pull.base.repo.full_name !== repository || pull.head.repo.full_name !== repository;
+}
+
 /** Decide whether the workflow has anything to do for this pull request before touching Git. */
 export function classifyFinalizationCandidate(pull, repository, { allowDraft = false } = {}) {
   if (!pull || pull.state !== "open") return { skip: "closed" };
@@ -33,10 +40,10 @@ export function classifyFinalizationCandidate(pull, repository, { allowDraft = f
   try { implementation = parseImplementation(pull.body ?? ""); } catch { return { skip: "malformed-metadata" }; }
   if (!implementation) return { skip: "unassociated" };
   if (implementation.version !== 3) return { skip: `legacy-version-${implementation.version}` };
+  if (pull.draft && outsidePromotionScope(pull, repository)) return { skip: "draft-ineligible-identity" };
   if (pull.base?.ref !== targetBranch() || pull.base.repo?.full_name !== repository || pull.head?.repo?.full_name !== repository
-    || !SHA.test(pull.head.sha ?? "") || typeof pull.head.ref !== "string" || !/^[A-Za-z0-9._\/-]{1,200}$/.test(pull.head.ref)
+    || !SHA.test(pull.head?.sha ?? "") || typeof pull.head?.ref !== "string" || !/^[A-Za-z0-9._\/-]{1,200}$/.test(pull.head.ref)
     || pull.head.ref.split("/").some(part => !part || part.startsWith(".") || part.endsWith(".lock") || part === "..")) {
-    if (pull.draft) return { skip: "draft-ineligible-identity" };
     throw archiveFailure("finalization-candidate-identity");
   }
   return { implementation, draft: pull.draft };
@@ -87,29 +94,29 @@ const DRAFT_INFRASTRUCTURE_FAILURES = new Set([
   "archive-deadline", "finalization-git", "publication-app-setup", "target-identity", "target-advanced",
 ]);
 
-/**
- * Classify a refused draft. Once the author has checked every task-list item, a content refusal is `blocked` so the
- * run fails visibly; an unfinished draft stays a quiet `skipped`.
- */
-function draftBlock(error, declaredComplete = false) {
+/** Refusal still prevents promotion. Only ordinary incomplete work is a successful waiting check. */
+function draftBlock(error) {
   if (error?.archiveCode === "finalization-head-changed") return { disposition: "retry", reason: "draft-head-changed", commits: [] };
   return typeof error?.archiveCode === "string" && !DRAFT_INFRASTRUCTURE_FAILURES.has(error.archiveCode)
-    ? { disposition: declaredComplete ? "blocked" : "skipped", reason: `draft-${error.archiveCode}`,
-      ...(error.archiveDetail ? { detail: error.archiveDetail } : {}), commits: [] }
+    ? { disposition: error.archiveCode === "implementation-progress-incomplete" ? "skipped" : "blocked", reason: `draft-${error.archiveCode}`,
+      ...(error.archiveDetail ? { detail: error.archiveDetail } : {}),
+      ...(error.progress ? { progress: error.progress } : {}), commits: [] }
     : null;
 }
 
 /** Validate one exact completed draft without writing its branch, then perform only the ready mutation. */
 async function promoteCompletedDraft({ reader, publisher, pull, implementation, number, toolRoot, gitImpl, remoteUrl, date, deadline }) {
-  let declaredComplete = false;
+  let implementationProgress;
   try {
-    const progress = parseImplementationProgress(pull.body ?? "", { requireComplete: true });
+    const progress = parseImplementationProgress(pull.body ?? "");
     if (progress.format !== "checklist") throw archiveFailure("implementation-progress-legacy-draft");
-    declaredComplete = true;
     assertImplementationOnlyProgress(progress.items);
+    // Validate outcome wording before waiting; incomplete is not a blanket exemption for malformed content.
+    if (!progress.complete) parseImplementationProgress(pull.body ?? "", { requireComplete: true });
+    implementationProgress = { source: "Implementation", open: 0, total: progress.items.length };
     parseImplementationAcceptanceScenarios(pull.body ?? "", 3);
   } catch (error) {
-    const blocked = draftBlock(error, declaredComplete);
+    const blocked = draftBlock(error);
     if (blocked) return { ...blocked, head: pull.head.sha };
     throw error;
   }
@@ -163,8 +170,9 @@ async function promoteCompletedDraft({ reader, publisher, pull, implementation, 
         body: pull.body ?? "", specBaseSha: baseline, date, targetSpecs, write: false, toolRoot });
     }
   } catch (error) {
-    const blocked = draftBlock(error, true);
-    if (blocked) return { ...blocked, head: pull.head.sha };
+    const blocked = draftBlock(error);
+    if (blocked) return { ...blocked, head: pull.head.sha,
+      ...(blocked.progress ? { implementationProgress } : {}) };
     throw error;
   } finally { await rm(root, { recursive: true, force: true }); }
   const current = await reader.get(`${reader.prefix}/pulls/${number}`);

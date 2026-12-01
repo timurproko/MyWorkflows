@@ -28,7 +28,8 @@ Automation is refused. Archive-path restrictions apply to OpenSpec change artifa
 filenames such as `public/100%.png` or `docs/coverage-100%.md`. Repositories without OpenSpec retain plain body checking.
 
 The local check and trusted promotion/finalization invoke the same strict pinned validator. A validator refusal
-includes its actionable output in `detail`, not merely `draft-openspec-operation`. This is a pre-publication check,
+includes its actionable output in `detail`, not merely `draft-openspec-operation`, and fails the delivery check
+with a one-line repair (see `docs/delivery-status.md`). This is a pre-publication check,
 not a replacement for required CI or finalized-head verification. Bootstrap remains non-blocking; it is not itself
 a validation gate. Ordinary CLI starts probe the global version with a short timeout and warn once on stderr if
 it differs, naming the pinned alternative. Resolution uses absolute PATH entries only and excludes cwd/repository

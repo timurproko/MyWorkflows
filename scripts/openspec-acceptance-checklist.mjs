@@ -121,7 +121,11 @@ export function parseImplementationProgress(body, { requireComplete = false } = 
     return { checked: item[1] === "x", text };
   });
   const complete = items.every(item => item.checked);
-  if (requireComplete && !complete) throw archiveFailure("implementation-progress-incomplete");
+  if (requireComplete && !complete) {
+    const error = archiveFailure("implementation-progress-incomplete");
+    error.progress = { source: "Implementation", open: items.filter(item => !item.checked).length, total: items.length };
+    throw error;
+  }
   return { format: "checklist", complete, items };
 }
 

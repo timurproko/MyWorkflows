@@ -18,6 +18,11 @@ Agents never mark a PR ready and never arm auto-merge. An agent merges one PR on
 for that PR, and only with green CI on its current head. Promotion remains automatic on completed outcomes;
 no approval dispatch or caller migration is needed.
 
+A draft that stays a draft for an expected reason (for example `PR stays draft: 3 of 6 outcomes are open`) leaves
+the **Promote or finalize the delivery** check green with that notice in the job summary. Only a refusal someone
+must repair fails the check, with one line saying what to do. Guards and ready-PR checks are unchanged; see
+[docs/delivery-status.md](docs/delivery-status.md).
+
 Keep one concern per pull request. Run only tests for what changed, not the full local suite, then push and report.
 One fix round combines CI failures and blocking review findings. Reviewers mark every finding BLOCKING or FOLLOW-UP;
 only blocking findings cause another round, the second review covers only the fix, and after two rounds the person decides.

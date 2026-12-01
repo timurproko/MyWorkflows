@@ -10,6 +10,7 @@ import { archiveReaderFromGet, validateVersion3Candidate } from "../scripts/open
 import { refreshReadyPullRequests } from "../scripts/ready-pull-request-refresh.mjs";
 import { classifyFinalizationCandidate, reconcileFinalization } from "../scripts/openspec-finalization-publication.mjs";
 import { reportResult } from "../scripts/publish-openspec-finalization.mjs";
+import { deliverySummary } from "../scripts/delivery-status.mjs";
 
 const execute = promisify(execFile);
 const roots: string[] = [];
@@ -146,13 +147,14 @@ describe("trusted finalization publication", () => {
     expect(f.state.readyCalls).toBe(0);
   }, 120_000);
 
-  it("fails the run with an annotation only for a blocked draft", () => {
+  it("fails actionable refusals and succeeds expected waiting without an error annotation", () => {
     const lines: string[] = [];
     expect(reportResult({ disposition: "blocked", reason: "draft-acceptance-checklist-item", head: null, commits: [] }, line => lines.push(line))).toBe(1);
-    expect(lines.at(-1)).toBe("::error title=OpenSpec finalization::PR stays draft: draft-acceptance-checklist-item");
+    expect(lines.at(-1)).toContain("::error title=OpenSpec finalization::PR stays draft (draft-acceptance-checklist-item): Repair Acceptance");
     for (const disposition of ["skipped", "retry", "promoted"] as const) {
       const quiet: string[] = [];
-      expect(reportResult({ disposition, reason: "draft-implementation-progress-incomplete", head: null, commits: [] }, line => quiet.push(line))).toBe(0);
+      expect(reportResult({ disposition, ...(disposition === "promoted" ? {} : { reason: "draft-implementation-progress-incomplete",
+        progress: { source: "Implementation", open: 1, total: 2 } }), head: null, commits: [] }, line => quiet.push(line))).toBe(0);
       expect(quiet.join("\n")).not.toContain("::error");
     }
   });
@@ -248,7 +250,7 @@ describe("trusted finalization publication", () => {
     expect(f.state.readyCalls).toBe(1);
   }, 180_000);
 
-  it("leaves incomplete, refused, legacy, and raced draft snapshots unchanged and blocks only fully checked refusals", async () => {
+  it("leaves incomplete, refused, legacy, and raced draft snapshots unchanged with classified reporting", async () => {
     const incomplete = await fixture();
     incomplete.state.draft = true;
     incomplete.state.body = incomplete.state.body.replace("- [x] Implement the updated", "- [ ] Implement the updated");
@@ -261,7 +263,7 @@ describe("trusted finalization publication", () => {
     legacy.state.draft = true;
     legacy.state.body = legacy.state.body.replace(/- \[x\] Implement[^\n]+\n- \[x\] Reconcile[^\n]+/u, "- Implement the example behavior.");
     await expect(legacy.reconcile()).resolves.toMatchObject({
-      disposition: "skipped", reason: "draft-implementation-progress-legacy-draft",
+      disposition: "blocked", reason: "draft-implementation-progress-legacy-draft",
     });
     expect(legacy.state).toMatchObject({ draft: true, readyCalls: 0 });
 
@@ -290,10 +292,18 @@ describe("trusted finalization publication", () => {
 
     const tasks = await fixture();
     tasks.state.draft = true;
-    await commit(tasks.seed, "chore: reopen task", { "openspec/changes/example/tasks.md": "## 1. Work\n\n- [ ] 1.1 Implement and verify example behavior.\n" });
+    await commit(tasks.seed, "chore: reopen task", { "openspec/changes/example/tasks.md": `## 1. Work\n\n${Array.from({ length: 6 }, (_, index) =>
+      `- [${index < 3 ? "x" : " "}] 1.${index + 1} Implement example behavior.`).join("\n")}\n` });
     await git(tasks.seed, ["push", "--quiet", "origin", "feature/example"]);
-    await expect(tasks.reconcile()).resolves.toMatchObject({ disposition: "blocked", reason: expect.stringMatching(/^draft-/) });
+    const taskHead = await tasks.remoteHead();
+    const taskResult = await tasks.reconcile();
+    expect(taskResult).toMatchObject({ disposition: "blocked", reason: "draft-tasks-incomplete",
+      progress: { source: "OpenSpec tasks", open: 3, total: 6 } });
+    expect(reportResult(taskResult, () => {})).toBe(0);
+    expect(deliverySummary(7, taskResult)).toContain("PR stays draft: 3 of 6 outcomes are open (OpenSpec tasks).");
     expect(tasks.state).toMatchObject({ draft: true, readyCalls: 0 });
+    expect(await tasks.remoteHead()).toBe(taskHead);
+    expect(tasks.mutations).toEqual([]);
 
     const raced = await fixture();
     raced.state.draft = true;
