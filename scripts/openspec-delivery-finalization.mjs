@@ -8,6 +8,7 @@ import { conditionalAcceptanceBytes, deliveryContentDigest, parseConditionalAcce
   verifyConditionalAcceptance } from "./openspec-delivery-policy.mjs";
 import { loadArchiveTool } from "./openspec-archive-staging.mjs";
 import { validatePinnedChange } from "./openspec-validation.mjs";
+import { inspectPlanningArtifacts, requireDeliveryArtifacts } from "./openspec-artifacts.mjs";
 
 const MAX_FILE = 8 * 1024 * 1024;
 
@@ -83,10 +84,11 @@ function artifactEntries(entries, prefix, except = new Set()) {
 export async function verifyPrepared({ root, body, repository, sourcePr, specBaseSha, knownGaps }) {
   const implementation = parseImplementation(body);
   if (implementation?.version !== 3 || !implementation.archive || !implementation.acceptanceManifest) throw archiveFailure("delivery-not-finalized");
-  const manifestText = await readFile(join(root, implementation.acceptanceManifest), "utf8");
+  const entries = await collect(root);
+  requireDeliveryArtifacts(entries, implementation.archive, { archived: true });
+  const manifestText = entries.get(implementation.acceptanceManifest).toString();
   const manifest = parseConditionalAcceptance(manifestText);
   if (manifest.specBaseSha !== specBaseSha) throw archiveFailure("delivery-target-stale");
-  const entries = await collect(root);
   const archiveEntries = artifactEntries(entries, implementation.archive, new Set([implementation.acceptanceManifest]));
   const evidenceEntries = archiveEntries.filter(([path]) => /(?:^|\/)(?:evidence\/|implementation-evidence\.md$)/.test(path));
   const tasksBytes = entries.get(`${implementation.archive}tasks.md`);
@@ -163,7 +165,6 @@ export async function prepareSinglePrDelivery({ root, change, repository, source
   const implementation = parseImplementation(body);
   if (implementation?.version !== 3 || implementation.change !== change) throw archiveFailure("delivery-implementation-identity");
   const active = `openspec/changes/${change}/`;
-  let source = active;
   let refinalize = false;
   if (implementation.archive || implementation.acceptanceManifest) {
     try {
@@ -173,11 +174,8 @@ export async function prepareSinglePrDelivery({ root, change, repository, source
       if (targetSpecs === null || !error.archiveCode || error.archiveCode === "delivery-not-finalized") throw error;
     }
     refinalize = true;
-    source = implementation.archive;
     date = implementation.archive.slice("openspec/changes/archive/".length, "openspec/changes/archive/".length + 10);
   }
-  const taskText = await readFile(join(root, source, "tasks.md"), "utf8").catch(() => { throw archiveFailure("delivery-tasks-missing"); });
-  inspectTasks(taskText);
   const scenarios = parseImplementationAcceptanceScenarios(body, 3);
   if (!Array.isArray(knownGaps) || knownGaps.some(gap => typeof gap !== "string" || !gap.trim())) throw archiveFailure("delivery-known-gaps");
   const before = await collect(root);
@@ -191,9 +189,9 @@ export async function prepareSinglePrDelivery({ root, change, repository, source
       await rename(join(sandbox, implementation.archive), join(sandbox, active)).catch(() => { throw archiveFailure("delivery-artifact-missing"); });
     }
     const tool = await loadArchiveTool(toolRoot);
-    const status = await tool.command(sandbox, ["status", "--change", change, "--json"]);
-    if (status.schemaName !== "spec-driven" || status.planningHome?.kind !== "repo"
-      || status.artifacts?.some(item => !["done", "skipped"].includes(item.status))) throw archiveFailure("artifacts-incomplete");
+    const planningEntries = refinalize ? await collect(sandbox) : before;
+    const status = await inspectPlanningArtifacts(tool, sandbox, change, planningEntries);
+    inspectTasks(planningEntries.get(`${active}tasks.md`).toString());
     await validatePinnedChange(tool, sandbox, change);
     const deltaPaths = status.artifactPaths.specs?.existingOutputPaths ?? [];
     const capabilities = deltaPaths.map(path => {

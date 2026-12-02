@@ -7,6 +7,7 @@ import { parseConditionalAcceptance, verifyConditionalAcceptance } from "./opens
 import { targetBranch } from "./delivery-target.mjs";
 import { classifySpecBase, replaySpecSnapshot } from "./spec-base-impact.mjs";
 import { assertSingleChange } from "./openspec-validation.mjs";
+import { requireDeliveryArtifacts } from "./openspec-artifacts.mjs";
 
 export function createArchiveReader({ repository, token, fetchImpl = fetch, apiUrl = "https://api.github.com", deadline = Infinity }) {
   if (!/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(repository)) throw archiveFailure("repository-identity");
@@ -70,9 +71,7 @@ export async function inspectVersion3DeliverySnapshot(reader, pull, implementati
   const active = `openspec/changes/${implementation.change}/`;
   requireAcceptance(![...snapshot.entries.keys()].some(path => path.startsWith(active)), "delivery-change-still-active");
   const archivePaths = [...snapshot.entries.keys()].filter(path => path.startsWith(implementation.archive)).sort();
-  for (const required of [".openspec.yaml", "proposal.md", "design.md", "tasks.md", "acceptance.md"]) {
-    requireAcceptance(archivePaths.includes(`${implementation.archive}${required}`), "delivery-artifact-missing");
-  }
+  requireDeliveryArtifacts(snapshot.entries, implementation.archive, { archived: true });
   const manifestText = (await snapshot.blob(implementation.acceptanceManifest))?.toString();
   requireAcceptance(manifestText, "delivery-manifest-missing");
   const manifest = parseConditionalAcceptance(manifestText);

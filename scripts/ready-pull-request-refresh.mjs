@@ -121,7 +121,9 @@ export async function refreshReadyPullRequests({ repository, request, reconcileL
     } catch (error) {
       // Security: credential/read authorization failures abort. Expected mutation refusals are interpreted locally.
       if (error?.status === 401 || error?.status === 403) throw error;
-      results.push({ disposition: "failed", number, headSha: null, reason: String(error?.message ?? error).slice(0, 300) });
+      results.push({ disposition: "failed", number, headSha: null,
+        reason: typeof error?.archiveCode === "string" ? error.archiveCode : String(error?.message ?? error).slice(0, 300),
+        ...(typeof error?.archiveDetail === "string" && error.archiveDetail ? { detail: error.archiveDetail } : {}) });
     }
   }
   return results;

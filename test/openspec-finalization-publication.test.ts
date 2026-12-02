@@ -135,6 +135,24 @@ describe("trusted finalization publication", () => {
     expect(f.state.readyCalls).toBe(0);
   }, 120_000);
 
+  it.each([".openspec.yaml", "proposal.md", "design.md", "tasks.md", "specs/example/spec.md"])("keeps a completed draft missing %s green without writes", async missing => {
+    const f = await fixture();
+    f.state.draft = true;
+    await commit(f.seed, "unfinished planning", { [`openspec/changes/example/${missing}`]: null });
+    await git(f.seed, ["push", "--quiet", "origin", "feature/example"]);
+    const before = await f.remoteHead();
+    const result = await f.reconcile();
+    expect(result).toMatchObject({ disposition: "blocked", reason: "draft-artifacts-incomplete",
+      missingArtifacts: [`openspec/changes/example/${missing.startsWith("specs/") ? "specs/**/spec.md" : missing}`] });
+    const lines: string[] = [];
+    expect(reportResult(result, line => lines.push(line))).toBe(0);
+    expect(lines.join("\n")).not.toContain("::error");
+    expect(deliverySummary(7, result)).toContain("planning files are still missing:");
+    expect(await f.remoteHead()).toBe(before);
+    expect(f.state).toMatchObject({ draft: true, readyCalls: 0 });
+    expect(f.mutations).toEqual([]);
+  }, 120_000);
+
   it("preserves pinned validator diagnostics when a completed draft has an overlong introduction", async () => {
     const f = await fixture();
     f.state.draft = true;
@@ -145,6 +163,18 @@ describe("trusted finalization publication", () => {
     await expect(f.reconcile()).resolves.toMatchObject({ disposition: "blocked", reason: "draft-openspec-operation",
       detail: expect.stringContaining("Requirement text is very long (>500 characters)") });
     expect(f.state.readyCalls).toBe(0);
+  }, 120_000);
+
+  it("blocks a ready active head missing metadata without pushing a bogus archive", async () => {
+    const f = await fixture();
+    await commit(f.seed, "omit metadata", { "openspec/changes/example/.openspec.yaml": null });
+    await git(f.seed, ["push", "--quiet", "origin", "feature/example"]);
+    const before = await f.remoteHead();
+    await expect(f.reconcile()).rejects.toMatchObject({ archiveCode: "planning-artifacts-incomplete",
+      archiveDetail: "openspec/changes/example/.openspec.yaml" });
+    expect(await f.remoteHead()).toBe(before);
+    expect(f.state.readyCalls).toBe(0);
+    expect(f.mutations).toEqual([]);
   }, 120_000);
 
   it("fails actionable refusals and succeeds expected waiting without an error annotation", () => {
@@ -498,6 +528,28 @@ describe("trusted finalization publication", () => {
     expect(await f.remoteHead()).toBe(first.pushedHead);
     expect(f.state.body).toBe(originalBody);
     await expect(validateVersion3Candidate(f.apiReader(), 7)).resolves.toMatchObject({ disposition: "ready-for-maintainer-integration" });
+  }, 120_000);
+
+  it.each([true, false])("retires a ready fetch race only with a proven replacement head (advanced=%s)", async advanced => {
+    const f = await fixture();
+    const before = await f.remoteHead();
+    let replacement = before;
+    const gitImpl = async (command: string, args: string[], options: any) => {
+      if (args[0] === "fetch" && advanced) {
+        replacement = await commit(f.seed, "author advances during inspection", { "src/new.txt": "new\n" });
+        await git(f.seed, ["push", "--quiet", "origin", "feature/example"]);
+      }
+      if (!advanced && args[0] === "rev-parse" && args[1] === "refs/remotes/origin/candidate") return { stdout: "f".repeat(40) };
+      return await execute(command, args, options);
+    };
+    if (advanced) {
+      const result = await f.reconcile({ gitImpl });
+      expect(result).toMatchObject({ disposition: "retry", reason: "head-changed-before-inspection", commits: [], bodyUpdated: false });
+      expect(reportResult(result, () => {})).toBe(0);
+    } else await expect(f.reconcile({ gitImpl })).rejects.toMatchObject({ archiveCode: "finalization-head-changed" });
+    expect(await f.remoteHead()).toBe(replacement);
+    expect(f.mutations).toEqual([]);
+    expect(f.state.readyCalls).toBe(0);
   }, 120_000);
 
   it("defers a ready publication when the target moves before pushing", async () => {

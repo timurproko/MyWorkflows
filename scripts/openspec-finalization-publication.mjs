@@ -98,7 +98,8 @@ const DRAFT_INFRASTRUCTURE_FAILURES = new Set([
 function draftBlock(error) {
   if (error?.archiveCode === "finalization-head-changed") return { disposition: "retry", reason: "draft-head-changed", commits: [] };
   return typeof error?.archiveCode === "string" && !DRAFT_INFRASTRUCTURE_FAILURES.has(error.archiveCode)
-    ? { disposition: error.archiveCode === "implementation-progress-incomplete" ? "skipped" : "blocked", reason: `draft-${error.archiveCode}`,
+    ? { disposition: error.archiveCode === "implementation-progress-incomplete" ? "skipped" : "blocked", reason: error.archiveCode === "planning-artifacts-incomplete" ? "draft-artifacts-incomplete" : `draft-${error.archiveCode}`,
+      ...(error.missingArtifacts ? { missingArtifacts: error.missingArtifacts } : {}),
       ...(error.archiveDetail ? { detail: error.archiveDetail } : {}),
       ...(error.progress ? { progress: error.progress } : {}), commits: [] }
     : null;
@@ -164,6 +165,9 @@ async function promoteCompletedDraft({ reader, publisher, pull, implementation, 
       const archive = await archivedForm(checkout, implementation.change);
       const activePresent = (await readdir(join(checkout, `openspec/changes/${implementation.change}/`)).catch(() => null)) !== null;
       if (!archive || activePresent || archive !== implementation.archive) throw archiveFailure("finalization-redraft-form");
+      const manifest = parseConditionalAcceptance(await readFile(join(checkout, implementation.acceptanceManifest), "utf8"));
+      await prepareSinglePrDelivery({ root: checkout, change: implementation.change, repository: reader.repository, sourcePr: number,
+        body: pull.body, specBaseSha: manifest.specBaseSha, knownGaps: manifest.knownGaps, write: false, toolRoot });
     } else {
       const targetSpecs = await readCanonicalSpecs({ cwd: checkout, sha: baseline, env, gitImpl });
       await prepareSinglePrDelivery({ root: checkout, change: implementation.change, repository: reader.repository, sourcePr: number,
@@ -378,5 +382,15 @@ export async function reconcileFinalization({ reader, publisher, number, toolRoo
     }
     return { disposition: commits.length ? refinalized ? "refinalized" : "finalized" : "body-updated",
       head, pushedHead, commits, bodyUpdated, archive: result.paths?.archive ?? result.implementation?.archive ?? null };
+  } catch (error) {
+    if (error?.archiveCode === "finalization-head-changed") {
+      const current = await reader.get(`${prefix}/pulls/${number}`);
+      if (current.number === number && current.node_id === pull.node_id && SHA.test(current.head?.sha ?? "")
+        && current.head.sha !== head && current.head.ref === branch && current.head.repo?.full_name === reader.repository
+        && current.base?.ref === pull.base.ref && current.base.repo?.full_name === reader.repository) {
+        return { disposition: "retry", reason: "head-changed-before-inspection", head, commits: [], bodyUpdated: false };
+      }
+    }
+    throw error;
   } finally { await rm(root, { recursive: true, force: true }); }
 }

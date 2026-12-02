@@ -12,6 +12,7 @@ import { verifyPrepared } from "./openspec-delivery-finalization.mjs";
 import { assertSingleChange, validatePinnedChange } from "./openspec-validation.mjs";
 import { gitOpenSpecSnapshot } from "./openspec-delivery-git.mjs";
 import { inspectUnassociatedActiveDelivery } from "./openspec-association-policy.mjs";
+import { inspectPlanningArtifacts, PLANNING_ARTIFACTS } from "./openspec-artifacts.mjs";
 
 const execute = promisify(execFile);
 const TOOL_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../node_modules/@fission-ai/openspec");
@@ -81,9 +82,21 @@ export async function checkLocalOpenSpec(body, { cwd = process.cwd(), run = exec
         specBaseSha: manifest.specBaseSha, knownGaps: manifest.knownGaps });
     } else {
       const tool = await loadArchiveTool(toolRoot);
+      await inspectPlanningArtifacts(tool, sandbox, implementation.change, entries);
       await validatePinnedChange(tool, sandbox, implementation.change);
     }
   });
+  if (!implementation.archive) {
+    const prefix = `openspec/changes/${implementation.change}/`;
+    const required = [...PLANNING_ARTIFACTS.map(name => prefix + name),
+      ...[...entries.keys()].filter(path => path.startsWith(`${prefix}specs/`) && path.endsWith("/spec.md"))];
+    const ignored = new Set((await run("git", ["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", prefix], { ...OPTIONS, cwd: root })).stdout.split("\0"));
+    // Untracked authoring is supported. Once any of this plan is staged/committed, its published tree must be complete.
+    const publishing = staged.split("\0").some(path => path.startsWith(prefix));
+    const indexed = new Set((await run("git", ["ls-files", "--cached", "-z", "--", prefix], { ...OPTIONS, cwd: root })).stdout.split("\0"));
+    const omitted = required.filter(path => ignored.has(path) || publishing && !indexed.has(path));
+    if (omitted.length) throw archiveFailure("planning-artifacts-unpublished", `Stage the complete change directory, including hidden metadata, then rerun delivery check-body: ${omitted.join(", ")}`);
+  }
 }
 
 /** Fetch a PR snapshot through the caller's gh credential; never validate a different local checkout for --pr. */
@@ -111,7 +124,11 @@ export async function checkPullOpenSpec(body, number, { run = execute, cwd = pro
     const snapshot = await snapshotOpenSpec(reader, pull.head.sha);
     const entries = new Map();
     for (const path of snapshot.entries.keys()) entries.set(path, await snapshot.blob(path));
-    await stage(entries, async root => validatePinnedChange(await loadArchiveTool(toolRoot), root, implementation.change));
+    await stage(entries, async root => {
+      const tool = await loadArchiveTool(toolRoot);
+      await inspectPlanningArtifacts(tool, root, implementation.change, entries);
+      await validatePinnedChange(tool, root, implementation.change);
+    });
   }
   const current = await reader.get(`${reader.prefix}/pulls/${number}`);
   if (current.head?.sha !== pull.head?.sha || current.base?.sha !== pull.base?.sha || current.body !== body) throw archiveFailure("event-drift");

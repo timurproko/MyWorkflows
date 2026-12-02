@@ -1,6 +1,6 @@
 # Expected draft waiting is not a failed delivery
 
-Status: approved and implemented in this PR; see `docs/delivery-status.md` for the user-facing description.
+Status: approved and implemented in PR #50; amended by `docs/plans/delivery-spec-false-reds.md` (PR #52) for structured missing draft files and exact-head races. See `docs/delivery-status.md` for current behavior.
 
 ## Problem and boundary
 
@@ -34,7 +34,7 @@ There is no `openspec/` directory in this repository; the plan lives here and th
 | `legacy-version-1`, `legacy-version-2` | A | Legacy linked delivery is outside version-3 automatic promotion/finalization; no mutation attempted. Do not silently reinterpret its legacy contract. |
 | `draft-ineligible-identity` | A | Fork or non-target candidate is intentionally outside App promotion; nothing was changed. Malformed same-repository identity evidence is B, not an ordinary fork skip. |
 | `draft-head-changed`, `draft-changed-before-ready`, `draft-target-changed` | A | Snapshot changed while inspecting; left draft without writes, awaiting the next normal delivery event. No retry loop or guard bypass. |
-| `target-changed-before-push`, `head-changed-before-push`, `body-changed-before-update`, `head-changed-before-body-update` | A | Concurrent ready reconciliation changed the snapshot; no stale write. Preserve existing exit 0, commit/write evidence and next-event behavior. These are not draft-only paths. |
+| `head-changed-before-inspection`, `target-changed-before-push`, `head-changed-before-push`, `body-changed-before-update`, `head-changed-before-body-update` | A | Concurrent ready reconciliation changed the snapshot; no stale write. Preserve existing exit 0, commit/write evidence and next-event behavior. These are not draft-only paths. |
 
 ### Body and association repairs
 
@@ -55,9 +55,10 @@ There is no `openspec/` directory in this repository; the plan lives here and th
 
 | Reason(s) | Class | One-line fix |
 | --- | --- | --- |
-| `draft-delivery-tasks-missing` | B | Restore the linked change's tasks.md before rerunning delivery. |
+| `draft-delivery-tasks-missing` | B | Legacy unstructured missing-task errors remain repair; follow-up #52 emits structured draft-artifacts-incomplete waiting for ordinary absent planning files. |
+| `planning-artifacts-incomplete`, `draft-planning-artifacts-incomplete`, `planning-artifacts-unpublished`, `draft-planning-artifacts-unpublished`, `delivery-schema`, `draft-delivery-schema` | B | Restore/stage the complete repository-local spec-driven plan including metadata and design, then rerun delivery check-body. Only the structured draft-artifacts-incomplete reporting result is waiting. |
 | `draft-task-in-fence`, `draft-task-format`, `draft-task-identities`, `draft-task-designation`, `draft-task-designation-continuation` | B | Repair numbered task checkboxes/designations in tasks.md and rerun pinned validation. |
-| `draft-artifacts-incomplete` | B | Supply the missing required planning artifacts and rerun pinned validation; missing artifacts are not the same as unchecked implementation tasks. |
+| `draft-artifacts-incomplete` | A with structured known missing planning paths; otherwise B | Follow-up #52 corrects this classification: ordinary absent draft planning files wait green without promotion. Missing counts/paths are never invented, schema/home/validation failures remain B, and ready artifacts remain mandatory. |
 | `draft-delivery-artifact-missing` / `delivery-artifact-missing`, `draft-delta-missing`, `draft-delta-path`, `draft-delivery-spec-missing`, `delivery-content-missing` | B | Restore the named linked-change artifact/spec or correct its path, then rerun pinned validation. |
 | `draft-openspec-operation` | B | Fix the reported OpenSpec status/strict-validation/archive diagnostic and rerun the matching `delivery openspec` command; retain sanitized detail instead of only a code. |
 | `draft-openspec-version` | B | Refresh the trusted installation to the shared pinned OpenSpec version before rerunning delivery. |

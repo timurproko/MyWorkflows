@@ -8,7 +8,7 @@ const WAITING = new Map([
   ["draft-ineligible-identity", "PR stays draft: fork or non-target candidate is outside App promotion; nothing changed."],
   ...["draft-head-changed", "draft-changed-before-ready", "draft-target-changed"].map(reason =>
     [reason, "PR stays draft: snapshot changed during inspection; awaiting the next delivery event."]),
-  ...["target-changed-before-push", "head-changed-before-push", "body-changed-before-update", "head-changed-before-body-update"].map(reason =>
+  ...["head-changed-before-inspection", "target-changed-before-push", "head-changed-before-push", "body-changed-before-update", "head-changed-before-body-update"].map(reason =>
     [reason, "Delivery snapshot changed during reconciliation; no stale write was attempted; awaiting the next delivery event."]),
 ]);
 const COUNTED = new Set(["draft", "draft-implementation-progress-incomplete", "draft-tasks-incomplete"]);
@@ -33,6 +33,14 @@ repair("acceptance-layout-phase acceptance-layout-sections acceptance-layout-pro
 repair("missing-implementation-association", "Link the carried OpenSpec change in Automation before promotion.");
 repair("delivery-change-count delivery-change-association",
   "Carry exactly one OpenSpec change matching Automation; split multiple changes into separate PRs.");
+repair("delivery-unexpected-openspec-path", "Remove unrelated OpenSpec paths from this PR or split deliveries, then rerun delivery check-body.");
+repair("malformed-implementation-metadata", "Repair the delivery Automation JSON/fence and run delivery check-body before pushing again.");
+repair("delivery-version", "Use the version-3 delivery association and rerun delivery check-body.");
+repair("event-identity event-drift finalization-head-changed", "Restore trustworthy event and current-head identity, then rerun delivery for the current PR head.");
+repair("snapshot-changed", "Rerun delivery after the PR body, draft state and target stabilize; no snapshot was certified.");
+repair("awaiting-finalization", "Read the finalizer refusal, repair the named artifacts or open outcomes, and rerun trusted finalization for this head.");
+repair("agent-attribution", "Rewrite attributed commits under the maintainer identity without agent trailers and push with --force-with-lease.");
+repair("repository-instructions", "Restore the shared instruction template with delivery instructions --apply and move repository-specific guidance to docs/.");
 repair("active-change-path association-diff-identity association-diff",
   "Repair change paths or restore complete trustworthy PR-diff evidence, then rerun delivery.");
 repair("delivery-target-stale",
@@ -43,6 +51,9 @@ repair("task-in-fence task-format task-identities task-designation task-designat
 repair("tasks-incomplete", "Complete the linked change's open tasks before rerunning finalization.");
 repair("implementation-progress-incomplete", "Complete the open Implementation outcomes before rerunning finalization.");
 repair("artifacts-incomplete", "Supply the missing required planning artifacts and rerun pinned validation.");
+repair("planning-artifacts-incomplete", "Restore the named required planning files, including .openspec.yaml, and run delivery check-body before publishing.");
+repair("delivery-schema", "Use repository-local spec-driven planning with the required delivery artifacts and rerun delivery check-body.");
+repair("planning-artifacts-unpublished", "Stage the complete change directory, including hidden metadata, and rerun delivery check-body before pushing.");
 repair("delivery-artifact-missing delta-missing delta-path delivery-spec-missing delivery-content-missing",
   "Restore the named linked-change artifact/spec or correct its path, then rerun pinned validation.");
 repair("openspec-operation",
@@ -96,6 +107,14 @@ function validProgress(value, source) {
 /** An explicit waiting allowlist; neither a skipped disposition nor an unknown reason implies success. */
 export function deliveryStatus(result) {
   const reason = result.reason;
+  if (result.disposition !== "failed" && reason === "draft-artifacts-incomplete"
+    && Array.isArray(result.missingArtifacts) && result.missingArtifacts.length > 0 && result.missingArtifacts.length <= 5
+    && new Set(result.missingArtifacts).size === result.missingArtifacts.length
+    && new Set(result.missingArtifacts.map(path => typeof path === "string" ? path.split("/")[2] : null)).size === 1
+    && result.missingArtifacts.every(path => typeof path === "string"
+      && /^openspec\/changes\/[a-z0-9]+(?:-[a-z0-9]+)*\/(?:\.openspec\.yaml|proposal\.md|design\.md|tasks\.md|specs\/\*\*\/spec\.md)$/.test(path))) {
+    return { exitCode: 0, message: `PR stays draft: planning files are still missing: ${result.missingArtifacts.map(safeStatusText).join(", ")}. Complete and stage the plan, then run delivery check-body. No promotion or writes.` };
+  }
   if (result.disposition !== "failed" && COUNTED.has(reason) && result.progress) {
     const source = reason === "draft-tasks-incomplete" ? "OpenSpec tasks" : "Implementation";
     if (validProgress(result.progress, source)) {

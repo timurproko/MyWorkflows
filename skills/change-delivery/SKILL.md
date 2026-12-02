@@ -78,8 +78,14 @@ A change that needs a plan (new behaviour, a spec change, anything beyond a smal
 in `openspec/changes/<change-id>/` when the repository has an `openspec/` folder. Write `tasks.md` as one task
 group per Implementation outcome, in the same order.
 
-Prepare the body in a file using the format below. Before publishing a plan, run
-`delivery check-body --body-file .artifacts/pr-body.md` from its task worktree; it includes untracked plan files.
+Create the linked change with `delivery openspec new change <change-id>` so `.openspec.yaml` exists. Shared delivery
+requires that metadata plus `proposal.md`, `design.md`, `tasks.md` and required deltas (unless the tool explicitly reports
+specs skipped). Include design even when upstream calls it conditional. Finish that whole repository-local set before
+its first push; never publish Markdown first and add metadata in a repair push.
+
+Prepare the body in a file using the format below. Stage the complete change directory, including dotfiles
+(`git add -- openspec/changes/<change-id>`), then run `delivery check-body --body-file .artifacts/pr-body.md` from its
+task worktree. It supports untracked authoring, but refuses missing/ignored artifacts and partially staged plans.
 Then commit the plan, push, and open a **draft** PR to the default branch
 (`gh pr create --draft --body-file .artifacts/pr-body.md`):
 
@@ -152,8 +158,12 @@ completed draft snapshot and marks ready, then commits `docs(openspec): finalize
 archive and finalized head in Automation. Agents never mark a pull request ready. Always `git pull` before
 pushing again; never revert a finalization commit, push fixes on top. While outcomes or OpenSpec tasks are
 open, the **Promote or finalize the delivery** check stays green with `PR stays draft: N of M outcomes are open`
-in its summary; that is waiting, not a failure. A red check names the reason and one line saying what to repair:
-fix it and push. A fully ticked draft that stays draft means the bot refused it: read that line.
+in its summary; that is waiting, not a failure. Missing required draft planning files also wait green with their paths,
+without promotion or writes, even if PR outcomes were prematurely checked. Finish and publish the complete plan; never
+fake completion or synthesize metadata in CI. A red check names the reason and one line saying what to repair: fix it
+and push. A fully ticked draft can still be waiting for named planning files or refused for an actual error; read that line.
+The required check follows finalization and retires a proven replaced event with a superseded notice, not certification
+of its replacement. A still-current ready head without valid archived artifacts remains blocked.
 Details: `docs/delivery-status.md` in MyWorkflows.
 
 A PR that links no change follows the same flow with the Automation section left out: the bot marks it ready

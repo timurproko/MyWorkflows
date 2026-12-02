@@ -76,6 +76,29 @@ describe("pinned OpenSpec publication preflight", () => {
     expect(await readFile(join(root, "openspec/changes/example/tasks.md"), "utf8")).toContain("[ ]");
   }, 20_000);
 
+  it.each([".openspec.yaml", "proposal.md", "design.md", "tasks.md", "specs/example/spec.md"])("rejects missing %s before the first publication", async missing => {
+    const { root, checkLocal } = await fixture();
+    await rm(join(root, `openspec/changes/example/${missing}`));
+    await expect(checkLocal(body)).rejects.toMatchObject({ archiveCode: "planning-artifacts-incomplete",
+      archiveDetail: expect.stringContaining(missing.startsWith("specs/") ? "specs/**/spec.md" : missing) });
+  }, 20_000);
+
+  it("allows a complete untracked plan but rejects omitted or ignored scaffold metadata before pushing", async () => {
+    const { root, git, checkLocal } = await fixture();
+    await expect(checkLocal(body)).resolves.toBeUndefined();
+    await git(["add", "--", "openspec/changes/example/proposal.md"]);
+    await expect(checkLocal(body)).rejects.toMatchObject({ archiveCode: "planning-artifacts-unpublished",
+      archiveDetail: expect.stringContaining(".openspec.yaml") });
+    await git(["add", "--", "openspec/changes/example"]);
+    await expect(checkLocal(body)).resolves.toBeUndefined();
+    await git(["commit", "--quiet", "-m", "complete first plan"]);
+    await expect(checkLocal(body)).resolves.toBeUndefined();
+    await git(["rm", "--cached", "--", "openspec/changes/example/.openspec.yaml"]);
+    await write(root, { ".gitignore": ".openspec.yaml\n" });
+    await expect(checkLocal(body)).rejects.toMatchObject({ archiveCode: "planning-artifacts-unpublished",
+      archiveDetail: expect.stringContaining(".openspec.yaml") });
+  }, 60_000);
+
   it("rejects a legacy-compatible growing MODIFIED introduction with the pinned validator's message, for plans and --final", async () => {
     const { root, checkLocal } = await fixture();
     // Accepted under the legacy validator in the documented compatibility probe; examples belong in scenarios.
@@ -147,7 +170,7 @@ describe("pinned OpenSpec publication preflight", () => {
       const bytes = Buffer.from(text); const sha = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
       blobs.set(sha, bytes); return { path, sha, mode: "100644", type: "blob" };
     });
-    let drift = false, reads = 0;
+    let drift = false, reads = 0, omit: string | null = null;
     const changed = Object.keys(files()).map(filename => ({ filename, status: "added" }));
     const run = async (_command: string, args: string[]) => {
       let value: unknown;
@@ -156,11 +179,17 @@ describe("pinned OpenSpec publication preflight", () => {
       if (path === "/repos/owner/repo/pulls/7") value = { number: 7, body, changed_files: changed.length,
         head: { sha: drift && ++reads > 1 ? "d".repeat(40) : "c".repeat(40) }, base: { sha: "a".repeat(40) } };
       else if (path.includes("/files?")) value = changed;
-      else if (path.includes("/git/trees/")) value = { truncated: false, tree };
+      else if (path.includes("/git/trees/")) value = { truncated: false, tree: tree.filter(item => item.path !== omit) };
       else { const bytes = blobs.get(path.split("/").at(-1)!)!; value = { encoding: "base64", size: bytes.length, content: bytes.toString("base64") }; }
       return { stdout: JSON.stringify(value), stderr: "" };
     };
     await expect(checkPullOpenSpec(body, "7", { run, toolRoot })).resolves.toBeUndefined();
+    for (const name of [".openspec.yaml", "design.md"]) {
+      omit = `openspec/changes/example/${name}`;
+      await expect(checkPullOpenSpec(body, "7", { run, toolRoot })).rejects.toMatchObject({ archiveCode: "planning-artifacts-incomplete",
+        archiveDetail: expect.stringContaining(name) });
+    }
+    omit = null;
     drift = true;
     await expect(checkPullOpenSpec(body, "7", { run, toolRoot })).rejects.toMatchObject({ archiveCode: "event-drift" });
   }, 20_000);
