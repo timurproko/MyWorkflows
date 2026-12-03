@@ -278,6 +278,11 @@ jobs:
 
   readiness:
     name: Recompute merge readiness (advisory)
+    # The evidence token must read PRs; workflow-level Contents-only zeros this
+    # scope even when the caller grants it. Keep within existing caller ceilings.
+    permissions:
+      contents: read
+      pull-requests: read
     # Existing moving-main delivery callers already forward pushes/body/draft events.
     # Never subscribe label events here: even skipped required jobs are unsafe.
     if: >-
