@@ -11,11 +11,27 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+// Equivalent to `git rev-parse --local-env-vars`, plus every config-injection entry (including indexed keys).
+// Keep this block identical in the standalone bootstrap template, which cannot import the shared checkout yet.
+export function managedGitEnvironment(env = process.env) {
+  const local = new Set([
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE", "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS",
+    "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE", "GIT_COMMON_DIR",
+  ]);
+  return Object.fromEntries(Object.entries(env).filter(([key]) => {
+    // Windows environment names are case-insensitive; do not retain a differently-cased selector there.
+    const name = key.toUpperCase();
+    return !local.has(name) && name !== "GIT_CONFIG" && !name.startsWith("GIT_CONFIG_");
+  }));
+}
+
 const SOURCE_URL = "https://github.com/timurproko/MyWorkflows.git";
 const root = join(homedir(), ".workflow");
 const command = join(root, "bin", "delivery.mjs");
 // Rationale: output goes to stderr so a caller that reads this process's stdout (a hook, a script) is not disturbed.
-const options = { stdio: ["ignore", 2, 2], windowsHide: true, timeout: 120_000 };
+// Hooks export their caller's Git identity. Neither clone nor even an older delivery CLI may inherit it.
+const options = { env: managedGitEnvironment(), stdio: ["ignore", 2, 2], windowsHide: true, timeout: 120_000 };
 
 try {
   // Rationale: CI runners get the workflow from the reusable workflow, not from a machine copy.
