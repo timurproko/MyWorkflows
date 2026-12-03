@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { managedGitEnvironment } from "./git-environment.mjs";
 
 const run = promisify(execFile);
 export const SOURCE_URL = "https://github.com/timurproko/MyWorkflows.git";
@@ -88,5 +89,5 @@ async function synchronize(git, root) {
 }
 
 async function defaultGit(cwd, args) {
-  return (await run("git", args, { cwd, windowsHide: true, timeout: 60_000 })).stdout;
+  return (await run("git", args, { cwd, env: managedGitEnvironment(), windowsHide: true, timeout: 60_000 })).stdout;
 }

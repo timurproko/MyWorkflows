@@ -14,7 +14,7 @@ The read-only investigation records occurrences on November 26, November 30 and 
 
 ## Implementation outcomes (approval scope)
 
-### 1. Managed-copy Git subprocesses ignore caller repository selection
+### 1. Managed-copy Git subprocesses ignore caller repository selection (implemented)
 
 - Build a fresh child environment at the central Git subprocess boundary in `scripts/managed-copy.mjs`, without mutating `process.env`. Apply it to clone, fetch, identity probes, HEAD reads and reset, for both `ensureManagedCopy` and `refreshManagedCopy`.
 - Remove Git's repository-local environment set (`git rev-parse --local-env-vars` or an explicit equivalent): `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, object/alternate/shallow variables, `GIT_PREFIX`, implicit-worktree/graft/replace variables and config injection variables. Remove indexed `GIT_CONFIG_KEY_*` and `GIT_CONFIG_VALUE_*` entries as well as `GIT_CONFIG_COUNT`, `GIT_CONFIG_PARAMETERS` and `GIT_CONFIG`. Handle environment-key casing appropriately on Windows.

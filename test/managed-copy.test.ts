@@ -1,15 +1,19 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { disableClaudeAttribution, installEverything } from "../scripts/install.mjs";
+import { managedGitEnvironment } from "../scripts/git-environment.mjs";
 import { ensureManagedCopy, legacyRoot, managedRoot, refreshManagedCopy } from "../scripts/managed-copy.mjs";
 
 const roots: string[] = [];
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
-const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", ...args], { cwd, encoding: "utf8" });
+const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", ...args], {
+  cwd, encoding: "utf8", env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
+});
 
 async function upstream() {
   const root = await mkdtemp(join(tmpdir(), "delivery-managed-"));
@@ -17,12 +21,13 @@ async function upstream() {
   const origin = join(root, "origin");
   await mkdir(join(origin, "skills", "change-delivery"), { recursive: true });
   git(origin, "init", "--quiet", "--initial-branch=main");
+  await writeFile(join(origin, ".gitattributes"), "* -text\n");
   await writeFile(join(origin, "skills", "change-delivery", "SKILL.md"), "name: change-delivery\nversion one\n");
   git(origin, "add", "-A");
   git(origin, "commit", "--quiet", "-m", "one");
   const home = join(root, "home");
   await mkdir(home);
-  return { origin, home };
+  return { root, origin, home };
 }
 
 async function publish(origin: string, text: string) {
@@ -30,7 +35,130 @@ async function publish(origin: string, text: string) {
   git(origin, "commit", "--quiet", "-am", "next");
 }
 
+// Use a separate Node process so the real Git boundary inherits hook-style state without changing the test runner.
+function managedChild(home: string, env: NodeJS.ProcessEnv, action: "ensure" | "refresh" = "ensure", url?: string) {
+  const module = pathToFileURL(resolve("scripts/managed-copy.mjs")).href;
+  const code = `import { ensureManagedCopy, refreshManagedCopy, managedRoot } from ${JSON.stringify(module)};
+    const home = ${JSON.stringify(home)};
+    console.log(await ${action === "ensure" ? `ensureManagedCopy({ home, url: ${JSON.stringify(url)} })`
+      : "refreshManagedCopy({ home, root: managedRoot(home), force: true, refreshSkills: async () => [] })"});`;
+  return execFileSync(process.execPath, ["--input-type=module", "--eval", code], {
+    cwd: home, encoding: "utf8", timeout: 30_000,
+    env: { ...process.env, HOME: home, USERPROFILE: home, ...env },
+  });
+}
+
+async function foreignRepository(root: string) {
+  const origin = join(root, "foreign-origin");
+  const foreign = join(root, "foreign");
+  await mkdir(origin);
+  git(origin, "init", "--quiet", "--initial-branch=main");
+  await writeFile(join(origin, ".gitattributes"), "* -text\n");
+  await writeFile(join(origin, "foreign.txt"), "foreign upstream\n");
+  await writeFile(join(origin, "staged.txt"), "initial\n");
+  git(origin, "add", "-A");
+  git(origin, "commit", "--quiet", "-m", "foreign upstream");
+  git(root, "clone", "--quiet", origin, foreign);
+  await writeFile(join(foreign, "foreign.txt"), "foreign unpublished commit\n");
+  git(foreign, "commit", "--quiet", "-am", "ahead of upstream");
+  git(foreign, "branch", "keep-ref");
+  git(foreign, "tag", "keep-tag");
+  await writeFile(join(foreign, "staged.txt"), "staged edit\n");
+  git(foreign, "add", "staged.txt");
+  await writeFile(join(foreign, "staged.txt"), "unstaged on top of staged edit\n");
+  await writeFile(join(foreign, "foreign.txt"), "unstaged foreign edit\n");
+  await writeFile(join(foreign, "untracked.txt"), "untracked foreign content\n");
+  return { foreign, foreignOrigin: origin };
+}
+
+async function workingTree(root: string, prefix = ""): Promise<Record<string, string>> {
+  const files: Record<string, string> = {};
+  for (const entry of await readdir(join(root, prefix), { withFileTypes: true })) {
+    if (!prefix && entry.name === ".git") continue;
+    const path = join(prefix, entry.name);
+    if (entry.isDirectory()) Object.assign(files, await workingTree(root, path));
+    else files[path] = (await readFile(join(root, path))).toString("base64");
+  }
+  return files;
+}
+
+async function snapshot(root: string, metadata = join(root, ".git")) {
+  return {
+    branch: git(root, "symbolic-ref", "HEAD"), head: git(root, "rev-parse", "HEAD"),
+    refs: git(root, "for-each-ref", "--format=%(refname) %(objectname) %(symref)"),
+    status: git(root, "status", "--porcelain=v1", "--untracked-files=all"),
+    index: (await readFile(join(metadata, "index"))).toString("base64"),
+    files: await workingTree(root),
+  };
+}
+
+const contaminationCases = ["absolute Git dir", "relative Git dir", "explicit worktree", "index", "common dir",
+  "objects", "alternates", "shallow", "config parameters", "indexed config", "combined"];
+
+function contamination(kind: string, cwd: string, foreign: string, foreignOrigin: string): NodeJS.ProcessEnv {
+  const metadata = join(foreign, ".git");
+  const indexed = { GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "core.worktree", GIT_CONFIG_VALUE_0: foreign,
+    GIT_CONFIG_KEY_1: "remote.origin.url", GIT_CONFIG_VALUE_1: foreignOrigin };
+  switch (kind) {
+    case "absolute Git dir": return { GIT_DIR: metadata };
+    case "relative Git dir": return { GIT_DIR: relative(cwd, metadata) };
+    case "explicit worktree": return { GIT_DIR: metadata, GIT_WORK_TREE: foreign };
+    case "index": return { GIT_INDEX_FILE: join(metadata, "index") };
+    case "common dir": return { GIT_COMMON_DIR: metadata };
+    case "objects": return { GIT_OBJECT_DIRECTORY: join(metadata, "objects") };
+    case "alternates": return { GIT_ALTERNATE_OBJECT_DIRECTORIES: join(metadata, "objects") };
+    case "shallow": return { GIT_SHALLOW_FILE: join(metadata, "missing-shallow") };
+    case "config parameters": return { GIT_CONFIG_PARAMETERS: `'core.worktree'='${foreign.replaceAll("\\", "/")}'` };
+    case "indexed config": return indexed;
+    default: return { GIT_DIR: metadata, GIT_WORK_TREE: foreign, GIT_COMMON_DIR: metadata,
+      GIT_INDEX_FILE: join(metadata, "index"), GIT_OBJECT_DIRECTORY: join(metadata, "objects"),
+      GIT_ALTERNATE_OBJECT_DIRECTORIES: join(metadata, "objects"), GIT_SHALLOW_FILE: join(metadata, "missing-shallow"),
+      GIT_PREFIX: "foreign/prefix/", GIT_CONFIG: join(metadata, "config"), ...indexed };
+  }
+}
+
+describe("managed Git environment", () => {
+  it("removes Git's local variables and all config injection entries, preserving transport and the parent", () => {
+    const names = git(process.cwd(), "rev-parse", "--local-env-vars").trim().split(/\r?\n/);
+    const auth = { GIT_SSH: "ssh-custom", GIT_SSH_COMMAND: "ssh -i private-key", GIT_SSH_VARIANT: "ssh",
+      SSH_AUTH_SOCK: "agent", GIT_ASKPASS: "askpass", SSH_ASKPASS: "ssh-askpass", HTTPS_PROXY: "https://proxy",
+      GIT_TERMINAL_PROMPT: "0", HOME: "home", USERPROFILE: "home", PATH: "bin", GIT_TRACE: "1" };
+    const local = Object.fromEntries([...names, "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_KEY_400",
+      "GIT_CONFIG_VALUE_400", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "git_dir", "Git_Index_File"].map(name => [name, "foreign"]));
+    const parent = { ...local, ...auth };
+    expect(managedGitEnvironment(parent)).toEqual(auth);
+    expect(parent).toEqual({ ...local, ...auth });
+  });
+});
+
 describe("managed copy", () => {
+  it.each(contaminationCases)("isolates real clone, ensure and refresh Git from %s contamination", async kind => {
+    const { root, origin, home } = await upstream();
+    const { foreign, foreignOrigin } = await foreignRepository(root);
+    const before = await snapshot(foreign);
+    const originBefore = await snapshot(foreignOrigin);
+    const managed = managedRoot(home);
+    const cloneEnv = contamination(kind, home, foreign, foreignOrigin);
+    expect(managedChild(home, cloneEnv, "ensure", origin)).toContain("downloaded");
+    expect(git(managed, "rev-parse", "HEAD")).toBe(git(origin, "rev-parse", "HEAD"));
+    expect(await workingTree(managed)).toEqual(await workingTree(origin));
+    expect(await snapshot(foreign)).toEqual(before);
+
+    const env = contamination(kind, managed, foreign, foreignOrigin);
+    await publish(origin, "name: change-delivery\nversion two\n");
+    expect(managedChild(home, env, "ensure", origin)).toContain("updated");
+    expect(git(managed, "rev-parse", "HEAD")).toBe(git(origin, "rev-parse", "HEAD"));
+    expect(await workingTree(managed)).toEqual(await workingTree(origin));
+    expect(await snapshot(foreign)).toEqual(before);
+
+    await publish(origin, "name: change-delivery\nversion three\n");
+    expect(managedChild(home, env, "refresh")).toContain("shared workflow updated to");
+    expect(git(managed, "rev-parse", "HEAD")).toBe(git(origin, "rev-parse", "HEAD"));
+    expect(await workingTree(managed)).toEqual(await workingTree(origin));
+    expect(await snapshot(foreign)).toEqual(before);
+    expect(await snapshot(foreignOrigin)).toEqual(originBefore);
+  }, 30_000);
+
   it("downloads once, then fast-forwards, and the linked skill follows", async () => {
     const { origin, home } = await upstream();
     const linked: string[] = [];
