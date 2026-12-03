@@ -56,11 +56,13 @@ describe("central base-label definitions", () => {
   it("loads the mutable published palette with all permanently stable keys and valid history/identities", async () => {
     const actual = await loadBaseLabels();
     expect(actual).toEqual(JSON.parse(await readFile("labels/base.json", "utf8")));
-    expect(Object.keys(actual.labels)).toEqual(["under-review", "review-approved", "review-changes-needed"]);
+    expect(Object.keys(actual.labels)).toEqual(["under-review", "review-approved", "merge-ready", "review-changes-needed"]);
     for (const label of Object.values(actual.labels) as any[]) {
       expect(Array.isArray(label.previousNames)).toBe(true);
-      expect(label.reference.id).toBeGreaterThan(0);
-      expect(typeof label.reference.nodeId).toBe("string");
+      if (label.reference) {
+        expect(label.reference.id).toBeGreaterThan(0);
+        expect(typeof label.reference.nodeId).toBe("string");
+      }
     }
   });
 
@@ -221,7 +223,7 @@ describe("default-on label automation with explicit opt-out", () => {
   it("grants the sync job read permissions for private-repository dry runs without an App token", async () => {
     const workflow = await readFile(".github/workflows/delivery.yml", "utf8");
     // Scope to this job: caller grants and sibling jobs do not become the reusable job's permissions.
-    const sync = workflow.slice(workflow.indexOf("\n  label-sync:"), workflow.indexOf("\n  review-label-cleanup:"));
+    const sync = workflow.slice(workflow.indexOf("\n  label-sync:"), workflow.indexOf("\n  readiness:"));
     const permissions = sync.match(/\n    permissions:\n((?:      [^\n]*\n)+)/)?.[1];
     expect(permissions).toBe("      contents: read\n      pull-requests: read\n");
     expect(sync).toContain("!(github.event_name == 'workflow_dispatch' && inputs.dry_run)");
@@ -234,7 +236,7 @@ describe("default-on label automation with explicit opt-out", () => {
 
   it("keeps the reusable sync job isolated, pinned, gated and free of new caller contracts", async () => {
     const workflow = await readFile(".github/workflows/delivery.yml", "utf8");
-    const sync = workflow.slice(workflow.indexOf("\n  label-sync:"), workflow.indexOf("\n  review-label-cleanup:"));
+    const sync = workflow.slice(workflow.indexOf("\n  label-sync:"), workflow.indexOf("\n  readiness:"));
     expect(sync).toContain("continue-on-error: true");
     expect(sync).not.toContain("needs:");
     expect(sync).toContain("if: vars.DELIVERY_LABELS_ENABLED != 'false' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)");

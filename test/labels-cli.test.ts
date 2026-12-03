@@ -6,7 +6,7 @@ import definitions from "../labels/base.json";
 
 const execute = promisify(execFile);
 const label = { ...GITHUB_DEFAULT_LABELS[1], default: true, id: 1 };
-const managedBug = Object.values(definitions.labels).some(label => [label.name, ...label.previousNames, label.reference.name].some(name => name.normalize("NFC").toLowerCase() === "bug"));
+const managedBug = Object.values(definitions.labels).some(label => [label.name, ...label.previousNames, ...("reference" in label ? [label.reference.name] : [])].some(name => name.normalize("NFC").toLowerCase() === "bug"));
 // Exercise the real bin entry point, replacing every subprocess before importing it.
 // No gh executable, credential or network request is used, even if a test regresses.
 const cli = `
@@ -21,6 +21,9 @@ const cli = `
     return { stdout: JSON.stringify(path.includes("/issues?") || !process.argv.includes("--prune-unused-defaults") ? [] : [${JSON.stringify(label)}]) };
   };
   childProcess.execFile = stub;
+  // The advisory global-version probe also spawns synchronously. Keep this CLI
+  // fixture hermetic instead of depending on the machine's installed OpenSpec.
+  childProcess.spawnSync = () => { throw new Error("unexpected synchronous subprocess"); };
   syncBuiltinESMExports();
   process.argv = [process.execPath, "bin/delivery.mjs", "labels", ...process.argv.slice(1)];
   await import("./bin/delivery.mjs");

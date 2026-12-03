@@ -3,11 +3,25 @@ name: Review labels
 
 on:
   pull_request_target:
-    types: [labeled]
+    types: [labeled, unlabeled, synchronize, edited, converted_to_draft, ready_for_review, reopened, closed]
+  pull_request_review:
+    types: [submitted, dismissed]
+  workflow_run:
+    # Use this repository's actual CI/delivery workflow names; NEVER include Review labels.
+    workflows: [CI, Delivery]
+    types: [requested, in_progress, completed]
+  check_run:
+    types: [created, completed, rerequested]
+  check_suite:
+    types: [completed, rerequested, requested]
+  status:
 
 permissions:
   contents: read
   pull-requests: read
+  actions: read
+  checks: read
+  statuses: read
 
 jobs:
   review-labels:

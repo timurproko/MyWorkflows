@@ -1,17 +1,31 @@
-# Local self-caller; trusted pull_request_target uses the default-branch reusable workflow.
 name: Review labels (this repository)
 
 on:
   pull_request_target:
-    types: [labeled]
+    types: [labeled, unlabeled, synchronize, edited, converted_to_draft, ready_for_review, reopened, closed]
+  pull_request_review:
+    types: [submitted, dismissed]
+  workflow_run:
+    workflows: [Test, Delivery (this repository)]
+    types: [requested, in_progress, completed]
+  check_run:
+    types: [created, completed, rerequested]
+  check_suite:
+    types: [completed, rerequested, requested]
+  status:
 
 permissions:
   contents: read
   pull-requests: read
+  actions: read
+  checks: read
+  statuses: read
 
 jobs:
   review-labels:
-    uses: ./.github/workflows/review-labels.yml
+    # pull_request_review can resolve local reusable files at a PR merge ref.
+    # Always load the reviewed default-branch reusable graph, not PR YAML.
+    uses: timurproko/MyWorkflows/.github/workflows/review-labels.yml@main
     secrets:
       app_id: ${{ vars.DELIVERY_BOT_APP_ID }}
       app_private_key: ${{ secrets.DELIVERY_BOT_PRIVATE_KEY }}

@@ -4,7 +4,7 @@ export function managedReviewNames(manifest) {
   validateManifest(manifest);
   const keys = ["under-review", "review-approved", "review-changes-needed"];
   if (keys.some(key => !manifest.labels[key])) throw new Error("review cleanup requires all three managed review roles");
-  return keys.flatMap(key => labelNames(manifest.labels[key]));
+  return [...keys, ...(manifest.labels["merge-ready"] ? ["merge-ready"] : [])].flatMap(key => labelNames(manifest.labels[key]));
 }
 
 /** No managed review stage or verdict belongs on a closed pull request. */

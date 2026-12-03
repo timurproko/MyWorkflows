@@ -1,0 +1,100 @@
+import { labelNames } from "./repository-labels.mjs";
+
+export const SHA = /^[a-f0-9]{40}$/;
+export const READY_RECORD = "<!-- delivery-review-v1\n";
+export const roleNames = (manifest, key) => manifest.labels[key] ? labelNames(manifest.labels[key]) : [];
+export const order = value => [Date.parse(value.at ?? value.created_at ?? value.submitted_at), value.id];
+export const later = (a, b) => order(a)[0] - order(b)[0] || order(a)[1] - order(b)[1];
+export const validOrder = value => Number.isSafeInteger(value.id) && value.id > 0 && Number.isFinite(order(value)[0]);
+
+/** No display name is an approval, and no display rollup defines required checks. */
+export function requiredChecksGreen(requirements, runs, statuses) {
+  if (!requirements.length) return false;
+  return requirements.every(({ context, integration_id }) => {
+    const candidates = [
+      ...runs.filter(run => run.name === context && (integration_id == null || integration_id === -1 || run.app?.id === integration_id))
+        .map(run => ({ source: `check:${run.app?.id ?? "unknown"}`, id: run.id, at: run.started_at ?? run.created_at, ok: run.status === "completed" && run.conclusion === "success" })),
+      // Legacy statuses do not prove an integration pin.
+      ...(integration_id == null || integration_id === -1 ? statuses.filter(status => status.context === context)
+        .map(status => ({ source: "status", id: status.id, at: status.created_at, ok: status.state === "success" })) : []),
+    ];
+    if (!candidates.length || candidates.some(item => !validOrder(item))) return false;
+    // A check run and legacy status with the same required name both gate it.
+    const sources = [...new Set(candidates.map(item => item.source))];
+    return sources.every(source => candidates.filter(item => item.source === source).sort(later).at(-1).ok);
+  });
+}
+
+/** Retain the approved first-parent lineage; never exempt human tests/docs. */
+export async function coveredApproval({ pull, approvedHead, get, pages, appSlug, proveCleanMerge = async () => false }) {
+  const head = pull.head?.sha;
+  if (!SHA.test(approvedHead ?? "") || !SHA.test(head ?? "")) return false;
+  if (head === approvedHead) return true;
+  if (!/^[a-zA-Z0-9-]+$/.test(appSlug ?? "")) return false;
+  let association;
+  try { association = JSON.parse(/```openspec-implementation\s*\n([\s\S]*?)\n```/.exec(pull.body ?? "")?.[1] ?? "null"); } catch { return false; }
+  const change = association?.change;
+  let prefixes = [];
+  if (/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(change ?? "")) {
+    prefixes = [`openspec/changes/${change}/`];
+    if (new RegExp(`^openspec/changes/archive/\\d{4}-\\d{2}-\\d{2}-${change}/$`).test(association.archive ?? "")) prefixes.push(association.archive);
+    // Capabilities must come from the approved snapshot, not attacker-supplied new paths.
+    const tree = await get(`/git/trees/${approvedHead}?recursive=1`);
+    if (tree.truncated || !Array.isArray(tree.tree)) return false;
+    prefixes.push(...tree.tree.flatMap(entry => {
+      const root = prefixes.find(prefix => entry.path?.startsWith(`${prefix}specs/`) && entry.path.endsWith("/spec.md"));
+      return root ? [`openspec/specs/${entry.path.slice(`${root}specs/`.length, -"spec.md".length)}`] : [];
+    }));
+  }
+  let cursor = head;
+  for (let count = 0; count < 100; count++) {
+    if (cursor === approvedHead) return true;
+    const commit = await get(`/commits/${cursor}`);
+    if (commit.sha !== cursor || commit.author?.login !== `${appSlug}[bot]` || commit.committer?.login !== `${appSlug}[bot]`
+      || !Array.isArray(commit.parents) || commit.parents.some(parent => !SHA.test(parent.sha ?? ""))) return false;
+    if (commit.parents.length === 1 && prefixes.length
+      && new RegExp(`^docs\\(openspec\\): (?:finalize|refinalize) ${change}$`).test(commit.commit?.message?.split("\n")[0] ?? "")) {
+      const parts = await pages(`/commits/${cursor}`, "files");
+      if (!parts.length || parts.some(file => ![file.filename, ...(file.previous_filename ? [file.previous_filename] : [])]
+        .every(path => prefixes.some(prefix => path.startsWith(prefix))))) return false;
+    } else if (commit.parents.length === 2) {
+      const base = commit.parents[1].sha;
+      const ancestry = await get(`/compare/${base}...${pull.base.sha}`);
+      if (!["ahead", "identical"].includes(ancestry.status) || ancestry.merge_base_commit?.sha !== base
+        || !await proveCleanMerge(commit)) return false;
+    } else return false;
+    cursor = commit.parents[0].sha;
+  }
+  return false;
+}
+
+/** Pure approval selection. Bot-generated stage churn must not mint a new approval. */
+export function selectApproval({ records, reviews, events, manifest, botLogin }) {
+  const candidates = records.filter(record => record.kind === "label" && validOrder(record)
+    && events.some(event => event.id === record.id && event.event === "labeled" && validOrder(event)
+      && event.actor?.login === record.actor && roleNames(manifest, "review-approved").includes(event.label?.name)
+      && event.created_at === record.at));
+  // Only a decisive verdict supersedes a reviewer's previous verdict. Comments
+  // neither erase an approval nor resolve outstanding changes/dismissals.
+  const latest = new Map();
+  for (const review of reviews) {
+    if (["PENDING", "COMMENTED"].includes(review.state)) continue;
+    if (!["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(review.state)
+      || !validOrder(review) || typeof review.user?.login !== "string") throw new Error("invalid native review");
+    const prior = latest.get(review.user.login);
+    if (!prior || later(review, prior) > 0) latest.set(review.user.login, review);
+  }
+  candidates.push(...[...latest.values()].filter(review => review.state === "APPROVED").map(review => ({
+    kind: "review", id: review.id, at: review.submitted_at, actor: review.user.login, head: review.commit_id,
+  })));
+  if ([...latest.values()].some(review => review.state === "CHANGES_REQUESTED")) return null;
+  const invalidations = events.filter(event => {
+    if (event.event === "review_dismissed") return true;
+    if (event.event === "labeled") return [...roleNames(manifest, "under-review"), ...roleNames(manifest, "review-changes-needed")].includes(event.label?.name);
+    return event.event === "unlabeled" && event.actor?.login !== botLogin && roleNames(manifest, "review-approved").includes(event.label?.name);
+  });
+  invalidations.push(...[...latest.values()].filter(review => ["CHANGES_REQUESTED", "DISMISSED"].includes(review.state)));
+  if (invalidations.some(value => !validOrder(value))) throw new Error("invalid review invalidation");
+  return candidates.filter(candidate => SHA.test(candidate.head ?? "") && !invalidations.some(value => candidate.kind === "review"
+      ? order(value)[0] >= order(candidate)[0] : later(value, candidate) >= 0)).sort(later).at(-1) ?? null;
+}

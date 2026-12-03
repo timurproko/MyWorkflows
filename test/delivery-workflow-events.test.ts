@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
+import { readinessCandidates } from "../scripts/ready-label-events.mjs";
 
 const load = async (path: string) => (await readFile(path, "utf8")).replace(/\r\n/g, "\n");
 const sharedPath = ".github/workflows/delivery.yml";
@@ -30,7 +31,7 @@ function enabled(section: string, action: string, eventName = "pull_request_targ
   }
   return Boolean(runInNewContext(expression, {
     inputs: {}, always: () => true, cancelled: () => isCancelled,
-    needs: { finalize: { result: dependency } },
+    needs: { finalize: { result: dependency }, discover: { outputs: { numbers: dependency === "success" ? "[1]" : "[]" } } },
     github: {
       event_name: eventName,
       event: {
@@ -76,10 +77,10 @@ describe("label-only delivery events", () => {
   it.each(["labeled", "unlabeled"])("skips every existing delivery job on %s for both PR event types", async action => {
     const workflow = await load(sharedPath);
     for (const eventName of ["pull_request", "pull_request_target"]) {
-      for (const name of ["finalize", "check", "refresh", "branch-cleanup", "label-sync", "review-label-cleanup", "diagnostics"]) {
+      for (const name of ["finalize", "check", "refresh", "branch-cleanup", "label-sync", "review-label-cleanup", "diagnostics", "readiness"]) {
         expect(enabled(job(workflow, name), action, eventName), name).toBe(false);
       }
-      expect(enabled(job(await load(labelsPath), "review-label-reconciliation"), action, eventName)).toBe(action === "labeled");
+      expect(enabled(job(await load(labelsPath), "review-label-reconciliation"), action, eventName, {}, "skipped")).toBe(false);
     }
   });
 
@@ -152,10 +153,10 @@ describe("label-only delivery events", () => {
     const section = job(labels, "review-label-reconciliation");
     expect(workflow).not.toContain("review-label-reconciliation:");
     expect(workflow).not.toContain("review-labels.yml");
-    expect(labels.match(/^  [a-z][\w-]*:/gm)).toEqual(["  workflow_call:", "  contents:", "  review-label-reconciliation:"]);
+    expect(labels.match(/^  [a-z][\w-]*:/gm)).toEqual(["  workflow_call:", "  discover:", "  review-label-reconciliation:"]);
     expect(section).toContain("    continue-on-error: true");
-    expect(section).not.toMatch(/^    needs:/m);
-    expect(section).toContain("group: delivery-review-label-reconciliation-${{ github.repository }}-${{ github.event.pull_request.number }}");
+    expect(section).toContain("    needs: discover");
+    expect(section).toContain("group: delivery-review-label-reconciliation-${{ github.repository }}-${{ matrix.pr }}");
     expect(section).toContain("queue: max");
     expect(section).toContain("cancel-in-progress: false");
     expect(section).toContain("repository: timurproko/MyWorkflows");
@@ -166,21 +167,21 @@ describe("label-only delivery events", () => {
     expect(section).not.toMatch(/permission-(contents|issues|workflows): write/);
     expect(section).toContain("GH_TOKEN: ${{ steps.review-labels-app.outputs.token }}");
     expect(section).toContain("LABELS_APP_TOKEN: ${{ steps.review-labels-app.outputs.token }}");
-    expect(section).toContain("LABELS_OPERATION: reconcile");
-    expect(section).not.toMatch(/github.token|head.sha|user.login|sender.login/);
+    expect(section).toContain("LABELS_OPERATION: ready");
+    expect(section).toContain("READINESS_READ_TOKEN: ${{ github.token }}");
+    expect(section).not.toMatch(/head.sha|user.login|sender.login/);
     for (const name of ["finalize", "check", "refresh", "branch-cleanup", "label-sync", "review-label-cleanup"]) {
       expect(job(workflow, name)).not.toMatch(/^    needs:.*review-label-reconciliation/m);
     }
     expect(await load(".github/protection.json")).not.toContain("Reconcile managed review labels (advisory)");
   });
 
-  it("reconciles additions on open and closed PRs, never other events or PR actions", async () => {
-    const section = job(await load(labelsPath), "review-label-reconciliation");
-    for (const action of ["opened", "synchronize", "closed", "reopened", "edited", "unlabeled"]) expect(enabled(section, action)).toBe(false);
-    for (const eventName of ["workflow_dispatch", "workflow_run", "label", "push"]) expect(enabled(section, "labeled", eventName)).toBe(false);
-    for (const pull of [{ state: "closed", merged: false }, { state: "closed", merged: true }, { state: "open", merged: true }]) {
-      expect(enabled(section, "labeled", "pull_request_target", { event: { action: "labeled", pull_request: pull } })).toBe(true);
+  it("discovers valid PR lifecycle events including closed/late additions without trusting stage state", async () => {
+    for (const action of ["labeled", "unlabeled", "synchronize", "closed", "reopened", "edited", "converted_to_draft"]) {
+      for (const state of ["open", "closed"]) expect(await readinessCandidates({ repository: "owner/repo", eventName: "pull_request_target",
+        event: { action, repository: { full_name: "owner/repo" }, pull_request: { number: 1, state, head: { sha: "a".repeat(40) }, base: { repo: { full_name: "owner/repo" } } } } })).toEqual([1]);
     }
+    await expect(readinessCandidates({ repository: "owner/repo", eventName: "push", event: {} })).rejects.toThrow("untrusted");
   });
 
   it("preserves separate repository label-definition events", async () => {
