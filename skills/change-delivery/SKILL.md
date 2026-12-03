@@ -21,8 +21,16 @@ One workflow for every repository. This skill is the only source of delivery rul
   template or adds to another agent instruction file. Such a file may only be deleted or reduced.
 
 This skill and the `delivery` command are read from one managed copy at `~/.workflow`, which
-updates itself at most hourly whenever `delivery` runs. Run `delivery update` once before starting a task so
-the rules you follow are current. The command works in any repository: `delivery check-body`,
+updates itself at most hourly whenever `delivery` runs, including read-like commands. That update can fetch and
+hard-reset this managed mirror: it is an input tool checkout, never an adopter's output or a development workspace.
+Hook/cross-repository callers must clear repository-local Git variables when launching the managed CLI; use the
+current `templates/workflow-bootstrap.mjs`, which clears them for both download and bootstrap. Managed-copy Git
+also clears repository selectors, index/object/shallow overrides and config injection (including indexed
+`GIT_CONFIG_*` entries), while preserving SSH/agent/askpass settings and normal user Git configuration discovery.
+Before reset it requires the managed root's canonical worktree and own Git metadata; a matching cwd alone is not safe.
+Integration tests need disposable repositories and an isolated home, never a destructive reproduction against the
+real `~/.workflow`. Relocating production home does not fix leaked Git identity. Run `delivery update` once before
+starting a task so the rules you follow are current. The command works in any repository: `delivery check-body`,
 `delivery cleanup`. The target branch is always the repository's default branch
 (`gh repo view --json defaultBranchRef --jq .defaultBranchRef.name`); never assume its name.
 

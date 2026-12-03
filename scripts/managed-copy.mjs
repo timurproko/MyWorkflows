@@ -1,9 +1,10 @@
 import { execFile } from "node:child_process";
-import { rm, stat, utimes } from "node:fs/promises";
+import { lstat, realpath, rm, stat, utimes } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { managedGitEnvironment } from "./git-environment.mjs";
 
 const run = promisify(execFile);
 export const SOURCE_URL = "https://github.com/timurproko/MyWorkflows.git";
@@ -37,7 +38,8 @@ export function currentRoot() {
   return resolve(dirname(fileURLToPath(import.meta.url)), "..");
 }
 
-const same = (left, right) => resolve(left).toLowerCase() === resolve(right).toLowerCase();
+const pathKey = path => process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path);
+const same = (left, right) => pathKey(left) === pathKey(right);
 
 /** Clone the managed copy when it is missing, otherwise fast-forward it. Returns one report line. */
 export async function ensureManagedCopy({ home = homedir(), url = SOURCE_URL, git = defaultGit } = {}) {
@@ -80,13 +82,33 @@ async function refreshOpenspecSkills(options) {
   return (await installOpenspecSkills(options)).filter(line => !line.startsWith("already linked"));
 }
 
-// Invariant: the managed copy is a mirror, never a place to edit, so it is reset to its upstream. A tool that
-// touches a file there (npm rewrites line endings of command files on Windows) must not block the next update.
+// Invariant: only this standalone clone's own worktree AND metadata may be reset. A correct cwd or even
+// --show-toplevel alone is not proof: foreign Git metadata can still materialize its tree into that cwd.
+async function assertManagedIdentity(git, root) {
+  const canonicalRoot = await realpath(root);
+  const metadata = join(root, ".git");
+  if (!(await lstat(metadata)).isDirectory() || !same(await realpath(metadata), join(canonicalRoot, ".git"))) {
+    throw new Error("managed checkout identity mismatch: .git must be the managed root's own directory");
+  }
+  const identity = (await git(root, ["rev-parse", "--path-format=absolute", "--show-toplevel",
+    "--absolute-git-dir", "--git-common-dir"])).trim().split(/\r?\n/);
+  if (identity.length !== 3 || identity.some(path => !path.trim())) {
+    throw new Error("managed checkout identity mismatch: incomplete Git identity");
+  }
+  const [worktree, gitDir, commonDir] = await Promise.all(identity.map(path => realpath(path)));
+  if (!same(worktree, canonicalRoot) || !same(gitDir, join(canonicalRoot, ".git")) || !same(commonDir, gitDir)) {
+    throw new Error("managed checkout identity mismatch: worktree or Git metadata belongs elsewhere");
+  }
+}
+
+// The managed copy is a mirror, never a place to edit. Local tool edits must not block its own update.
 async function synchronize(git, root) {
+  await assertManagedIdentity(git, root);
   await git(root, ["fetch", "--quiet", "origin"]);
+  await assertManagedIdentity(git, root);
   await git(root, ["reset", "--hard", "--quiet", "@{upstream}"]);
 }
 
 async function defaultGit(cwd, args) {
-  return (await run("git", args, { cwd, windowsHide: true, timeout: 60_000 })).stdout;
+  return (await run("git", args, { cwd, env: managedGitEnvironment(), windowsHide: true, timeout: 60_000 })).stdout;
 }

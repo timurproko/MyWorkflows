@@ -183,9 +183,35 @@ git clone https://github.com/timurproko/MyWorkflows.git ~/.workflow && node ~/.w
 Every agent and command on the machine reads the workflow from that one managed copy, `~/.workflow`.
 `delivery install` links its skills into `~/.claude/skills` and `~/.agents/skills` and puts its `delivery` command on
 the path, turns Claude Code commit and pull-request attribution off in `~/.claude/settings.json`, and registers
-the worktree guard there as a hook (see below). The copy fast-forwards itself at most once an hour whenever `delivery` runs, and `delivery update` does it
-immediately, so nobody pulls by hand. A failed update (offline, no access) is reported in one line and never
-blocks a command.
+the worktree guard there as a hook (see below). The copy refreshes from its own upstream at most once an hour whenever
+`delivery` runs, and `delivery update` does it immediately, so nobody pulls by hand. A failed refresh (offline, no access
+or an unsafe repository identity) is reported in one line and never blocks the calling command.
+
+### Managed-copy safety and bootstrap rollout
+
+`~/.workflow` is intentionally the shared tool checkout, not a consumer repository's output. Even a read-like delivery
+command may fetch and hard-reset that mirror to its upstream, discarding local edits. A variable that points at a CLI
+checkout is an input location, not a copy destination; choosing another production home does not fix leaked Git identity.
+
+Git hooks export repository-local environment variables. `cwd` or `git -C` does not override `GIT_DIR`, and even a matching
+`--show-toplevel` can hide foreign metadata. Every managed-copy Git child (clone, probes, fetch and reset) therefore gets
+a fresh environment with repository selectors, index/object/alternate/shallow overrides, prefix/replace state and config
+injection removed, including indexed `GIT_CONFIG_KEY_*`/`GIT_CONFIG_VALUE_*` and config-file overrides. SSH commands,
+agent sockets, askpass and proxy settings remain available, as does normal user Git configuration discovery (for example
+SSH URL rewrites in `~/.gitconfig`). The parent's environment is not mutated. Before fetch and again immediately before
+reset, the canonical worktree must be the managed root and both actual Git metadata/common directory must be its own
+standalone `.git` directory. Gitfiles, metadata links, foreign worktrees and common-directory redirection are refused.
+
+After merge, existing managed installations receive the central protection on their next update. Adopters should also
+copy the corrected `templates/workflow-bootstrap.mjs` into their carried bootstrap file: it sanitizes both clone and the
+managed CLI child, protecting machines before download and those still running an older CLI. This template update is
+separate from shared Actions workflow updates; no consumer repository is edited automatically. CI/explicit skip behavior,
+non-blocking bootstrap, timeouts and stderr output remain unchanged. No home repair or pollution cleanup is performed.
+
+Integration tests must use an isolated `HOME`/`USERPROFILE`, disposable managed and foreign repositories and local remotes.
+Make only the fixture's update stamp overdue, retain staged/unstaged/untracked foreign state, and check its branch, refs,
+index bytes and working files after bootstrap. Seed generated-skill caches and provide a fixture command on PATH to avoid
+network downloads or machine-global command installation. Never run a destructive reproduction against the real home.
 
 A separate clone is only for developing the workflow. `delivery install --dev` from such a clone links that clone
 instead; run `delivery install` again to return to the managed copy.
