@@ -66,9 +66,10 @@ export async function loadBaseLabels() {
 }
 
 /** Only these trusted routes are constructed by the caller; credentials come from gh's normal login or GH_TOKEN. */
-export async function labelApi(method, path, body) {
+export async function labelApi(method, path, body, token) {
   const child = run("gh", ["api", "-X", method, "-H", "X-GitHub-Api-Version: 2022-11-28", path,
-    ...(body === undefined ? [] : ["--input", "-"])], { windowsHide: true, maxBuffer: 16 * 1024 * 1024, timeout: 30_000 });
+    ...(body === undefined ? [] : ["--input", "-"])], { windowsHide: true, maxBuffer: 16 * 1024 * 1024, timeout: 30_000,
+      ...(token ? { env: { ...process.env, GH_TOKEN: token } } : {}) });
   if (body !== undefined) child.child.stdin.end(JSON.stringify(body));
   try {
     const { stdout } = await child;

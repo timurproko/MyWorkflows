@@ -1,0 +1,189 @@
+import { describe, expect, it, vi } from "vitest";
+import { loadBaseLabels } from "../scripts/repository-labels.mjs";
+import { reconcileReadyLabel } from "../scripts/ready-label.mjs";
+import { coveredApproval, requiredChecksGreen, selectApproval, READY_RECORD } from "../scripts/ready-label-policy.mjs";
+
+const repository = "owner/repo", head = "a".repeat(40), next = "b".repeat(40), botLogin = "delivery[bot]", at = "2026-12-03T09:00:00Z";
+async function fixture() {
+  const manifest = await loadBaseLabels();
+  const pull: any = { number: 1, node_id: "PR_ID", state: "open", draft: false, merged: false, mergeable: true,
+    updated_at: at, head: { sha: head, ref: "feature/work", repo: { full_name: repository } },
+    base: { sha: next, ref: "main", repo: { full_name: repository } }, body: "complete body" };
+  let serial = 10;
+  const labels = [manifest.labels["review-approved"].name, "unrelated"];
+  const events: any[] = [{ id: 1, event: "labeled", created_at: at, actor: { login: "owner" }, label: { name: manifest.labels["review-approved"].name } }];
+  const reviews: any[] = [], comments: any[] = [];
+  const runs: any[] = [{ id: 1, name: "CI required", head_sha: head, started_at: at, status: "completed", conclusion: "success", app: { id: 42 } }];
+  const statuses: any[] = [];
+  const event: any = { action: "labeled", repository: { full_name: repository }, sender: { login: "owner" }, label: { name: manifest.labels["review-approved"].name }, pull_request: structuredClone(pull) };
+  const api = vi.fn(async (method: string, route: string, body?: any): Promise<any> => {
+    const path = route.replace(`repos/${repository}`, "");
+    if (method === "GET") {
+      if (path === "/pulls/1") return structuredClone(pull);
+      if (path.includes("/labels?")) return labels.map(name => ({ name }));
+      if (path.includes("/events?")) return structuredClone(events);
+      if (path.includes("/reviews?")) return structuredClone(reviews);
+      if (path.includes("/comments?")) return structuredClone(comments);
+      if (path.includes("/permission")) return { permission: "write" };
+      if (path.includes("/check-runs?")) return { check_runs: structuredClone(runs) };
+      if (path.includes("/statuses?")) return structuredClone(statuses);
+      if (path.startsWith("/commits/")) return { sha: pull.head.sha, author: { login: "owner" }, committer: { login: "owner" }, parents: [{ sha: head }] };
+    }
+    if (method === "POST" && path.endsWith("/comments")) { comments.push({ id: ++serial, user: { type: "Bot", login: botLogin }, ...body }); return comments.at(-1); }
+    if (method === "DELETE" && path.includes("/labels/")) {
+      const name = decodeURIComponent(path.split("/labels/")[1]); labels.splice(labels.indexOf(name), 1);
+      events.push({ id: ++serial, event: "unlabeled", actor: { login: botLogin }, created_at: "2026-12-03T10:00:00Z", label: { name } }); return {};
+    }
+    if (method === "POST" && path.endsWith("/labels")) {
+      for (const name of body.labels) if (!labels.includes(name)) { labels.push(name); events.push({ id: ++serial, event: "labeled", actor: { login: botLogin }, created_at: "2026-12-03T10:00:00Z", label: { name } }); } return {};
+    }
+    throw new Error(`unexpected ${method} ${path}`);
+  });
+  const protection = vi.fn(async () => ({ status: "aligned", branch: "main", unknown: [], expectedChecks: ["CI required"], requiredChecks: [{ context: "CI required", integration_id: 42 }] }));
+  const options = { repository, number: 1, api, manifest, event, botLogin, appSlug: "delivery", validateDelivery: vi.fn(async () => true), protection };
+  const reconcile = (extra = {}) => reconcileReadyLabel({ ...options, ...extra });
+  const name = (key: string) => manifest.labels[key].name;
+  return { pull, labels, events, reviews, comments, runs, statuses, event, api, protection, options, reconcile, name };
+}
+
+describe("required CI policy", () => {
+  const run = (extra = {}) => ({ id: 1, name: "gate", started_at: at, status: "completed", conclusion: "success", app: { id: 42 }, ...extra });
+  it.each(["failure", "cancelled", "skipped", "neutral", "timed_out", "action_required", null])("refuses required %s", conclusion => {
+    expect(requiredChecksGreen([{ context: "gate" }], [run({ conclusion })], [])).toBe(false);
+  });
+  it("refuses missing/pending/wrong-app results, and newer reruns supersede old green", () => {
+    expect(requiredChecksGreen([], [run()], [])).toBe(false);
+    expect(requiredChecksGreen([{ context: "missing" }], [run()], [])).toBe(false);
+    expect(requiredChecksGreen([{ context: "gate", integration_id: 99 }], [run()], [])).toBe(false);
+    expect(requiredChecksGreen([{ context: "gate" }], [run(), run({ id: 2, status: "queued" })], [])).toBe(false);
+    expect(requiredChecksGreen([{ context: "gate" }], [run()], [{ id: 2, context: "gate", state: "pending", created_at: at }])).toBe(false);
+    expect(requiredChecksGreen([{ context: "gate", integration_id: 42 }], [run()], [{ id: 2, context: "gate", state: "pending", created_at: at }])).toBe(true);
+    expect(requiredChecksGreen([{ context: "gate" }], [], [{ id: 2, context: "gate", state: "success", created_at: at }])).toBe(true);
+  });
+});
+
+describe("head-bound readiness", () => {
+  it("captures Crew's exact event head, replaces Approved with Ready and retries idempotently", async () => {
+    const f = await fixture();
+    expect(await f.reconcile()).toMatchObject({ disposition: "merge-ready", head });
+    expect(f.labels).toEqual(["unrelated", f.name("merge-ready")]);
+    expect(f.comments).toHaveLength(1);
+    expect(f.comments[0].body).toContain(head);
+    expect(await f.reconcile()).toMatchObject({ disposition: "merge-ready" });
+    expect(f.comments).toHaveLength(1);
+  });
+  it("review before CI is blue Approved, then check completion promotes without a new review", async () => {
+    const f = await fixture(); f.runs[0].status = "in_progress";
+    expect(await f.reconcile()).toMatchObject({ disposition: "review-approved" });
+    f.runs[0].status = "completed";
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "merge-ready" });
+  });
+  it.each(["queued", "in_progress", "waiting"])("drops Ready when required checks become %s", async status => {
+    const f = await fixture(); await f.reconcile(); f.runs[0].status = status;
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-approved" });
+    expect(f.labels).not.toContain(f.name("merge-ready"));
+  });
+  it.each(["failure", "cancelled", "skipped", "neutral"])("drops Ready on a required %s result", async conclusion => {
+    const f = await fixture(); await f.reconcile(); f.runs[0].conclusion = conclusion;
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-approved" });
+  });
+  it("does not backfill a naked legacy Approved or hand-added Ready", async () => {
+    const f = await fixture();
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-approved" });
+    f.labels.splice(0, 1, f.name("merge-ready"));
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed" });
+    expect(f.labels).not.toContain(f.name("merge-ready"));
+  });
+  it("delayed approval keeps its old SHA; human fixture pushes require delta approval", async () => {
+    const f = await fixture(); f.pull.head.sha = next; f.runs[0].head_sha = next;
+    expect(await f.reconcile()).toMatchObject({ disposition: "review-changes-needed" });
+    expect(f.comments[0].body).toContain(head);
+    expect(f.labels).not.toContain(f.name("merge-ready"));
+  });
+  it("push removes Ready before evidence/check reads", async () => {
+    const f = await fixture(); await f.reconcile(); f.api.mockClear(); f.pull.head.sha = next;
+    await f.reconcile({ event: { action: "synchronize" } });
+    const calls = f.api.mock.calls;
+    expect(calls.findIndex(([method]) => method === "DELETE")).toBeLessThan(calls.findIndex(([, path]) => path.includes("/events?")));
+  });
+  it.each(["draft", "conflict", "body", "unknown", "access"])("never keeps Ready after %s changes", async kind => {
+    const f = await fixture(); await f.reconcile();
+    if (kind === "draft") f.pull.draft = true;
+    if (kind === "conflict") f.pull.mergeable = false;
+    if (kind === "body") f.options.validateDelivery.mockResolvedValue(false);
+    if (kind === "unknown") f.protection.mockResolvedValue({ ...await f.protection(), status: "unknown" });
+    if (kind === "access") f.protection.mockRejectedValue(new Error("denied"));
+    if (kind === "access") await expect(f.reconcile({ event: undefined })).rejects.toThrow("denied");
+    else await f.reconcile({ event: undefined });
+    expect(f.labels).not.toContain(f.name("merge-ready"));
+  });
+  it.each(["under-review", "review-changes-needed"])("new %s supersedes approval without another push", async key => {
+    const f = await fixture(); await f.reconcile();
+    f.events.push({ id: 100, event: "labeled", actor: { login: "owner" }, created_at: "2026-12-03T11:00:00Z", label: { name: f.name(key) } });
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: key });
+  });
+  it("external approval removal revokes; bot cleanup does not", async () => {
+    const f = await fixture(); await f.reconcile();
+    f.events.push({ id: 100, event: "unlabeled", actor: { login: "owner" }, created_at: "2026-12-03T11:00:00Z", label: { name: f.name("review-approved") } });
+    expect(await f.reconcile({ event: undefined })).not.toMatchObject({ disposition: "merge-ready" });
+  });
+  it("requires exact source matching and write authority before recording approval", async () => {
+    const f = await fixture(); f.event.pull_request.updated_at = "2026-12-03T09:00:01Z";
+    await expect(f.reconcile()).rejects.toThrow("unproven"); expect(f.comments).toHaveLength(0);
+    f.event.pull_request.updated_at = at;
+    const api = async (method, path, body?) => path.includes("/permission") ? { permission: "read" } : f.api(method, path, body);
+    await expect(f.reconcile({ api })).rejects.toThrow("unproven"); expect(f.comments).toHaveLength(0);
+  });
+  it("rejects copied user records and never captures its own synthetic Approved additions", async () => {
+    const f = await fixture();
+    f.comments.push({ user: { type: "User", login: "owner" }, body: `${READY_RECORD}${JSON.stringify({ version: 1, repository, number: 1, kind: "label", id: 1, at, head, actor: "owner" })}\n-->` });
+    expect(await f.reconcile({ event: { ...f.event, sender: { login: botLogin } } })).toMatchObject({ disposition: "review-approved" });
+  });
+  it("uses native approvals and responds to dismissal", async () => {
+    const f = await fixture(); f.reviews.push({ id: 100, state: "APPROVED", submitted_at: at, commit_id: head, user: { login: "owner" } });
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "merge-ready" });
+    f.reviews[0].state = "DISMISSED";
+    expect(await f.reconcile({ event: undefined })).not.toMatchObject({ disposition: "merge-ready" });
+  });
+  it("closed/late additions clear all four roles and reopening cannot restore old approval", async () => {
+    const f = await fixture(); await f.reconcile(); f.pull.state = "closed";
+    await f.reconcile({ event: undefined }); expect(f.labels).toEqual(["unrelated"]);
+    f.pull.state = "open"; f.events.push({ id: 100, event: "reopened", created_at: "2026-12-03T11:00:00Z" });
+    expect(await f.reconcile({ event: undefined })).not.toMatchObject({ disposition: "merge-ready" });
+  });
+  it("opt-out precedes all reads and does not change Ready", async () => {
+    const f = await fixture(); expect(await f.reconcile({ enabled: "FALSE" })).toMatchObject({ disposition: "disabled" }); expect(f.api).not.toHaveBeenCalled();
+  });
+  it("compensates a head change during Ready addition", async () => {
+    const f = await fixture();
+    const api = async (method, path, body?) => {
+      const result = await f.api(method, path, body);
+      if (method === "POST" && body.labels?.includes(f.name("merge-ready"))) f.pull.head.sha = next;
+      return result;
+    };
+    expect(await f.reconcile({ api })).toMatchObject({ disposition: "changed-after-label" });
+    expect(f.labels).not.toContain(f.name("merge-ready"));
+  });
+});
+
+describe("permitted approval descendants", () => {
+  const body = '```openspec-implementation\n{"version":3,"change":"example","archive":"openspec/changes/archive/2026-12-03-example/"}\n```';
+  const pull = { head: { sha: next }, base: { sha: "c".repeat(40) }, body };
+  const commit = (extra = {}) => ({ sha: next, author: { login: botLogin }, committer: { login: botLogin }, parents: [{ sha: head }], commit: { message: "docs(openspec): finalize example" }, ...extra });
+  const get = vi.fn(async path => path.includes("/trees/") ? { truncated: false, tree: [{ path: "openspec/changes/archive/2026-12-03-example/specs/api/spec.md" }] } : commit());
+  it("allows only exact scoped App finalization, not human or unrelated fixture changes", async () => {
+    const options = { pull, approvedHead: head, appSlug: "delivery", get, pages: async () => [{ filename: "openspec/specs/api/spec.md" }] };
+    expect(await coveredApproval(options)).toBe(true);
+    expect(await coveredApproval({ ...options, pages: async () => [{ filename: "tests/sidebar-footer.test.mjs" }] })).toBe(false);
+    expect(await coveredApproval({ ...options, get: async path => path.includes("/trees/") ? { truncated: false, tree: [] } : commit({ author: { login: "owner" } }) })).toBe(false);
+    expect(await coveredApproval({ ...options, appSlug: undefined })).toBe(false);
+    expect(await coveredApproval({ ...options, get: async () => ({ truncated: true, tree: [] }) })).toBe(false);
+  });
+  it("requires App identity, base ancestry and exact clean merge-tree proof", async () => {
+    const options = { pull: { ...pull, body: "" }, approvedHead: head, appSlug: "delivery", pages: async () => [],
+      get: async path => path.includes("/compare/") ? { status: "ahead", merge_base_commit: { sha: "d".repeat(40) } } : commit({ parents: [{ sha: head }, { sha: "d".repeat(40) }] }), proveCleanMerge: async () => true };
+    expect(await coveredApproval(options)).toBe(true);
+    expect(await coveredApproval({ ...options, proveCleanMerge: async () => false })).toBe(false);
+    expect(await coveredApproval({ ...options, get: async () => commit({ author: { login: "owner" }, parents: [{ sha: head }, { sha: "d".repeat(40) }] }) })).toBe(false);
+  });
+});
