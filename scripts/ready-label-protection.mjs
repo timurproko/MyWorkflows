@@ -33,18 +33,36 @@ export async function readinessProtection({ repository, get, readApi }) {
     result.branch = repo.default_branch;
   } catch (error) { result.unknown.push(failure("default branch", error)); return result; }
   const branch = encodeURIComponent(result.branch);
+  let effectiveRead = false;
   try {
     for (let page = 1; ; page++) {
       if (page > 10) throw new Error("effective protection pagination limit");
       const rules = await get(`${prefix}/rules/branches/${branch}?per_page=100&page=${page}`);
       if (!Array.isArray(rules) || rules.length > 100) throw new Error("malformed effective rules");
+      effectiveRead = true;
       for (const rule of rules) {
         if (typeof rule?.type !== "string") throw new Error("malformed effective rule");
         if (rule.type === "required_status_checks") result.requiredChecks.push(...checks(rule.parameters?.required_status_checks));
       }
       if (rules.length < 100) break;
     }
-  } catch (error) { result.unknown.push(failure("effective protection", error)); }
+  } catch (error) {
+    // Some private repositories cannot use the REST rules API at all. Absence
+    // is still provable, but only with an unprotected named branch AND a complete
+    // inherited GraphQL ruleset listing that is genuinely empty (not denied).
+    let absent = false;
+    if (!effectiveRead && [403, 404].includes(error.status)) try {
+      const current = await get(`${prefix}/branches/${branch}`);
+      const [owner, name] = repository.split("/");
+      const response = await readApi("POST", "graphql", { query: `query($owner:String!,$name:String!,$ref:String!){repository(owner:$owner,name:$name){ref(qualifiedName:$ref){branchProtectionRule{id}} rulesets(first:100,includeParents:true){nodes{id}pageInfo{hasNextPage}}}}`,
+        variables: { owner, name, ref: `refs/heads/${result.branch}` } });
+      const repo = response?.data?.repository;
+      absent = !response?.errors?.length && current.name === result.branch && current.protected === false
+        && repo?.ref && Object.hasOwn(repo.ref, "branchProtectionRule") && repo.ref.branchProtectionRule === null
+        && Array.isArray(repo.rulesets?.nodes) && repo.rulesets.nodes.length === 0 && repo.rulesets.pageInfo?.hasNextPage === false;
+    } catch { /* Unknown remains unknown; no credential fallback. */ }
+    if (!absent) result.unknown.push(failure("effective protection", error));
+  }
   try {
     const rule = await get(`${prefix}/branches/${branch}/protection`);
     if (!rule || typeof rule !== "object" || Array.isArray(rule)) throw new Error("invalid classic protection");

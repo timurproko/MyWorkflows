@@ -1,0 +1,5 @@
+{
+  "provenance":"Read-only gh-axi GET branches/main and POST graphql captured 2026-12-03. Both REST protection endpoints returned forbidden; the GraphQL inherited rulesets connection is complete and empty, not a synthesized empty response.",
+  "branch":{"name":"main","protected":false},
+  "graphql":{"data":{"repository":{"ref":{"branchProtectionRule":null},"rulesets":{"nodes":[],"pageInfo":{"hasNextPage":false}}}}}
+}

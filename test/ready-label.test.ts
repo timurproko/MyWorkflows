@@ -74,6 +74,18 @@ describe("head-bound readiness", () => {
     f.pull.base.ref = "main"; f.runs[0].status = "queued";
     expect(await f.reconcile({ event: undefined })).toMatchObject({ reason: 'required context "CI required" (App 42): pending (queued) [check:42]' });
   });
+  it("zero required contexts still need successful nonempty current-head evidence", async () => {
+    const f = await fixture();
+    f.labels.splice(0); f.events.splice(0);
+    f.protection.mockResolvedValue({ status: "aligned", branch: "main", unknown: [], expectedChecks: [], requiredChecks: [] });
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "merge-ready" });
+    f.runs[0].status = "queued";
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed", reason: expect.stringContaining("pending") });
+    f.runs.splice(0);
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed", reason: expect.stringContaining("no head check/status evidence") });
+    f.protection.mockResolvedValue({ status: "unknown", branch: "main", unknown: ["effective protection: HTTP 403"], expectedChecks: [], requiredChecks: [] });
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ reason: expect.stringContaining("protection unknown") });
+  });
   it("captures Crew's exact event head, replaces Approved with Ready and retries idempotently", async () => {
     const f = await fixture();
     expect(await f.reconcile()).toMatchObject({ disposition: "merge-ready", head });

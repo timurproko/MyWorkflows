@@ -65,12 +65,12 @@ Implemented: active Review precedes old veto display; uncaptured external Approv
 
 ### 4. Repositories without required contexts have an explicit conservative readiness policy
 
-Coordinator approval is required for this new behavior, including the self-observation edge case below; it is not implemented by this planning PR.
+Approved by the coordinator, including both refinements below. Implemented: nonempty latest successful head evidence, strict other advisory checks/statuses, and exclusion of only the currently executing evaluator check after run/attempt/reusable-workflow/job/check URL/suite/head/App provenance agrees. MyConfigs-style forbidden REST can prove absence only via an unprotected named branch and a complete empty inherited GraphQL rulesets connection.
 
 - After protection absence is positively established, propose Ready only when complete non-draft delivery targets the default branch and all latest head check attempts are successful, with none pending or non-successful. Also require any latest legacy status contexts to be successful; old failed attempts replaced by successful reruns do not block forever.
 - Proposed empty-evidence policy: stay not Ready when no check/status evidence exists, avoiding a vacuous green certificate.
-- Literal inclusion of the currently executing readiness job makes this policy impossible: that job itself is pending while evaluating. Proposed narrowly documented exception: exclude only the trusted label workflow's own advisory discovery/reconciliation checks, identified by workflow/App provenance, not arbitrary name matches. All other check runs, including other advisory jobs, remain subject to strict success. Skipped/neutral/cancelled results do not count as success.
-- Add regressions for proven-none versus unknown, empty evidence, pending/failing/successful checks, superseded attempts, statuses, and self-check exclusion/provenance. Confirm the coordinator accepts these two refinements before implementation; otherwise revise this plan first.
+- Literal inclusion of the currently executing readiness job makes this policy impossible: that job itself is pending while evaluating. Accepted narrowly documented exception: exclude only the currently executing evaluator's own advisory check, identified by run/attempt/workflow/job/check/head/App provenance, not arbitrary name matches. Discovery and every other advisory check remain subject to strict success. All other check runs, including other advisory jobs, remain subject to strict success. Skipped/neutral/cancelled results do not count as success.
+- Add regressions for proven-none versus unknown, empty evidence, pending/failing/successful checks, superseded attempts, statuses, and self-check exclusion/provenance. The coordinator explicitly accepted both refinements before implementation.
 - Document the no-required-checks contract and its limits rather than silently injecting built-in desired contexts into the effective requirement set.
 
 ### 5. Adopters and no-push recomputation are documented without live mutations

@@ -8,7 +8,8 @@ import { parseImplementationProgress } from "./openspec-acceptance-checklist.mjs
 import { readinessProtection } from "./ready-label-protection.mjs";
 export { readinessProtection } from "./ready-label-protection.mjs";
 import { proveCleanMerge } from "./ready-label-git.mjs";
-import { READY_RECORD, SHA, coveredApproval, later, requiredChecksResult, roleNames, selectApproval, reviewBlockers, validOrder } from "./ready-label-policy.mjs";
+import { evaluatorCheckId } from "./ready-label-self-check.mjs";
+import { READY_RECORD, SHA, coveredApproval, later, requiredChecksResult, allHeadChecksResult, roleNames, selectApproval, reviewBlockers, validOrder } from "./ready-label-policy.mjs";
 
 export async function deliverable(reader, pull) {
   const progress = parseImplementationProgress(pull.body ?? "");
@@ -22,7 +23,7 @@ export async function deliverable(reader, pull) {
 
 /** A bounded, advisory head/approval/check snapshot. No promotion or check writes. */
 export async function reconcileReadyLabel({ repository, number, event, api = labelApi, manifest,
-  botLogin, appSlug, enabled, readApi = api, validateDelivery = deliverable, protection = readinessProtection,
+  botLogin, appSlug, enabled, runtime, readApi = api, validateDelivery = deliverable, protection = readinessProtection,
   cleanMerge = commit => proveCleanMerge({ repository, commit, token: process.env.READINESS_READ_TOKEN ?? process.env.GH_TOKEN }) }) {
   if (enabled?.toLowerCase() === "false") return { disposition: "disabled" };
   validateRepository(repository);
@@ -38,7 +39,10 @@ export async function reconcileReadyLabel({ repository, number, event, api = lab
       const batch = field ? value?.[field] : value;
       if (!Array.isArray(batch) || batch.length > 100) throw new Error("invalid readiness pagination");
       items.push(...batch);
-      if (batch.length < 100) return items;
+      if (batch.length < 100) {
+        if (field && Number.isSafeInteger(value.total_count) && value.total_count > items.length) throw new Error("incomplete readiness listing");
+        return items;
+      }
     }
     throw new Error("readiness pagination limit");
   }
@@ -163,11 +167,12 @@ export async function reconcileReadyLabel({ repository, number, event, api = lab
     const runs = await pages(`/commits/${pull.head.sha}/check-runs?filter=all`, "check_runs");
     const statuses = await pages(`/commits/${pull.head.sha}/statuses`);
     if (runs.some(run => run.head_sha !== pull.head.sha)) return approvalOnly("check evidence head differs from current head");
-    const ci = requiredChecksResult(requirements, runs, statuses);
+    const ci = requirements.length ? requiredChecksResult(requirements, runs, statuses)
+      : allHeadChecksResult(runs, statuses, await evaluatorCheckId({ repository, number, runs, get, runtime }));
     if (!ci.green) return approvalOnly(ci.blockers.join("; "));
     const reader = archiveReaderFromGet(repository, path => readApi("GET", path.replace(/^\//, "")));
     if (!await validateDelivery(reader, pull)) return approvalOnly("incomplete delivery");
-    return { pull, stage: "merge-ready", reason: "complete delivery and required CI green", proof };
+    return { pull, stage: "merge-ready", reason: requirements.length ? "complete delivery and required CI green" : "complete delivery and all latest head checks/statuses successful", proof };
   }
   // Ignore timestamps and label arrays changed by our own writes, not head/body/review facts.
   const fingerprint = value => JSON.stringify({ stage: value.stage, reason: value.reason,

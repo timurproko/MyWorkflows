@@ -39,6 +39,29 @@ export function requiredChecksGreen(requirements, runs, statuses) {
   return requiredChecksResult(requirements, runs, statuses).green;
 }
 
+/** Positively unprotected repositories still need actual successful evidence.
+ * Select latest attempts before excluding the proven executing self-check, so
+ * superseded failures do not reappear after removing that one latest attempt.
+ */
+export function allHeadChecksResult(runs, statuses, selfCheckId = null) {
+  const latest = new Map();
+  for (const run of runs) {
+    if (typeof run.name !== "string" || !run.name || !Number.isSafeInteger(run.app?.id) || !validOrder({ ...run, at: run.started_at ?? run.created_at })) {
+      return { green: false, blockers: ["head check identity or attempt order unknown"] };
+    }
+    const key = JSON.stringify([run.name, run.app.id]);
+    const candidate = { ...run, at: run.started_at ?? run.created_at };
+    if (!latest.has(key) || later(candidate, latest.get(key)) > 0) latest.set(key, candidate);
+  }
+  if (statuses.some(status => typeof status.context !== "string" || !status.context || !validOrder(status))) {
+    return { green: false, blockers: ["head status identity or attempt order unknown"] };
+  }
+  const checks = [...latest.values()].filter(run => run.id !== selfCheckId);
+  const names = [...new Set([...checks.map(run => run.name), ...statuses.map(status => status.context)])].sort();
+  if (!names.length) return { green: false, blockers: ["no head check/status evidence beyond the evaluator itself"] };
+  return requiredChecksResult(names.map(context => ({ context })), checks, statuses);
+}
+
 /** Retain the approved first-parent lineage; never exempt human tests/docs. */
 export async function coveredApproval({ pull, approvedHead, get, pages, appSlug, proveCleanMerge = async () => false }) {
   const head = pull.head?.sha;
