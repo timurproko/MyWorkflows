@@ -9,21 +9,55 @@ import { reconcileReferenceManifest } from "../scripts/reference-labels.mjs";
 describe("four-stage palette", () => {
   it("reserves green for Ready, retains old identities and enumerates its aliases", async () => {
     const m = await fixedPalette();
-    expect(m.labels["review-approved"].color).toBe("0969da");
+    expect(m.labels["review-approved"].color).toBe("7a9a01");
     expect(m.labels["merge-ready"]).toMatchObject({ name: "ready", color: "1a7f37", previousNames: [] });
     expect(new Set(Object.values(m.labels).map((l: any) => l.color)).size).toBe(4);
     expect(managedReviewNames(m)).toContain("ready");
     m.labels["merge-ready"].previousNames.push("Ready");
     expect(managedReviewNames(m)).toContain("Ready");
   });
-  it("creates Ready and recolours Approved automatically in consumers without replacing assignments", async () => {
+  it.each(["1a7f37", "0969da"])("creates Ready and recolours %s Approved automatically without replacing assignments", async oldColor => {
     const m = await fixedPalette();
-    const api = vi.fn(async (method: string) => method === "GET" ? Object.values(m.labels).filter((l: any) => l.name !== "ready").map((l: any) => ({ ...labelMetadata(l), color: l.name === "approved" ? "1a7f37" : l.color })) : {});
+    const api = vi.fn(async (method: string) => method === "GET" ? Object.values(m.labels).filter((l: any) => l.name !== "ready").map((l: any) => ({ ...labelMetadata(l), color: l.name === "approved" ? oldColor : l.color })) : {});
     await syncLabels({ repository: "owner/repo", api, manifest: m, apply: true });
     expect(api.mock.calls.filter(([method]) => method !== "GET")).toEqual([
-      ["PATCH", "repos/owner/repo/labels/approved", { color: "0969da", description: "" }],
+      ["PATCH", "repos/owner/repo/labels/approved", { color: "7a9a01", description: "" }],
       ["POST", "repos/owner/repo/labels", { name: "ready", color: "1a7f37", description: "" }],
     ]);
+  });
+  it("accepts the blue reference observation before a second recolour, retaining identity and bootstrap safeguards", async () => {
+    let m: any = await fixedPalette();
+    const live = Object.values(m.labels).filter((l: any) => l.reference).map((l: any) => ({ ...l.reference, node_id: l.reference.nodeId }));
+    const approved: any = live.find((l: any) => l.name === "approved");
+    const id = approved.id, node = approved.node_id;
+    const assignments = ["approved", "unrelated"];
+    approved.color = "0969da"; // PR 53 sync has run, but PR 55's observation is not accepted yet.
+    const ready = { ...labelMetadata(m.labels["merge-ready"]), id: 999, node_id: "SIGNED_READY" };
+    live.push(ready); // It exists but cannot be adopted by name before its signed identity is accepted.
+    let pending = true;
+    const api = vi.fn(async (method: string, route: string, body?: any) => {
+      if (method === "GET" && route.includes("/pulls?")) return pending ? [{ head: { ref: "chore/reference-labels-55", repo: { full_name: "timurproko/MyWorkflows" } } }] : [];
+      if (method === "GET" && route.includes("/labels?")) return structuredClone(live);
+      if (method === "GET") return structuredClone(live.find((l: any) => l.name === decodeURIComponent(route.split("/").at(-1)!)));
+      if (method === "PATCH") { Object.assign(approved, body); return approved; }
+      throw new Error("unexpected migration write");
+    });
+    const sync = () => syncLabels({ repository: "timurproko/MyWorkflows", api, manifest: m, apply: true });
+    expect((await sync()).labels.find((l: any) => l.key === "review-approved").action).toBe("reference-drift");
+    pending = false; // Merely retiring the pending PR is insufficient: blue is still unaccepted UI drift.
+    expect((await sync()).labels.find((l: any) => l.key === "review-approved").action).toBe("reference-drift");
+    expect(api.mock.calls.every(([method]) => method === "GET")).toBe(true);
+    // Maintainer merges PR 55: observed blue and the signed-created Ready identity become accepted.
+    m.labels["review-approved"].reference.color = "0969da";
+    m.labels["merge-ready"].reference = { ...labelMetadata(ready), id: ready.id, nodeId: ready.node_id };
+    expect((await sync()).labels.find((l: any) => l.key === "review-approved").action).toBe("update");
+    expect(approved).toMatchObject({ id, node_id: node, color: "7a9a01" });
+    expect(assignments).toEqual(["approved", "unrelated"]);
+    // The ordinary edited webhook publishes the second recolour observation; its merge makes retries no-ops.
+    m = reconcileReferenceManifest({ manifest: m, live, event: { action: "edited", repository: { full_name: "timurproko/MyWorkflows" }, label: { ...approved } } }).manifest;
+    expect(m.labels["review-approved"]).toMatchObject({ color: "7a9a01", reference: { id, nodeId: node, color: "7a9a01" } });
+    expect((await sync()).labels.every((l: any) => l.action === "unchanged")).toBe(true);
+    expect(api.mock.calls.filter(([method]) => method === "PATCH")).toHaveLength(1);
   });
   it("only bootstraps absent source definitions, never adopts a same-name label", async () => {
     const m = await fixedPalette(), live = Object.values(m.labels).filter((l: any) => l.reference).map((l: any) => ({ ...l.reference, node_id: l.reference.nodeId }));

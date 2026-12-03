@@ -164,7 +164,7 @@ describe("protected reference publication", () => {
       expect(["published", "unchanged"]).toContain(result.disposition);
       expect(f.pulls).toHaveLength(1);
       const pending = f.manifests[f.refs[f.pulls[0].head.ref]];
-      expect(pending.labels["review-approved"].reference.color).toBe("0969da");
+      expect(pending.labels["review-approved"].reference.color).toBe("7a9a01");
       if (action === first && first === "edited") expect(pending.labels["merge-ready"].reference).toBeUndefined();
     }
     const branch = f.pulls[0].head.ref, pending = f.manifests[f.refs[branch]];
