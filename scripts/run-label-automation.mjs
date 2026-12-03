@@ -5,6 +5,8 @@ import { labelApi, syncLabels, validateRepository } from "./repository-labels.mj
 import { cleanupReviewLabel } from "./review-label-cleanup.mjs";
 import { reconcileReviewLabels } from "./review-label-reconciliation.mjs";
 import { sweepReviewLabels } from "./review-label-sweep.mjs";
+import { reconcileReadyLabel } from "./ready-label.mjs";
+import { readinessCandidates, READY_EVENTS } from "./ready-label-events.mjs";
 
 // JSON plus Markdown/HTML escaping keeps arbitrary UI names inert in logs and summaries.
 const data = value => JSON.stringify(value).replace(/[<>&`*_[\]#!|]/g, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
@@ -13,10 +15,10 @@ export async function runLabelAutomation({ environment = process.env, api = labe
   const operation = environment.LABELS_OPERATION ?? "sync";
   const prEvent = ["pull_request", "pull_request_target"].includes(environment.GITHUB_EVENT_NAME);
   if (environment.GITHUB_ACTIONS !== "true" || !["pull_request_target", "workflow_dispatch", "workflow_run"].includes(environment.GITHUB_EVENT_NAME)
-    && !(operation === "reconcile" && prEvent)) {
+    && !(operation === "reconcile" && prEvent) && !(operation === "ready" && READY_EVENTS.includes(environment.GITHUB_EVENT_NAME))) {
     throw new Error("label automation requires a trusted delivery event");
   }
-  if (!["sync", "cleanup", "reconcile", "sweep"].includes(operation) || (operation === "cleanup" && environment.GITHUB_EVENT_NAME !== "pull_request_target")
+  if (!["sync", "cleanup", "reconcile", "sweep", "ready"].includes(operation) || (operation === "cleanup" && environment.GITHUB_EVENT_NAME !== "pull_request_target")
     || (operation === "reconcile" && !prEvent)
     || (operation === "sweep" && environment.GITHUB_EVENT_NAME !== "workflow_dispatch")) {
     throw new Error("invalid internal label operation for this event");
@@ -32,6 +34,25 @@ export async function runLabelAutomation({ environment = process.env, api = labe
   const repository = validateRepository(environment.GITHUB_REPOSITORY);
   if (!dryRun && (!environment.LABELS_APP_TOKEN || environment.GH_TOKEN !== environment.LABELS_APP_TOKEN)) {
     throw new Error("label writes require the separate delivery App token with Pull requests write");
+  }
+  if (operation === "ready") {
+    event ??= JSON.parse(await readFile(environment.GITHUB_EVENT_PATH, "utf8"));
+    const botLogin = `${environment.LABELS_APP_SLUG}[bot]`;
+    if (["labeled", "unlabeled"].includes(event.action) && event.sender?.login === botLogin && event.pull_request?.state === "open") {
+      report("Managed readiness: own label write; no new review evidence.");
+      return { disposition: "own-write" };
+    }
+    const readApi = api === labelApi && environment.READINESS_READ_TOKEN
+      ? (method, path, body) => labelApi(method, path, body, environment.READINESS_READ_TOKEN) : api;
+    const candidates = await readinessCandidates({ repository, eventName: environment.GITHUB_EVENT_NAME, event, api: readApi });
+    const number = Number(environment.READINESS_PR_NUMBER);
+    if (!candidates.includes(number)) throw new Error("readiness PR is not associated with this trusted event head");
+    // Existing exclusivity remains the first operation on an external addition.
+    if (event.action === "labeled") await reconcileReviewLabels({ repository, event, api, manifest });
+    const result = await reconcileReadyLabel({ repository, number, event, api, readApi, manifest,
+      botLogin, appSlug: environment.LABELS_APP_SLUG, enabled: environment.DELIVERY_LABELS_ENABLED });
+    report(`Managed readiness PR #${number}: ${result.disposition}${result.reason ? ` (${result.reason})` : ""}.`);
+    return result;
   }
   if (operation === "sweep") {
     const result = await sweepReviewLabels({ repository, api, manifest, apply: !dryRun, environment });
@@ -72,7 +93,7 @@ export async function automationMain(options = {}) {
     await runLabelAutomation({ ...options, environment, report: message => { messages.push(message); report(message); } });
     return 0;
   } catch (error) {
-    const message = `Delivery label automation failed${error.status ? ` (HTTP ${error.status})` : ""}; check trusted inputs, App secrets and repository Pull requests write access. Promotion/finalization are independent. No fallback credential was used for writes.`;
+    const message = `Delivery label automation failed${error.status ? ` (HTTP ${error.status})` : ""}; check trusted inputs, App secrets, repository Pull requests write access and caller Actions/checks/statuses/protection read access. Promotion/finalization are independent. No fallback credential was used for writes.`;
     messages.push(message);
     report(`::warning::${message}`);
     return 1;

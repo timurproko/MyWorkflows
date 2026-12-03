@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { loadBaseLabels } from "../scripts/repository-labels.mjs";
 import { reconcileReadyLabel } from "../scripts/ready-label.mjs";
-import { coveredApproval, requiredChecksGreen, selectApproval, READY_RECORD } from "../scripts/ready-label-policy.mjs";
+import { coveredApproval, requiredChecksGreen, READY_RECORD } from "../scripts/ready-label-policy.mjs";
 
 const repository = "owner/repo", head = "a".repeat(40), next = "b".repeat(40), botLogin = "delivery[bot]", at = "2026-12-03T09:00:00Z";
 async function fixture() {
@@ -20,6 +20,7 @@ async function fixture() {
     const path = route.replace(`repos/${repository}`, "");
     if (method === "GET") {
       if (path === "/pulls/1") return structuredClone(pull);
+      if (path.startsWith("/labels/")) return Object.values(manifest.labels).find((label: any) => label.name === decodeURIComponent(path.slice("/labels/".length)));
       if (path.includes("/labels?")) return labels.map(name => ({ name }));
       if (path.includes("/events?")) return structuredClone(events);
       if (path.includes("/reviews?")) return structuredClone(reviews);
@@ -94,6 +95,20 @@ describe("head-bound readiness", () => {
     expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed" });
     expect(f.labels).not.toContain(f.name("merge-ready"));
   });
+  it("never implicitly creates a missing or wrongly coloured managed definition", async () => {
+    const f = await fixture();
+    const api = async (method, path, body?) => method === "GET" && path.includes("/labels/") ? { name: f.name("merge-ready"), color: "000000" } : f.api(method, path, body);
+    await expect(f.reconcile({ api })).rejects.toThrow("base-label synchronization");
+    expect(f.api.mock.calls.some(([method, , body]) => method === "POST" && body.labels?.includes(f.name("merge-ready")))).toBe(false);
+    expect(f.labels).toContain(f.name("review-approved"));
+  });
+  it("keeps pre-rollout Approved blue despite earlier Review history, without minting evidence", async () => {
+    const f = await fixture();
+    f.events.unshift({ id: 2, event: "labeled", actor: { login: "owner" }, created_at: "2026-12-03T08:00:00Z", label: { name: f.name("under-review") } });
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-approved" });
+    expect(f.comments).toHaveLength(0);
+    expect(f.labels).not.toContain(f.name("merge-ready"));
+  });
   it("delayed approval keeps its old SHA; human fixture pushes require delta approval", async () => {
     const f = await fixture(); f.pull.head.sha = next; f.runs[0].head_sha = next;
     expect(await f.reconcile()).toMatchObject({ disposition: "review-changes-needed" });
@@ -147,9 +162,39 @@ describe("head-bound readiness", () => {
   });
   it("closed/late additions clear all four roles and reopening cannot restore old approval", async () => {
     const f = await fixture(); await f.reconcile(); f.pull.state = "closed";
+    f.options.manifest.labels["merge-ready"].previousNames.push("Historical ready");
+    f.labels.push(f.name("under-review"), f.name("review-approved"), f.name("review-changes-needed"), "Historical ready");
     await f.reconcile({ event: undefined }); expect(f.labels).toEqual(["unrelated"]);
     f.pull.state = "open"; f.events.push({ id: 100, event: "reopened", created_at: "2026-12-03T11:00:00Z" });
     expect(await f.reconcile({ event: undefined })).not.toMatchObject({ disposition: "merge-ready" });
+  });
+  it("an active workflow rerun drops Ready before its new check attempts become visible", async () => {
+    const f = await fixture(); await f.reconcile(); let status = "in_progress";
+    const api = async (method, path, body?) => path.includes("/actions/runs/99") ? { head_sha: head, status } : f.api(method, path, body);
+    expect(await f.reconcile({ api, event: { workflow_run: { id: 99 }, action: "requested" } })).toMatchObject({ disposition: "review-approved" });
+    status = "completed";
+    expect(await f.reconcile({ api, event: { workflow_run: { id: 99 }, action: "in_progress" } })).toMatchObject({ disposition: "merge-ready" });
+  });
+  it("outstanding native changes and dismissal events revoke Crew approval too", async () => {
+    const f = await fixture(); await f.reconcile();
+    f.reviews.push({ id: 100, state: "CHANGES_REQUESTED", submitted_at: "2026-12-03T08:00:00Z", commit_id: head, user: { login: "another" } });
+    expect(await f.reconcile({ event: undefined })).not.toMatchObject({ disposition: "merge-ready" });
+    const g = await fixture(); await g.reconcile();
+    g.events.push({ id: 200, event: "review_dismissed", created_at: "2026-12-03T11:00:00Z" });
+    expect(await g.reconcile({ event: undefined })).not.toMatchObject({ disposition: "merge-ready" });
+  });
+  it("API errors never masquerade as absent Ready; confirmed delete-404 absence is accepted", async () => {
+    const f = await fixture(); await f.reconcile();
+    const api = async (method, path, body?) => {
+      if (method === "DELETE" && path.endsWith(encodeURIComponent(f.name("merge-ready")))) {
+        await f.api(method, path, body); throw Object.assign(new Error("renamed"), { status: 404 });
+      }
+      return f.api(method, path, body);
+    };
+    f.pull.draft = true;
+    expect(await f.reconcile({ api, event: undefined })).toMatchObject({ disposition: "review-approved" });
+    const denied = async (method, path, body?) => path.includes("/events?") ? Promise.reject(new Error("denied")) : f.api(method, path, body);
+    await expect(f.reconcile({ api: denied, event: undefined })).rejects.toThrow("denied");
   });
   it("opt-out precedes all reads and does not change Ready", async () => {
     const f = await fixture(); expect(await f.reconcile({ enabled: "FALSE" })).toMatchObject({ disposition: "disabled" }); expect(f.api).not.toHaveBeenCalled();

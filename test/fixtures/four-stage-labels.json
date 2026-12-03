@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "labels": {
+    "under-review": {
+      "name": "review",
+      "color": "840479",
+      "description": "",
+      "previousNames": [
+        "Review",
+        "🤖 Review",
+        "🤖 Under review"
+      ],
+      "reference": {
+        "id": 13190967182,
+        "nodeId": "LA_kwDOVy9vAc8AAAADEj4vjg",
+        "name": "review",
+        "color": "840479",
+        "description": ""
+      }
+    },
+    "review-approved": {
+      "name": "approved",
+      "color": "0969da",
+      "description": "",
+      "previousNames": [
+        "Approved",
+        "🤖 Approved"
+      ],
+      "reference": {
+        "id": 13192323713,
+        "nodeId": "LA_kwDOVy9vAc8AAAADElLigQ",
+        "name": "approved",
+        "color": "1a7f37",
+        "description": ""
+      }
+    },
+    "merge-ready": {
+      "name": "ready",
+      "color": "1a7f37",
+      "description": "",
+      "previousNames": []
+    },
+    "review-changes-needed": {
+      "name": "build",
+      "color": "9a6700",
+      "description": "",
+      "previousNames": [
+        "Build",
+        "🤖 Build",
+        "🤖 Rework",
+        "🤖 Changes needed"
+      ],
+      "reference": {
+        "id": 13192323855,
+        "nodeId": "LA_kwDOVy9vAc8AAAADElLjDw",
+        "name": "build",
+        "color": "9a6700",
+        "description": ""
+      }
+    }
+  }
+}

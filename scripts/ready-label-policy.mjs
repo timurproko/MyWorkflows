@@ -85,7 +85,9 @@ export function selectApproval({ records, reviews, events, manifest, botLogin })
   candidates.push(...[...latest.values()].filter(review => review.state === "APPROVED").map(review => ({
     kind: "review", id: review.id, at: review.submitted_at, actor: review.user.login, head: review.commit_id,
   })));
+  if ([...latest.values()].some(review => review.state === "CHANGES_REQUESTED")) return null;
   const invalidations = events.filter(event => {
+    if (event.event === "review_dismissed") return true;
     if (event.event === "labeled") return [...roleNames(manifest, "under-review"), ...roleNames(manifest, "review-changes-needed")].includes(event.label?.name);
     return event.event === "unlabeled" && event.actor?.login !== botLogin && roleNames(manifest, "review-approved").includes(event.label?.name);
   });

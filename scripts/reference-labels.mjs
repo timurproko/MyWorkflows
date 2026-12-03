@@ -32,6 +32,9 @@ export function reconcileReferenceManifest({ manifest, pendingManifest, live, ev
     throw new Error("reference reconciliation requires a matching label event");
   }
   const entries = Object.entries(manifest.labels);
+  if (["under-review", "review-approved", "review-changes-needed"].some(key => !manifest.labels[key]?.reference)) {
+    throw new Error("every original managed label requires a reference identity");
+  }
   const bootstrap = event?.action === "created" && bootstrapActor && event.sender?.type === "Bot"
     && event.sender.login === bootstrapActor && entries.find(([, label]) => !label.reference && same(label, event.label));
   const matched = bootstrap || event && entries.find(([, label]) => label.reference?.id === event.label?.id);

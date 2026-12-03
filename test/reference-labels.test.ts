@@ -125,6 +125,20 @@ describe("reference identity reconciliation", () => {
 });
 
 describe("protected reference publication", () => {
+  it("publishes a newly created source identity through a topic PR, never default-branch or label writes", async () => {
+    const f = aligned(), main = f.refs.trunk;
+    f.manifests[main].labels["merge-ready"] = { name: "ready", color: "1a7f37", description: "", previousNames: [] };
+    const label = { name: "ready", color: "1a7f37", description: "", id: 999, node_id: "READY_ID" };
+    f.live.push(label);
+    const result = await reconcileReference({ api: f.api, apply: true, bootstrapActor: "delivery[bot]", event: {
+      action: "created", repository: { full_name: repository }, label, sender: { type: "Bot", login: "delivery[bot]" },
+    }, now: () => 123 });
+    expect(result.disposition).toBe("published");
+    expect(f.manifests[f.refs["chore/reference-labels-123"]].labels["merge-ready"].reference).toMatchObject({ id: 999, nodeId: "READY_ID" });
+    expect(f.refs.trunk).toBe(main);
+    expect(f.api.mock.calls.filter(([method]) => method !== "GET").every(([, route]) => !route.includes("/labels"))).toBe(true);
+    expect(f.pulls[0].draft).toBe(true);
+  });
   it("reports read-only by default, then publishes only a manifest commit and a draft PR", async () => {
     const f = fake();
     expect((await referenceMain([], { api: f.api })).disposition).toBe("would-publish");

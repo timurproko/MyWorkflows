@@ -20,7 +20,9 @@ const edited = live.map((label, index) => ({ ...label, name: ["Reading", "Accept
   color: ["123abc", "abc123", "345cde", "234bcd"][index], description: `Reference description ${index}` }));
 const renamed = reconcileReferenceManifest({ manifest: snapshot, live: edited }).manifest;
 const variants = [["snapshot-refresh", snapshot], ["ui-rename-metadata", renamed]];
-const artifacts = join(root, ".artifacts");
+// Optional focused runs keep disposable output in a task-owned external folder.
+const artifacts = process.env.DELIVERY_PALETTE_OUTPUT ? resolve(process.env.DELIVERY_PALETTE_OUTPUT) : join(root, ".artifacts");
+const targeted = process.argv.slice(2);
 await mkdir(artifacts, { recursive: true });
 let failed = false;
 for (const [name, manifest] of variants) {
@@ -31,13 +33,13 @@ for (const [name, manifest] of variants) {
   await symlink(join(root, "node_modules"), join(copy, "node_modules"), "junction");
   await writeFile(join(copy, "labels/base.json"), `${JSON.stringify(manifest, null, 2)}\n`);
   try {
-    const { stdout, stderr } = await promisify(execFile)(process.execPath, [join(root, "node_modules/vitest/vitest.mjs"), "run"],
+    const { stdout, stderr } = await promisify(execFile)(process.execPath, [join(root, "node_modules/vitest/vitest.mjs"), "run", ...targeted],
       { cwd: copy, timeout: 180_000, maxBuffer: 16 * 1024 * 1024, windowsHide: true });
     await writeFile(join(artifacts, `palette-${name}.log`), stdout + stderr);
-    console.log(`Generated ${name}: full suite passed without guidance, fixture or test edits.`);
+    console.log(`Generated ${name}: ${targeted.length ? "targeted tests" : "full suite"} passed without guidance, fixture or test edits.`);
   } catch (error) {
     await writeFile(join(artifacts, `palette-${name}.log`), (error.stdout ?? "") + (error.stderr ?? ""));
-    console.error(`Generated ${name}: full suite failed; see .artifacts/palette-${name}.log`);
+    console.error(`Generated ${name}: tests failed; see ${join(artifacts, `palette-${name}.log`)}`);
     failed = true;
   }
 }

@@ -8,7 +8,7 @@ const guidance = ["README.md", "docs/delivery-labels.md", "skills/change-deliver
 describe("stable reference-driven label and runner contract", () => {
   it("documents fixed bootstrap examples separately from the mutable published palette", async () => {
     const manifest = await loadBaseLabels();
-    expect(Object.keys(manifest.labels)).toEqual(["under-review", "review-approved", "review-changes-needed"]);
+    expect(Object.keys(manifest.labels)).toEqual(["under-review", "review-approved", "merge-ready", "review-changes-needed"]);
     for (const path of guidance) {
       const text = await file(path);
       for (const [key, label] of Object.entries(bootstrap.labels) as [string, any][]) {
@@ -56,8 +56,8 @@ describe("stable reference-driven label and runner contract", () => {
   it("publishes all-role closure cleanup and separately authorized historical recovery", async () => {
     for (const path of guidance) {
       const text = (await file(path)).replace(/\s+/g, " ");
-      expect(text).toContain("Closed/merged cleanup removes all three managed roles'");
-      expect(text).toContain("current/historical assignments, including Approved and its aliases");
+      expect(text).toContain("Closed/merged cleanup removes all four managed roles'");
+      expect(text).toContain("current/historical assignments, including Approved and Ready aliases");
       expect(text).not.toContain("Approved stays as the record");
       expect(text).toContain("the review approved that commit and CI is green on that same commit");
       expect(text).not.toContain("without waiting for CI");
@@ -71,7 +71,7 @@ describe("stable reference-driven label and runner contract", () => {
       expect(text).not.toMatch(/clears only `under-review`|removes only `under-review`|preserves both verdict keys|both verdict keys' current\/historical assignments survive/);
     }
     const docs = await file("docs/delivery-labels.md");
-    for (const term of ["explicit manual", "No verdict is added", "no definition is deleted", "before **each** removal", "all three roles' current/historical names", "not a frozen repository transaction", "earlier PRs may already have been cleaned", "final state read and DELETE", "not fetched by this local command"]) {
+    for (const term of ["explicit manual", "No verdict is added", "no definition is deleted", "before **each** removal", "all four roles' current/historical names", "not a frozen repository transaction", "earlier PRs may already have been cleaned", "final state read and DELETE", "not fetched by this local command"]) {
       expect(docs.toLowerCase()).toContain(term.toLowerCase());
     }
     expect(docs).not.toContain("including both verdicts");
@@ -109,7 +109,7 @@ describe("stable reference-driven label and runner contract", () => {
   it("publishes advisory latest-addition exclusivity and its narrow caller subscription", async () => {
     for (const path of guidance) {
       const text = (await file(path)).replace(/\s+/g, " ");
-      for (const term of ["review-label-reconciliation", "current/historical", "bot", "person", "event-id", "timestamps", "Closed/merged", "only `labeled`", "test triggers", "non-atomic", "read/DELETE", "xrbuild"]) {
+      for (const term of ["review-label-reconciliation", "current/historical", "bot", "person", "event-id", "timestamps", "Closed/merged", "Ready", "test triggers", "non-atomic", "read/DELETE", "xrbuild"]) {
         expect(text, `${path}: ${term}`).toContain(term);
       }
       expect(text).not.toContain("PR label assignments do not restart shared delivery");
@@ -120,7 +120,8 @@ describe("stable reference-driven label and runner contract", () => {
       expect(docs).toContain(`\`timurproko/${repository}\``);
     }
     expect(docs).toContain("`.github/workflows/self-review-labels.yml`");
-    const caller = docs.match(/<!-- review-labels-caller:start -->\n```yaml\n([\s\S]*?)\n```/)?.[1];
+    const rollout = await file("docs/ready-label-rollout.md");
+    const caller = rollout.match(/<!-- ready-labels-caller:start -->\n```yaml\n([\s\S]*?)\n```/)?.[1];
     expect(caller).toBe((await file("templates/review-labels-caller.yml")).trimEnd());
     expect(docs).toContain("skipped required");
     expect(docs).toContain("separate named-repository authorization");

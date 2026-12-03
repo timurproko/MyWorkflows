@@ -101,9 +101,9 @@ describe("manual-only dispatched closed-PR sweep", () => {
   it("does not skip closed label webhooks and shares the close/reconcile multi-pending queue", async () => {
     const labels = (await yaml(".github/workflows/review-labels.yml")).jobs["review-label-reconciliation"];
     const close = (await yaml(".github/workflows/delivery.yml")).jobs["review-label-cleanup"];
-    expect(labels.if).toContain("github.event.action == 'labeled'");
+    expect(labels.if).toContain("needs.discover.outputs.numbers");
     expect(labels.if).not.toMatch(/state|merged/);
-    expect(close.concurrency).toEqual(labels.concurrency);
+    expect(close.concurrency).toEqual({ ...labels.concurrency, group: labels.concurrency.group.replace("matrix.pr", "github.event.pull_request.number") });
     expect(close.concurrency).toMatchObject({ queue: "max", "cancel-in-progress": false });
   });
 });

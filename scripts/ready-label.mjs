@@ -19,10 +19,33 @@ export async function deliverable(reader, pull) {
   return (await checkDelivery({ reader, number: pull.number, expectedHead: pull.head.sha })).outcome === "pass";
 }
 
+export async function readinessProtection({ repository, get, readApi }) {
+  const result = await fastMergeReport({ repository, get });
+  // REST 404 can hide classic protection from a restricted token. Confirm its
+  // presence/absence through the read-only Ref schema; never equate denied with none.
+  if (result.branch && !result.classic) {
+    const [owner, name] = repository.split("/");
+    const response = await readApi("POST", "graphql", { query: `query($owner:String!,$name:String!,$ref:String!){repository(owner:$owner,name:$name){ref(qualifiedName:$ref){branchProtectionRule{requiredStatusCheckContexts requiredStatusChecks{context app{databaseId}}}}}}`,
+      variables: { owner, name, ref: `refs/heads/${result.branch}` } });
+    const ref = response?.data?.repository?.ref;
+    if (response?.errors?.length || !ref || !Object.hasOwn(ref, "branchProtectionRule")) throw new Error("classic protection is unknown");
+    const rule = ref.branchProtectionRule;
+    if (rule) {
+      if (!Array.isArray(rule.requiredStatusCheckContexts) || !Array.isArray(rule.requiredStatusChecks)) throw new Error("invalid classic protection");
+      for (const context of rule.requiredStatusCheckContexts) {
+        if (typeof context !== "string") throw new Error("invalid classic check");
+        const pin = rule.requiredStatusChecks.find(check => check.context === context)?.app?.databaseId;
+        result.requiredChecks.push({ context, ...(pin != null ? { integration_id: pin } : {}) });
+      }
+    }
+  }
+  return result;
+}
+
 /** A bounded, advisory head/approval/check snapshot. No promotion or check writes. */
 export async function reconcileReadyLabel({ repository, number, event, api = labelApi, manifest,
-  botLogin, appSlug, enabled, readApi = api, validateDelivery = deliverable, protection = fastMergeReport,
-  cleanMerge = commit => proveCleanMerge({ repository, commit, token: process.env.GH_TOKEN }) }) {
+  botLogin, appSlug, enabled, readApi = api, validateDelivery = deliverable, protection = readinessProtection,
+  cleanMerge = commit => proveCleanMerge({ repository, commit, token: process.env.READINESS_READ_TOKEN ?? process.env.GH_TOKEN }) }) {
   if (enabled?.toLowerCase() === "false") return { disposition: "disabled" };
   validateRepository(repository);
   if (!Number.isSafeInteger(number) || number < 1 || !/^[a-zA-Z0-9-]+\[bot\]$/.test(botLogin ?? "")) throw new Error("invalid readiness identity");
@@ -116,18 +139,33 @@ export async function reconcileReadyLabel({ repository, number, event, api = lab
     const latestStage = proof.events.filter(value => value.event === "labeled" && validOrder(value)
       && [...roleNames(manifest, "under-review"), ...roleNames(manifest, "review-changes-needed")].includes(value.label?.name)).sort(later).at(-1);
     if (!proof.approval) {
-      const stage = latestStage && roleNames(manifest, "under-review").includes(latestStage.label.name) ? "under-review"
-        : !latestStage && !proof.hasEvidence && assigned.some(name => roleNames(manifest, "review-approved").includes(name)) ? "review-approved" : "review-changes-needed";
+      const latestApproved = proof.events.filter(value => value.event === "labeled" && validOrder(value)
+        && roleNames(manifest, "review-approved").includes(value.label?.name)).sort(later).at(-1);
+      const legacyApproved = !proof.hasEvidence && assigned.some(name => roleNames(manifest, "review-approved").includes(name))
+        && (!latestStage || !latestApproved || later(latestApproved, latestStage) > 0);
+      const stage = legacyApproved ? "review-approved"
+        : latestStage && roleNames(manifest, "under-review").includes(latestStage.label.name) ? "under-review" : "review-changes-needed";
       return { pull, stage, reason: "no current review evidence", proof };
     }
     const covered = await coveredApproval({ pull, approvedHead: proof.approval.head, get, pages, appSlug, proveCleanMerge: cleanMerge });
     if (!covered) return { pull, stage: "review-changes-needed", reason: "unreviewed head", proof };
     const approvalOnly = reason => ({ pull, stage: "review-approved", reason, proof });
     if (pull.draft || pull.head?.repo?.full_name !== repository || pull.mergeable === false) return approvalOnly("draft, fork or conflict");
-    const rules = await protection({ repository, get: path => readApi("GET", path.replace(/^\//, "")) });
+    const rules = await protection({ repository, get: path => readApi("GET", path.replace(/^\//, "")), readApi });
     if (rules.status === "unknown" || rules.unknown?.length || rules.branch !== pull.base.ref) return approvalOnly("required checks unknown or non-default target");
     const requirements = [...rules.requiredChecks];
     for (const context of rules.expectedChecks) if (!requirements.some(check => check.context === context)) requirements.push({ context });
+    if (event?.workflow_run) {
+      const id = event.workflow_run.id;
+      if (!Number.isSafeInteger(id) || id < 1) throw new Error("invalid workflow-run identity");
+      const run = await get(`/actions/runs/${id}`);
+      if (run.head_sha !== pull.head.sha || !["completed", "queued", "in_progress", "waiting", "pending", "requested"].includes(run.status)) {
+        return approvalOnly("workflow head or status changed");
+      }
+      // A requested rerun can precede registration of its new check attempts.
+      // Re-read the run, so a delayed pending webhook cannot block completed CI.
+      if (run.status !== "completed") return approvalOnly("required workflow not completed");
+    }
     const runs = await pages(`/commits/${pull.head.sha}/check-runs?filter=all`, "check_runs");
     const statuses = await pages(`/commits/${pull.head.sha}/statuses`);
     if (runs.some(run => run.head_sha !== pull.head.sha) || !requiredChecksGreen(requirements, runs, statuses)) return approvalOnly("required CI not green");
@@ -144,7 +182,10 @@ export async function reconcileReadyLabel({ repository, number, event, api = lab
   try {
     const pull = await currentPull();
     if (pull.state === "closed" || pull.merged === true) return cleanupClosedReviewLabels({ repository, number, api, manifest, apply: true });
-    if (event?.action === "synchronize") await dropReady();
+    if (["synchronize", "converted_to_draft", "dismissed"].includes(event?.action)
+      || event?.workflow_run && event.action !== "completed"
+      || event?.check_run && event.check_run.status !== "completed"
+      || event?.state && event.state !== "success") await dropReady();
     let desired;
     try { desired = await snapshot(true); }
     catch (error) { await dropReady(); throw error; }
@@ -152,7 +193,13 @@ export async function reconcileReadyLabel({ repository, number, event, api = lab
     // Bound a final coherent read, including all review/check/body facts. No sleep/poll.
     const confirmed = await snapshot();
     if (fingerprint(desired) !== fingerprint(confirmed)) { await dropReady(); return { disposition: "changed-before-label" }; }
-    const name = manifest.labels[desired.stage].name;
+    const wanted = manifest.labels[desired.stage], name = wanted.name;
+    // Adding an unknown issue label can implicitly create a definition on GitHub.
+    // Definition migration belongs to base sync, never to the assignment writer.
+    const definition = await get(`/labels/${encodeURIComponent(name)}`);
+    if (definition?.name !== name || definition.color?.toLowerCase() !== wanted.color.toLowerCase()) {
+      throw new Error("managed definition awaits base-label synchronization");
+    }
     for (const assigned of (await assignments()).filter(value => managedReviewNames(manifest).includes(value) && value !== name)) await remove(assigned);
     const final = await snapshot();
     // Assignment removals are not evidence changes (own Approved cleanup is ignored).

@@ -69,7 +69,7 @@ describe("label workflow and required-check namespaces", () => {
     ]);
     expect(violations(workflows, required)).toEqual([]);
     expect(publishedChecks(workflows, "templates/review-labels-caller.yml")).toEqual([
-      "review-labels", "review-labels / Reconcile managed review labels (advisory)",
+      "review-labels", "review-labels / Discover readiness candidates (advisory)", "review-labels / Reconcile managed review labels (advisory)",
     ]);
   });
 
@@ -117,11 +117,16 @@ describe("label workflow and required-check namespaces", () => {
     expect(violations(workflows, required)).toEqual([]);
   });
 
-  it("ships a separate minimal labeled-only caller and a matching trusted local self-caller", async () => {
+  it("ships an expanded advisory caller and trusted local self-caller without completion recursion", async () => {
     const template = await read("templates/review-labels-caller.yml");
     const own = await read(".github/workflows/self-review-labels.yml");
-    expect(template.on).toEqual({ pull_request_target: { types: ["labeled"] } });
-    expect(template.permissions).toEqual({ contents: "read", "pull-requests": "read" });
+    expect(template.on.pull_request_target.types).toEqual(["labeled", "unlabeled", "synchronize", "edited", "converted_to_draft", "ready_for_review", "reopened", "closed"]);
+    expect(template.on.pull_request_review.types).toEqual(["submitted", "dismissed"]);
+    expect(template.on.workflow_run).toEqual({ workflows: ["CI", "Delivery"], types: ["requested", "in_progress", "completed"] });
+    expect(template.on).toHaveProperty("check_run");
+    expect(template.on).toHaveProperty("check_suite");
+    expect(template.on).toHaveProperty("status");
+    expect(template.permissions).toEqual({ contents: "read", "pull-requests": "read", actions: "read", checks: "read", statuses: "read" });
     expect(Object.keys(template.jobs)).toEqual(["review-labels"]);
     expect(template.jobs["review-labels"].uses).toBe("timurproko/MyWorkflows/.github/workflows/review-labels.yml@main");
     expect(template.jobs["review-labels"].secrets).toEqual({
@@ -129,12 +134,14 @@ describe("label workflow and required-check namespaces", () => {
     });
     const { name: ignoredName, ...settings } = own;
     const { name: templateName, ...templateSettings } = template;
-    expect(settings).toEqual({ ...templateSettings, jobs: {
-      "review-labels": { ...template.jobs["review-labels"], uses: "./.github/workflows/review-labels.yml" },
+    expect(settings).toEqual({ ...templateSettings, on: { ...templateSettings.on, workflow_run: { ...templateSettings.on.workflow_run, workflows: ["Test", "Delivery (this repository)"] } }, jobs: {
+      "review-labels": { ...template.jobs["review-labels"] }, // review events never resolve PR-local reusable YAML
     } });
     const reusable = await read(".github/workflows/review-labels.yml");
     expect(Object.keys(reusable.on)).toEqual(["workflow_call"]);
-    expect(Object.keys(reusable.jobs)).toEqual(["review-label-reconciliation"]);
+    expect(Object.keys(reusable.jobs)).toEqual(["discover", "review-label-reconciliation"]);
+    expect(reusable.permissions).toBeUndefined(); // inherit caller read scopes, including legacy callers
+    expect(reusable.jobs["review-label-reconciliation"].concurrency.group).toContain("matrix.pr");
     expect(reusable.on.workflow_call.inputs.tools_ref.default).toBe("main");
     expect(reusable.jobs["review-label-reconciliation"].name).toBe("Reconcile managed review labels (advisory)");
   });

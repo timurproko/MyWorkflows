@@ -124,8 +124,11 @@ export async function syncLabels({ repository, apply = false, api = labelApi, ma
     if (referenceRepository) {
       // Only a newly declared role may be created without an identity. Never adopt
       // an existing same-name definition; the signed created event records its id.
-      if (!wanted.reference) return { key, name: wanted.name,
-        action: current || old.some(Boolean) || referencePending ? "reference-drift" : "create" };
+      if (!wanted.reference) {
+        if (["under-review", "review-approved", "review-changes-needed"].includes(key)) throw new Error("reference sync requires recorded label identities");
+        return { key, name: wanted.name,
+          action: current || old.some(Boolean) || referencePending ? "reference-drift" : "create" };
+      }
       const source = existing.find(label => label.id === wanted.reference.id);
       if (!source || source.node_id !== wanted.reference.nodeId || (current && current.id !== source.id)
         || (!sameMetadata(source, wanted) && (referencePending || !sameMetadata(source, wanted.reference)))) {

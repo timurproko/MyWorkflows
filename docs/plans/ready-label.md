@@ -1,6 +1,6 @@
 # Four distinct delivery stages, with green reserved for ready
 
-Status: approved for implementation; PR outcomes track delivery. Outcome 1 implemented: four-role palette, managed-name enumeration and signed-App source bootstrap; 274 targeted palette/sync/reference/cleanup/reconciliation tests pass. Outcome 2 implemented: durable exact-event-head approval capture, native verdicts, fail-closed required-check/delivery policy, narrow App-only descendant coverage and compensating snapshot reads; 68 targeted readiness/palette/delivery-gate tests pass. No live label migration or consumer edit performed.
+Status: approved and implemented; all three outcomes delivered. Four-role palette and signed-App source bootstrap; durable exact-event-head/native approval; fail-closed required-check/delivery/ancestry snapshots; isolated review/check/lifecycle event wiring and per-repository rollout guidance are implemented. Targeted results and exact final head are recorded in the crew task report. No live label migration, policy apply or consumer edit performed.
 
 This repository has no `openspec/` directory. This plan and a draft PR carry the proposal without an Automation block. Scope is MyWorkflows only; Herdr and Crew are read-only investigations and separate follow-ups. Never merge or manually mark the PR ready.
 
@@ -123,6 +123,6 @@ Use existing Vitest TypeScript tests with injected fake APIs and real YAML parsi
 - Extend `review-label-workflow-isolation`, delivery-event and self-caller contracts to prove no readiness/label event can publish even skipped required/test checks; preserve failed required conclusions and trusted-only checkout paths.
 - Inspect a disposable four-colour palette on dark/light backgrounds; retain proof only in the crew task folder. Run `delivery check-body` for publication and list exact focused commands/results at implementation handoff. No final-head green CI claim before CI runs, and no foreground CI watcher.
 
-## Decision requested
+## Approved decision and delivery
 
-Approve the three outcomes above, including the head-bound approval bridge/bot record, blue Approved/green Ready semantics, automatic source-role bootstrap, and explicit caller/consumer rollout limitations. This proposal deliberately does **not** turn the screenshot's unreviewed fixture commit into Ready: it needs a new review, not a test-only exemption. Implementation will remain in this branch and PR after approval; external consumer adoption is separate work.
+The coordinator approved the three outcomes above, including the head-bound approval bridge/bot record, blue Approved/green Ready semantics, automatic source-role bootstrap, and explicit caller/consumer rollout limitations. This proposal deliberately does **not** turn the screenshot's unreviewed fixture commit into Ready: it needs a new review, not a test-only exemption. Implementation remains in this branch and PR; external consumer adoption is separate work. The self-label caller uses the reviewed @main reusable graph rather than PR-local YAML, because native-review events can resolve local reusable files at a PR merge ref. See `docs/ready-label-rollout.md` for exact current caller content and pre-adoption behavior.

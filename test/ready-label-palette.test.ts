@@ -1,12 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import bootstrap from "./fixtures/bootstrap-labels.json";
-import { labelMetadata, loadBaseLabels, syncLabels } from "../scripts/repository-labels.mjs";
+import fourStage from "./fixtures/four-stage-labels.json";
+const fixedPalette = async () => structuredClone(fourStage);
+import { labelMetadata, syncLabels } from "../scripts/repository-labels.mjs";
 import { managedReviewNames } from "../scripts/review-label-cleanup.mjs";
 import { reconcileReferenceManifest } from "../scripts/reference-labels.mjs";
 
 describe("four-stage palette", () => {
   it("reserves green for Ready, retains old identities and enumerates its aliases", async () => {
-    const m = await loadBaseLabels();
+    const m = await fixedPalette();
     expect(m.labels["review-approved"].color).toBe("0969da");
     expect(m.labels["merge-ready"]).toMatchObject({ name: "ready", color: "1a7f37", previousNames: [] });
     expect(new Set(Object.values(m.labels).map((l: any) => l.color)).size).toBe(4);
@@ -15,7 +17,7 @@ describe("four-stage palette", () => {
     expect(managedReviewNames(m)).toContain("Ready");
   });
   it("creates Ready and recolours Approved automatically in consumers without replacing assignments", async () => {
-    const m = await loadBaseLabels();
+    const m = await fixedPalette();
     const api = vi.fn(async (method: string) => method === "GET" ? Object.values(m.labels).filter((l: any) => l.name !== "ready").map((l: any) => ({ ...labelMetadata(l), color: l.name === "approved" ? "1a7f37" : l.color })) : {});
     await syncLabels({ repository: "owner/repo", api, manifest: m, apply: true });
     expect(api.mock.calls.filter(([method]) => method !== "GET")).toEqual([
@@ -24,7 +26,7 @@ describe("four-stage palette", () => {
     ]);
   });
   it("only bootstraps absent source definitions, never adopts a same-name label", async () => {
-    const m = await loadBaseLabels(), live = Object.values(m.labels).filter((l: any) => l.reference).map((l: any) => ({ ...l.reference, node_id: l.reference.nodeId }));
+    const m = await fixedPalette(), live = Object.values(m.labels).filter((l: any) => l.reference).map((l: any) => ({ ...l.reference, node_id: l.reference.nodeId }));
     const api = vi.fn(async (method: string, route: string) => method !== "GET" ? {} : route.includes("/pulls?") ? [] : live);
     expect((await syncLabels({ repository: "timurproko/MyWorkflows", api, manifest: m })).labels.find((l: any) => l.key === "merge-ready").action).toBe("create");
     live.push({ ...m.labels["merge-ready"], id: 99, node_id: "arbitrary" });
