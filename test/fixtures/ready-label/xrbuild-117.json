@@ -1,0 +1,27 @@
+{
+  "provenance": {
+    "repository": "timurproko/xrbuild",
+    "pull": 117,
+    "captured": "2026-12-03",
+    "endpoints": ["GET repos/timurproko/xrbuild", "GET repos/timurproko/xrbuild/rules/branches/main", "POST graphql ref.branchProtectionRule", "GET repos/timurproko/xrbuild/commits/8617133e57a2e826926e29cc35dc0048c43a51cf/check-runs?filter=all"],
+    "projection": "Only evaluated fields retained. Check runs are the required contexts started before failing readiness run 47165696064 finished at 17:44:31Z; later post-merge skipped closure checks excluded.",
+    "classicWorkflowError": "Delivery run 47160021365 policy diagnostic: classic protection: HTTP 403: diagnostic read refused",
+    "classicSignedInError": "GET branches/main/protection: HTTP 404 Branch not protected"
+  },
+  "repository": {"default_branch": "main"},
+  "head": "8617133e57a2e826926e29cc35dc0048c43a51cf",
+  "rules": [
+    {"ruleset_id":26798547,"ruleset_source":"timurproko/xrbuild","ruleset_source_type":"Repository","type":"deletion"},
+    {"ruleset_id":26798547,"ruleset_source":"timurproko/xrbuild","ruleset_source_type":"Repository","type":"non_fast_forward"},
+    {"ruleset_id":26798547,"ruleset_source":"timurproko/xrbuild","ruleset_source_type":"Repository","type":"required_linear_history"},
+    {"ruleset_id":26798547,"ruleset_source":"timurproko/xrbuild","ruleset_source_type":"Repository","type":"pull_request","parameters":{"allowed_merge_methods":["squash"],"dismiss_stale_reviews_on_push":true,"require_code_owner_review":false,"require_extra_approval_for_unattributed_changes":true,"require_last_push_approval":false,"required_approving_review_count":0,"required_review_thread_resolution":true,"required_reviewers":[]}},
+    {"ruleset_id":26798547,"ruleset_source":"timurproko/xrbuild","ruleset_source_type":"Repository","type":"required_status_checks","parameters":{"do_not_enforce_on_create":false,"required_status_checks":[{"context":"CI required","integration_id":15368},{"context":"delivery / Delivery check"}],"strict_required_status_checks_policy":false}}
+  ],
+  "graphql": {"data":{"repository":{"ref":{"branchProtectionRule":null}}}},
+  "runs": [
+    {"id":144464820377,"name":"CI required","head_sha":"8617133e57a2e826926e29cc35dc0048c43a51cf","started_at":"2026-12-03T17:43:27Z","status":"completed","conclusion":"success","app":{"id":15368}},
+    {"id":144444799836,"name":"delivery / Delivery check","head_sha":"8617133e57a2e826926e29cc35dc0048c43a51cf","started_at":"2026-12-03T17:14:32Z","status":"completed","conclusion":"success","app":{"id":15368}},
+    {"id":144444594780,"name":"delivery / Delivery check","head_sha":"8617133e57a2e826926e29cc35dc0048c43a51cf","started_at":"2026-12-03T17:14:13Z","status":"completed","conclusion":"cancelled","app":{"id":15368}}
+  ],
+  "statuses": []
+}

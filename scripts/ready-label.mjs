@@ -5,7 +5,8 @@ import { checkDelivery } from "./delivery-check.mjs";
 import { inspectPlainBody } from "./plain-delivery.mjs";
 import { parseImplementation } from "./openspec-archive-policy.mjs";
 import { parseImplementationProgress } from "./openspec-acceptance-checklist.mjs";
-import { fastMergeReport } from "./delivery-diagnostics.mjs";
+import { readinessProtection } from "./ready-label-protection.mjs";
+export { readinessProtection } from "./ready-label-protection.mjs";
 import { proveCleanMerge } from "./ready-label-git.mjs";
 import { READY_RECORD, SHA, coveredApproval, later, requiredChecksGreen, roleNames, selectApproval, reviewBlockers, validOrder } from "./ready-label-policy.mjs";
 
@@ -17,29 +18,6 @@ export async function deliverable(reader, pull) {
     if (!body.ok || !body.complete) return false;
   }
   return (await checkDelivery({ reader, number: pull.number, expectedHead: pull.head.sha })).outcome === "pass";
-}
-
-export async function readinessProtection({ repository, get, readApi }) {
-  const result = await fastMergeReport({ repository, get });
-  // REST 404 can hide classic protection from a restricted token. Confirm its
-  // presence/absence through the read-only Ref schema; never equate denied with none.
-  if (result.branch && !result.classic) {
-    const [owner, name] = repository.split("/");
-    const response = await readApi("POST", "graphql", { query: `query($owner:String!,$name:String!,$ref:String!){repository(owner:$owner,name:$name){ref(qualifiedName:$ref){branchProtectionRule{requiredStatusCheckContexts requiredStatusChecks{context app{databaseId}}}}}}`,
-      variables: { owner, name, ref: `refs/heads/${result.branch}` } });
-    const ref = response?.data?.repository?.ref;
-    if (response?.errors?.length || !ref || !Object.hasOwn(ref, "branchProtectionRule")) throw new Error("classic protection is unknown");
-    const rule = ref.branchProtectionRule;
-    if (rule) {
-      if (!Array.isArray(rule.requiredStatusCheckContexts) || !Array.isArray(rule.requiredStatusChecks)) throw new Error("invalid classic protection");
-      for (const context of rule.requiredStatusCheckContexts) {
-        if (typeof context !== "string") throw new Error("invalid classic check");
-        const pin = rule.requiredStatusChecks.find(check => check.context === context)?.app?.databaseId;
-        result.requiredChecks.push({ context, ...(pin != null ? { integration_id: pin } : {}) });
-      }
-    }
-  }
-  return result;
 }
 
 /** A bounded, advisory head/approval/check snapshot. No promotion or check writes. */
@@ -156,7 +134,6 @@ export async function reconcileReadyLabel({ repository, number, event, api = lab
     const rules = await protection({ repository, get: path => readApi("GET", path.replace(/^\//, "")), readApi });
     if (rules.status === "unknown" || rules.unknown?.length || rules.branch !== pull.base.ref) return approvalOnly("required checks unknown or non-default target");
     const requirements = [...rules.requiredChecks];
-    for (const context of rules.expectedChecks) if (!requirements.some(check => check.context === context)) requirements.push({ context });
     if (event?.workflow_run) {
       const id = event.workflow_run.id;
       if (!Number.isSafeInteger(id) || id < 1) throw new Error("invalid workflow-run identity");

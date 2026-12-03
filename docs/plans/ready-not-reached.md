@@ -1,6 +1,6 @@
 # Restore readiness and stabilize managed review stages
 
-Status: proposed; implementation waits for plan approval.
+Status: approved for implementation, including the zero-required-context refinements. Outcomes below are delivered and ticked in the linked PR as they land.
 
 ## Evidence and root cause
 
@@ -32,6 +32,8 @@ Neither PR provides evidence of fabricated approval. Every first Approved additi
 ## Implementation outcomes
 
 ### 1. Readiness certifies effective ruleset and classic requirements after successful permission-safe discovery
+
+Implemented: independent effective discovery resolves classic REST uncertainty through proven GraphQL state without desired-settings coupling; real-response regression fixtures retain pins and attempt timestamps.
 
 - Add secret-free API fixtures in the existing test tree, with endpoint, capture/provenance notes and explicit separation of actual responses from permission/error variants. Preserve context spelling, App pins, head identity and attempt timestamps. Include the relevant workflow diagnostic excerpt proving the real 403.
 - Add an unmocked discovery regression exercising `readinessProtection` through `fastMergeReport` with effective rulesets, denied classic REST and successful GraphQL absence/presence. Confirm the current code fails it before repairing discovery.
