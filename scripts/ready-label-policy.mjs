@@ -68,14 +68,8 @@ export async function coveredApproval({ pull, approvedHead, get, pages, appSlug,
   return false;
 }
 
-/** Pure approval selection. Bot-generated stage churn must not mint a new approval. */
-export function selectApproval({ records, reviews, events, manifest, botLogin }) {
-  const candidates = records.filter(record => record.kind === "label" && validOrder(record)
-    && events.some(event => event.id === record.id && event.event === "labeled" && validOrder(event)
-      && event.actor?.login === record.actor && roleNames(manifest, "review-approved").includes(event.label?.name)
-      && event.created_at === record.at));
-  // Only a decisive verdict supersedes a reviewer's previous verdict. Comments
-  // neither erase an approval nor resolve outstanding changes/dismissals.
+/** Comment-only submissions cannot erase a decisive verdict, or resolve a request. */
+export function nativeReviewState(reviews) {
   const latest = new Map();
   for (const review of reviews) {
     if (["PENDING", "COMMENTED"].includes(review.state)) continue;
@@ -84,16 +78,42 @@ export function selectApproval({ records, reviews, events, manifest, botLogin })
     const prior = latest.get(review.user.login);
     if (!prior || later(review, prior) > 0) latest.set(review.user.login, review);
   }
-  candidates.push(...[...latest.values()].filter(review => review.state === "APPROVED").map(review => ({
+  return [...latest.values()];
+}
+
+/** Crew's review -> Build verdict is blocking; plain work after approval is not.
+ * A new review/approval resolves this stage, and reopening retires the lifecycle.
+ * Ignore our own stage churn so a CI-generated Build is never a review verdict.
+ */
+export function labelReviewState({ events, manifest, botLogin }) {
+  const stages = [];
+  for (const event of events.filter(validOrder).sort(later)) {
+    if (event.event === "reopened") { stages.length = 0; continue; }
+    if (event.event !== "labeled" || event.actor?.login === botLogin) continue;
+    const role = ["under-review", "review-approved", "review-changes-needed"].find(key => roleNames(manifest, key).includes(event.label?.name));
+    if (role && stages.at(-1) !== role) stages.push(role);
+  }
+  return { changesRequested: stages.at(-1) === "review-changes-needed" && stages.at(-2) === "under-review" };
+}
+
+/** Pure approval selection. Bot-generated stage churn must not mint a new approval. */
+export function selectApproval({ records, reviews, events, manifest, botLogin }) {
+  const candidates = records.filter(record => record.kind === "label" && validOrder(record)
+    && events.some(event => event.id === record.id && event.event === "labeled" && validOrder(event)
+      && event.actor?.login === record.actor && roleNames(manifest, "review-approved").includes(event.label?.name)
+      && event.created_at === record.at));
+  const latest = nativeReviewState(reviews);
+  candidates.push(...latest.filter(review => review.state === "APPROVED").map(review => ({
     kind: "review", id: review.id, at: review.submitted_at, actor: review.user.login, head: review.commit_id,
   })));
-  if ([...latest.values()].some(review => review.state === "CHANGES_REQUESTED")) return null;
+  if (latest.some(review => review.state === "CHANGES_REQUESTED")) return null;
   const invalidations = events.filter(event => {
     if (event.event === "review_dismissed") return true;
-    if (event.event === "labeled") return [...roleNames(manifest, "under-review"), ...roleNames(manifest, "review-changes-needed")].includes(event.label?.name);
+    if (event.event === "labeled") return event.actor?.login !== botLogin
+      && [...roleNames(manifest, "under-review"), ...roleNames(manifest, "review-changes-needed")].includes(event.label?.name);
     return event.event === "unlabeled" && event.actor?.login !== botLogin && roleNames(manifest, "review-approved").includes(event.label?.name);
   });
-  invalidations.push(...[...latest.values()].filter(review => ["CHANGES_REQUESTED", "DISMISSED"].includes(review.state)));
+  invalidations.push(...latest.filter(review => ["CHANGES_REQUESTED", "DISMISSED"].includes(review.state)));
   if (invalidations.some(value => !validOrder(value))) throw new Error("invalid review invalidation");
   return candidates.filter(candidate => SHA.test(candidate.head ?? "") && !invalidations.some(value => candidate.kind === "review"
       ? order(value)[0] >= order(candidate)[0] : later(value, candidate) >= 0)).sort(later).at(-1) ?? null;
