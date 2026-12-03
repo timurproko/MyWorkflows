@@ -1,4 +1,4 @@
-# Restore readiness with ruleset-only required checks
+# Restore readiness and stabilize managed review stages
 
 Status: proposed; implementation waits for plan approval.
 
@@ -13,6 +13,21 @@ The evaluator already reads effective rulesets; the failure is not missing rules
 - An offline replay against the existing evaluator, using the real repository/rules/check/GraphQL responses and the classic 403 observed in the workflow log, reproduces `status: unknown` despite GraphQL null and green required checks. Substituting the signed-in credential's classic 404 produces `status: aligned` with identical requirements. Existing protection tests mock `fastMergeReport`, hiding this integration defect.
 
 PR [xrbuild#117](https://github.com/timurproko/xrbuild/pull/117) was already merged at `2026-12-03T17:49:35Z` when inspected. Its head remains `8617133e57a2e826926e29cc35dc0048c43a51cf`. The newly fetched check-run listing includes post-merge skipped closure checks: fixtures must preserve timestamps and distinguish the reported pre-merge snapshot from those later checks. Never weaken skipped-check handling to make a closed PR Ready.
+
+## Additional approval/review flapping evidence
+
+The coordinator added xrbuild#118 and herdr-app#161 to this same unapproved plan. Read-only issue events, immutable approval comments, commit metadata and contemporaneous run logs establish three more defects:
+
+| Transition (UTC, 2026-12-03) | Responsible run and evaluator result | Explanation |
+| --- | --- | --- |
+| xrbuild#118: Approved removed 17:40:56, Build added 17:41:01 | [47163523980](https://github.com/timurproko/xrbuild/actions/runs/47163523980), result at 17:41:06: review-changes-needed, required checks unknown | An older workflow-run reconciliation overtook the queued Approved webhook. The external Approved addition was 17:40:45, but its head-bound record was not persisted until 17:48:57. No record meant uncovered approval, so the protection blocker selected Build. |
+| xrbuild#118: Approved restored 17:49:08 | [47165143616](https://github.com/timurproko/xrbuild/actions/runs/47165143616), result at 17:49:13: review-approved, required checks unknown | This queued Approved event finally captured the exact 17:40:45 addition and head 4bb257e7662a8602c3f74586d04d5d1dac53f439, then restored the already-existing review approval; it did not create an independent approval. The preceding queued unlabeled event [47165135288](https://github.com/timurproko/xrbuild/actions/runs/47165135288) still chose Build at 17:48:27. |
+| xrbuild#118: Approved removed 17:52:27, Build added 17:52:35 | Delivery [47167187116](https://github.com/timurproko/xrbuild/actions/runs/47167187116), result at 17:52:44: review-changes-needed, required checks unknown | The approved head has three App-authored descendants: restore 16513fca, merge e6f96bff, refinalize d3d566d0. Coverage only recognizes finalize/refinalize single-parent subjects, not the shared finalizer's own `docs(openspec): restore path-free-native-artifacts for re-finalization` subject. An isolated real-response replay rejects that restoration even if clean-merge proof is assumed successful. |
+| herdr-app#161: Review removed 17:46:03, Build added 17:46:06 | [47165601445](https://github.com/timurproko/herdr-app/actions/runs/47165601445), result at 17:46:08: review-changes-needed, outstanding changes requested | The previous Crew Review-to-Build verdict at 17:17:26 remains unresolved when a new review starts at 17:45:56. `snapshot` returns its changes-requested stage before considering the newly active Review stage, contradicting Review precedence. Later queued runs 47166138025 and 47166133378 repeat this blocker. |
+
+Own-label webhook runs 47165180345, 47165198727, 47166724859 and 47166738682 explicitly log `own label write; no new review evidence`. That guard works in these samples: the flapping is caused by delayed other events and incomplete lineage recognition, not those own-write handlers minting approval.
+
+Neither PR provides evidence of fabricated approval. Every first Approved addition is by timurproko (the coordinator identifies this credential as Crew's review identity): xrbuild at 17:40:45, herdr-app at 17:48:47. The only App-added Approved in these timelines restores the xrbuild approval captured from that exact external event. Both PRs have empty native GitHub review arrays, so remote API evidence confirms external verdict provenance, not the contents of a local Crew review report. Herdr's record was persisted at 17:49:19, and runs 47166671924/47166665259 report covered Approved afterward. Do not equate delayed record creation with a review that never approved.
 
 ## Implementation outcomes
 
@@ -32,7 +47,17 @@ PR [xrbuild#117](https://github.com/timurproko/xrbuild/pull/117) was already mer
 - Reuse the same check decision for the verdict and explanation so logs cannot contradict readiness. Keep deterministic ordering, bounded output and Actions annotation safety.
 - Add evaluator and runner/log regressions proving the fixture's green ruleset checks qualify and individual blockers explain why they do not.
 
-### 3. Repositories without required contexts have an explicit conservative readiness policy
+### 3. Active reviews and covered approvals survive queued recomputation and proven delivery-only descendants
+
+- Build secret-free regression fixtures from both real timelines, including issue-event IDs/timestamps/actors, approval comments and their later creation times, queued run results, and the xrbuild restoration/merge/refinalization chain.
+- Give the latest genuinely active review precedence over a prior unresolved changes request in the displayed stage, while retaining that request as a veto against Approved/Ready until a decisive authorized verdict resolves it. Preserve cancellation/abandonment cleanup and newer-push guards.
+- Prevent unrelated queued events from destructively replacing a fresh external Approved verdict while its exact immutable-head capture is still pending. Capture trusted Approved webhook evidence independently of slow readiness queue work, or explicitly defer conflicting recomputation until that event's capture is available. Never infer an approved head from a current label or issue-event timestamp; no historical naked-label backfill. Implementation must test the actual queue order and record delay, not just already-recorded approvals.
+- Preserve immutable source-event approval across the App's generated stage churn and replayed own-label events; assert no second record, revocation, Build detour or false approval is introduced.
+- Extend the narrow allowed descendant recognizer to the shared finalizer's exact restore-for-refinalization operation, using approved-snapshot change/capability paths, expected rename/deletion semantics, App author and committer, parent/head ancestry, and real clean-merge tree proof. Bot authorship or a matching subject alone is insufficient. Product edits, unrelated paths, forged actors, human commits, conflicting/manual merge trees and unknown evidence must still revoke/defer coverage.
+- Exercise restore, clean merge and refinalize as intermediate and final snapshots, including approval recorded before or during this sequence. Independently prove the real merge tree in implementation; the planning replay deliberately assumed that proof to isolate the restoration rejection and does not certify the merge.
+- Add diagnostic reasons separating missing/pending approval capture and rejected descendant coverage from protection/check blockers; the current generic CI/protection reason hides why the stage is Build rather than Approved.
+
+### 4. Repositories without required contexts have an explicit conservative readiness policy
 
 Coordinator approval is required for this new behavior, including the self-observation edge case below; it is not implemented by this planning PR.
 
@@ -42,7 +67,7 @@ Coordinator approval is required for this new behavior, including the self-obser
 - Add regressions for proven-none versus unknown, empty evidence, pending/failing/successful checks, superseded attempts, statuses, and self-check exclusion/provenance. Confirm the coordinator accepts these two refinements before implementation; otherwise revise this plan first.
 - Document the no-required-checks contract and its limits rather than silently injecting built-in desired contexts into the effective requirement set.
 
-### 4. Adopters and no-push recomputation are documented without live mutations
+### 5. Adopters and no-push recomputation are documented without live mutations
 
 Read-only adopter snapshot:
 
@@ -65,4 +90,4 @@ The first four use rulesets, not classic protection. MyConfigs is private and re
 
 Use targeted Vitest commands for protection discovery, readiness policy/evaluator, runner logs and event isolation as touched; no full local suite. The later Rules section of the task and current shared delivery skill override the brief's earlier full-suite request. Commit and publish each completed outcome, then tick its PR checkbox before moving on. Finish Acceptance and body validation before the last tick; never mark the PR ready or merge it.
 
-Planning validation: the offline replay reproduces the stale unknown for 403 and passes for 404 with green ruleset requirements. `npm test -- test/ready-label-protection.test.ts` passes its existing two tests, showing the mocking coverage gap. No production implementation or committed test fixtures are included before approval. This repository has no OpenSpec directory, so the draft PR links this repository-local plan without an Automation section.
+Planning validation: the offline protection replay reproduces the stale unknown for 403 and passes for 404 with green ruleset requirements. The additional real-timeline replay demonstrates the missing-record window, active Review with retained changes-requested blocker, and restoration-lineage rejection independently of merge proof. `npm test -- test/ready-label-protection.test.ts` passes its existing two tests, showing the mocking coverage gap; `npm test -- test/ready-label.test.ts` passes its existing 59 tests, which do not cover these real orderings. No production implementation or committed test fixtures are included before approval. This repository has no OpenSpec directory, so the draft PR links this repository-local plan without an Automation section.
