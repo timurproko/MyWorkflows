@@ -49,14 +49,17 @@ export function reconcileReferenceManifest({ manifest, pendingManifest, live, ev
   for (const [key, original] of entries) {
     // Unbound declarations do not block unrelated UI edits. Only the creation
     // webhook from our publication App, or its pending identity, can bind one.
-    const ref = original.reference ?? pendingManifest?.labels[key]?.reference
-      ?? (bootstrap?.[0] === key ? { id: event.label.id, nodeId: event.label.node_id, ...labelMetadata(event.label) } : null);
+    const pending = pendingManifest?.labels[key];
+    // Compare the signed creation identity against any already-bound pending
+    // identity; never let the pending snapshot mask a replacement creation.
+    const ref = original.reference
+      ?? (bootstrap?.[0] === key ? { id: event.label.id, nodeId: event.label.node_id, ...labelMetadata(event.label) } : pending?.reference);
     if (!ref) continue;
     const label = { ...original, reference: ref };
     const source = live.find(item => item.id === label.reference.id);
     if (!source || source.node_id !== label.reference.nodeId) throw new Error("managed reference missing or replaced; no destructive propagation");
-    const pending = pendingManifest?.labels[key];
-    if (pending && (pending.reference?.id !== label.reference.id || pending.reference?.nodeId !== label.reference.nodeId)) {
+    const fillsUnbound = bootstrap?.[0] === key && !pending?.reference;
+    if (pending && !fillsUnbound && (pending.reference?.id !== label.reference.id || pending.reference?.nodeId !== label.reference.nodeId)) {
       throw new Error("pending reference identity changed; manual review required");
     }
     // Keep an intentional bootstrap request until normal sync applies it, provided the UI has not drifted.

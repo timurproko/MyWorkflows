@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { describe, expect, it, vi } from "vitest";
 import definitions from "./fixtures/bootstrap-labels.json";
+import fourStage from "./fixtures/four-stage-labels.json";
 import { inspectDeliveryBody } from "../scripts/check-delivery-body.mjs";
 import { labelMetadata } from "../scripts/repository-labels.mjs";
 import { refreshReadyPullRequests } from "../scripts/ready-pull-request-refresh.mjs";
@@ -68,6 +69,21 @@ function aligned() {
   f.live.splice(0, f.live.length, ...Object.values(definitions.labels).map(label => ({ ...labelMetadata(label), id: label.reference.id, node_id: label.reference.nodeId })));
   f.manifests[f.refs.trunk] = reconcileReferenceManifest({ manifest: manifest(), live: f.live }).manifest;
   return f;
+}
+
+function readyMigration() {
+  const f = fake(), main = f.refs.trunk;
+  f.manifests[main] = structuredClone(fourStage);
+  f.live.splice(0, f.live.length, ...Object.values(fourStage.labels).filter(label => "reference" in label).map((label: any) => ({
+    ...labelMetadata(label.reference), id: label.reference.id, node_id: label.reference.nodeId,
+  })));
+  const approved = f.live.find(label => label.id === fourStage.labels["review-approved"].reference.id)!;
+  approved.color = fourStage.labels["review-approved"].color;
+  const ready = { ...labelMetadata(fourStage.labels["merge-ready"]), id: 999, node_id: "READY_ID" };
+  const sender = { type: "Bot", login: "delivery[bot]" };
+  const edited = { action: "edited", repository: { full_name: repository }, label: approved, sender };
+  const created = { action: "created", repository: { full_name: repository }, label: ready, sender };
+  return { ...f, main, approved, ready, edited, created };
 }
 
 describe("reference identity reconciliation", () => {
@@ -138,6 +154,47 @@ describe("protected reference publication", () => {
     expect(f.refs.trunk).toBe(main);
     expect(f.api.mock.calls.filter(([method]) => method !== "GET").every(([, route]) => !route.includes("/labels"))).toBe(true);
     expect(f.pulls[0].draft).toBe(true);
+  });
+  it.each([["edited", "created"], ["created", "edited"]])("keeps one identity-safe pending PR when migration events arrive %s then %s", async (first, second) => {
+    const f = readyMigration();
+    const options = { api: f.api, apply: true, bootstrapActor: "delivery[bot]", now: () => 123 };
+    for (const action of [first, second]) {
+      if (action === "created") f.live.push(f.ready);
+      const result = await reconcileReference({ ...options, event: f[action] });
+      expect(["published", "unchanged"]).toContain(result.disposition);
+      expect(f.pulls).toHaveLength(1);
+      const pending = f.manifests[f.refs[f.pulls[0].head.ref]];
+      expect(pending.labels["review-approved"].reference.color).toBe("0969da");
+      if (action === first && first === "edited") expect(pending.labels["merge-ready"].reference).toBeUndefined();
+    }
+    const branch = f.pulls[0].head.ref, pending = f.manifests[f.refs[branch]];
+    expect(pending.labels["merge-ready"].reference).toMatchObject({ id: 999, nodeId: "READY_ID" });
+    expect((await reconcileReference(options)).disposition).toBe("unchanged");
+    expect((await reconcileReference({ ...options, event: f.created })).disposition).toBe("unchanged");
+    expect(f.pulls).toHaveLength(1);
+    expect(f.refs.trunk).toBe(f.main);
+    expect(f.api.mock.calls.filter(([method]) => method !== "GET").every(([, route]) => !route.includes("/labels"))).toBe(true);
+    expect(f.pulls[0].draft).toBe(true);
+  });
+  it("does not bind an unbound pending entry from an unsigned creation", async () => {
+    const f = readyMigration();
+    const options = { api: f.api, apply: true, bootstrapActor: "delivery[bot]", now: () => 123 };
+    await reconcileReference({ ...options, event: f.edited });
+    f.live.push(f.ready); f.api.mockClear();
+    const result = await reconcileReference({ ...options, event: { ...f.created, sender: { type: "User", login: "delivery[bot]" } } });
+    expect(result.disposition).toBe("unmanaged");
+    expect(f.manifests[f.refs[f.pulls[0].head.ref]].labels["merge-ready"].reference).toBeUndefined();
+    expect(f.api.mock.calls.every(([method]) => method === "GET")).toBe(true);
+  });
+  it.each(["id", "nodeId"])("does not replace a bound pending Ready %s with a signed bootstrap", async field => {
+    const f = readyMigration(); f.live.push(f.ready);
+    const options = { api: f.api, apply: true, bootstrapActor: "delivery[bot]", now: () => 123 };
+    await reconcileReference({ ...options, event: f.created });
+    const pending = f.manifests[f.refs[f.pulls[0].head.ref]];
+    pending.labels["merge-ready"].reference[field] = field === "id" ? 1000 : "REPLACEMENT_ID";
+    f.api.mockClear();
+    await expect(reconcileReference({ ...options, event: f.created })).rejects.toThrow("pending reference identity changed");
+    expect(f.api.mock.calls.every(([method]) => method === "GET")).toBe(true);
   });
   it("reports read-only by default, then publishes only a manifest commit and a draft PR", async () => {
     const f = fake();

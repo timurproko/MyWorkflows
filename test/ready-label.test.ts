@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { loadBaseLabels } from "../scripts/repository-labels.mjs";
 import { reconcileReadyLabel } from "../scripts/ready-label.mjs";
-import { coveredApproval, requiredChecksGreen, READY_RECORD } from "../scripts/ready-label-policy.mjs";
+import { coveredApproval, requiredChecksGreen, selectApproval, READY_RECORD } from "../scripts/ready-label-policy.mjs";
 
 const repository = "owner/repo", head = "a".repeat(40), next = "b".repeat(40), botLogin = "delivery[bot]", at = "2026-12-03T09:00:00Z";
 async function fixture() {
@@ -159,6 +159,31 @@ describe("head-bound readiness", () => {
     expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "merge-ready" });
     f.reviews[0].state = "DISMISSED";
     expect(await f.reconcile({ event: undefined })).not.toMatchObject({ disposition: "merge-ready" });
+  });
+  it.each([false, true])("native approval survives a later comment-only review, reversed listing=%s", async reversed => {
+    const f = await fixture();
+    const approved = { id: 100, state: "APPROVED", submitted_at: at, commit_id: head, user: { login: "owner" } };
+    f.reviews.push(approved);
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "merge-ready" });
+    const commented = { ...approved, id: 101, state: "COMMENTED", submitted_at: "2026-12-03T11:00:00Z" };
+    if (reversed) f.reviews.unshift(commented); else f.reviews.push(commented);
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "merge-ready" });
+    expect(f.labels).toContain(f.name("merge-ready"));
+    expect(f.comments).toHaveLength(0); // Native review, not a fabricated Crew record.
+    // A comment on another commit cannot advance the approved head either.
+    const selected = selectApproval({ records: [], events: [], reviews: [approved, { ...commented, commit_id: next }], manifest: f.options.manifest, botLogin });
+    expect(selected).toMatchObject({ kind: "review", id: approved.id, head });
+  });
+  it.each(["CHANGES_REQUESTED", "DISMISSED"])("a comment-only submission cannot clear native %s over Crew approval", async state => {
+    const f = await fixture(); await f.reconcile(); // Capture Crew approval before either native submission.
+    const decisive = { id: 100, state, submitted_at: "2026-12-03T10:01:00Z", commit_id: head, user: { login: "reviewer" } };
+    const commented = { ...decisive, id: 101, state: "COMMENTED", submitted_at: "2026-12-03T10:02:00Z" };
+    f.reviews.push(decisive, commented);
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed" });
+    expect(f.labels).not.toContain(f.name("merge-ready"));
+    // A new decisive approval, unlike a comment, can resolve the review.
+    f.reviews.push({ ...decisive, id: 102, state: "APPROVED", submitted_at: "2026-12-03T11:00:00Z" });
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "merge-ready" });
   });
   it("closed/late additions clear all four roles and reopening cannot restore old approval", async () => {
     const f = await fixture(); await f.reconcile(); f.pull.state = "closed";

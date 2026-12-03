@@ -74,11 +74,13 @@ export function selectApproval({ records, reviews, events, manifest, botLogin })
     && events.some(event => event.id === record.id && event.event === "labeled" && validOrder(event)
       && event.actor?.login === record.actor && roleNames(manifest, "review-approved").includes(event.label?.name)
       && event.created_at === record.at));
-  // Native reviewers' latest verdict supersedes their previous one, including dismissal.
+  // Only a decisive verdict supersedes a reviewer's previous verdict. Comments
+  // neither erase an approval nor resolve outstanding changes/dismissals.
   const latest = new Map();
   for (const review of reviews) {
-    if (review.state === "PENDING") continue;
-    if (!validOrder(review) || typeof review.user?.login !== "string") throw new Error("invalid native review");
+    if (["PENDING", "COMMENTED"].includes(review.state)) continue;
+    if (!["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(review.state)
+      || !validOrder(review) || typeof review.user?.login !== "string") throw new Error("invalid native review");
     const prior = latest.get(review.user.login);
     if (!prior || later(review, prior) > 0) latest.set(review.user.login, review);
   }
