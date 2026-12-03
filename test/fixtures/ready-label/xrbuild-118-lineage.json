@@ -1,0 +1,26 @@
+{
+  "provenance": "Projected real GET commits, git trees and compare responses captured 2026-12-03. Trees retain all linked archive/active leaves and build-pipeline canonical spec; all modes 100644, types blob. Files lists retain evaluated path/status fields. Merge files are not needed: merge proof compares full Git tree identities. Read-only git fetch plus merge-tree independently reproduced the real merge tree 120ce78652d81d4646881e78e4239468b9c3125f from its exact parents.",
+  "change":"path-free-native-artifacts",
+  "archive":"openspec/changes/archive/2026-12-03-path-free-native-artifacts/",
+  "approvedHead":"4bb257e7662a8602c3f74586d04d5d1dac53f439",
+  "base":"4b03b7935297a57757611efa61b7de91392d3fba",
+  "baseline":"8417dc615b68ca88de9e08b8130c79a21e8916cf",
+  "restore":"16513fca5a896e8b753ff13fb90b84aa787447ab",
+  "merge":"e6f96bffcd0293844e83a895ae0704220fb34c79",
+  "head":"d3d566d0b32a08f006c0e240fa05296064dc67ca",
+  "archiveBlobs":{
+    ".openspec.yaml":"2a8398817822a17bdf4f85badf2cb0942b9e91e4",
+    "acceptance.md":"e2dfe326166e86a44ea2ade7b0b28845b4499903",
+    "design.md":"561de062853293c2f9a40fa1da9db03a6c1b9c0c",
+    "proposal.md":"fec2073dca5257d85f01e4b6ec87a69ca3baa35a",
+    "specs/build-pipeline/spec.md":"0ecbcb8e2bd83a49738968c72c829fa0688788d9",
+    "tasks.md":"156954525004e9252d0c4bae604567a88216238f"
+  },
+  "approvedSpecBlob":"990158b2ba8df89e517514063afbdff014c1d455",
+  "baselineSpecBlob":"8b6a05352a6bca3757be3c4a5f26a4b0b39483d4",
+  "commits":[
+    {"sha":"16513fca5a896e8b753ff13fb90b84aa787447ab","author":{"login":"openspec-ci[bot]"},"committer":{"login":"openspec-ci[bot]"},"parents":[{"sha":"4bb257e7662a8602c3f74586d04d5d1dac53f439"}],"commit":{"message":"docs(openspec): restore path-free-native-artifacts for re-finalization","tree":{"sha":"960ee4049171977e2d3535dee9fe7ca6b682dc5b"}}},
+    {"sha":"e6f96bffcd0293844e83a895ae0704220fb34c79","author":{"login":"openspec-ci[bot]"},"committer":{"login":"openspec-ci[bot]"},"parents":[{"sha":"16513fca5a896e8b753ff13fb90b84aa787447ab"},{"sha":"4b03b7935297a57757611efa61b7de91392d3fba"}],"commit":{"message":"Merge main into feature/neutral-host-artifacts for finalization","tree":{"sha":"120ce78652d81d4646881e78e4239468b9c3125f"}}},
+    {"sha":"d3d566d0b32a08f006c0e240fa05296064dc67ca","author":{"login":"openspec-ci[bot]"},"committer":{"login":"openspec-ci[bot]"},"parents":[{"sha":"e6f96bffcd0293844e83a895ae0704220fb34c79"}],"commit":{"message":"docs(openspec): refinalize path-free-native-artifacts"}}
+  ]
+}

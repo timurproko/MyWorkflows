@@ -1,4 +1,5 @@
 import { labelNames } from "./repository-labels.mjs";
+import { proveDeliveryRestore } from "./ready-label-restore.mjs";
 
 export const SHA = /^[a-f0-9]{40}$/;
 export const READY_RECORD = "<!-- delivery-review-v1\n";
@@ -7,22 +8,58 @@ export const order = value => [Date.parse(value.at ?? value.created_at ?? value.
 export const later = (a, b) => order(a)[0] - order(b)[0] || order(a)[1] - order(b)[1];
 export const validOrder = value => Number.isSafeInteger(value.id) && value.id > 0 && Number.isFinite(order(value)[0]);
 
-/** No display name is an approval, and no display rollup defines required checks. */
-export function requiredChecksGreen(requirements, runs, statuses) {
-  if (!requirements.length) return false;
-  return requirements.every(({ context, integration_id }) => {
+/** One decision supplies both certification and diagnostics; no display rollup is evidence. */
+export function requiredChecksResult(requirements, runs, statuses) {
+  const blockers = [];
+  for (const { context, integration_id } of requirements) {
+    const pinned = integration_id != null && integration_id !== -1;
+    const label = `required context ${JSON.stringify(context)}${pinned ? ` (App ${integration_id})` : ""}`;
     const candidates = [
-      ...runs.filter(run => run.name === context && (integration_id == null || integration_id === -1 || run.app?.id === integration_id))
-        .map(run => ({ source: `check:${run.app?.id ?? "unknown"}`, id: run.id, at: run.started_at ?? run.created_at, ok: run.status === "completed" && run.conclusion === "success" })),
-      // Legacy statuses do not prove an integration pin.
-      ...(integration_id == null || integration_id === -1 ? statuses.filter(status => status.context === context)
-        .map(status => ({ source: "status", id: status.id, at: status.created_at, ok: status.state === "success" })) : []),
+      ...runs.filter(run => run.name === context && (!pinned || run.app?.id === integration_id))
+        .map(run => ({ source: `check:${run.app?.id ?? "unknown"}`, id: run.id, at: run.started_at ?? run.created_at,
+          ok: run.status === "completed" && run.conclusion === "success",
+          reason: run.status !== "completed" ? `pending (${run.status})` : `non-success (${run.conclusion ?? "unknown"})` })),
+      // Legacy statuses cannot prove an integration pin.
+      ...(!pinned ? statuses.filter(status => status.context === context)
+        .map(status => ({ source: "status", id: status.id, at: status.created_at, ok: status.state === "success",
+          reason: status.state === "pending" ? "pending (status)" : `non-success (${status.state})` })) : []),
     ];
-    if (!candidates.length || candidates.some(item => !validOrder(item))) return false;
-    // A check run and legacy status with the same required name both gate it.
-    const sources = [...new Set(candidates.map(item => item.source))];
-    return sources.every(source => candidates.filter(item => item.source === source).sort(later).at(-1).ok);
-  });
+    if (!candidates.length) {
+      blockers.push(`${label}: missing${pinned && runs.some(run => run.name === context) ? " (wrong App)" : ""}`);
+    } else if (candidates.some(item => !validOrder(item))) blockers.push(`${label}: invalid attempt identity/order`);
+    else for (const source of [...new Set(candidates.map(item => item.source))].sort()) {
+      const latest = candidates.filter(item => item.source === source).sort(later).at(-1);
+      if (!latest.ok) blockers.push(`${label}: ${latest.reason} [${source}]`);
+    }
+  }
+  if (!requirements.length) blockers.push("no required contexts");
+  return { green: blockers.length === 0, blockers };
+}
+export function requiredChecksGreen(requirements, runs, statuses) {
+  return requiredChecksResult(requirements, runs, statuses).green;
+}
+
+/** Positively unprotected repositories still need actual successful evidence.
+ * Select latest attempts before excluding the proven executing self-check, so
+ * superseded failures do not reappear after removing that one latest attempt.
+ */
+export function allHeadChecksResult(runs, statuses, selfCheckId = null) {
+  const latest = new Map();
+  for (const run of runs) {
+    if (typeof run.name !== "string" || !run.name || !Number.isSafeInteger(run.app?.id) || !validOrder({ ...run, at: run.started_at ?? run.created_at })) {
+      return { green: false, blockers: ["head check identity or attempt order unknown"] };
+    }
+    const key = JSON.stringify([run.name, run.app.id]);
+    const candidate = { ...run, at: run.started_at ?? run.created_at };
+    if (!latest.has(key) || later(candidate, latest.get(key)) > 0) latest.set(key, candidate);
+  }
+  if (statuses.some(status => typeof status.context !== "string" || !status.context || !validOrder(status))) {
+    return { green: false, blockers: ["head status identity or attempt order unknown"] };
+  }
+  const checks = [...latest.values()].filter(run => run.id !== selfCheckId);
+  const names = [...new Set([...checks.map(run => run.name), ...statuses.map(status => status.context)])].sort();
+  if (!names.length) return { green: false, blockers: ["no head check/status evidence beyond the evaluator itself"] };
+  return requiredChecksResult(names.map(context => ({ context })), checks, statuses);
 }
 
 /** Retain the approved first-parent lineage; never exempt human tests/docs. */
@@ -41,6 +78,13 @@ export async function coveredApproval({ pull, approvedHead, get, pages, appSlug,
     // Capabilities must come from the approved snapshot, not attacker-supplied new paths.
     const tree = await get(`/git/trees/${approvedHead}?recursive=1`);
     if (tree.truncated || !Array.isArray(tree.tree)) return false;
+    // A restore temporarily removes archive metadata from the PR body. Recover
+    // only this change's archive roots from the approved immutable snapshot.
+    const archived = new RegExp(`^(openspec/changes/archive/\\d{4}-\\d{2}-\\d{2}-${change}/)`);
+    for (const entry of tree.tree) {
+      const root = archived.exec(entry.path ?? "")?.[1];
+      if (root && !prefixes.includes(root)) prefixes.push(root);
+    }
     prefixes.push(...tree.tree.flatMap(entry => {
       const root = prefixes.find(prefix => entry.path?.startsWith(`${prefix}specs/`) && entry.path.endsWith("/spec.md"));
       return root ? [`openspec/specs/${entry.path.slice(`${root}specs/`.length, -"spec.md".length)}`] : [];
@@ -57,6 +101,10 @@ export async function coveredApproval({ pull, approvedHead, get, pages, appSlug,
       const parts = await pages(`/commits/${cursor}`, "files");
       if (!parts.length || parts.some(file => ![file.filename, ...(file.previous_filename ? [file.previous_filename] : [])]
         .every(path => prefixes.some(prefix => path.startsWith(prefix))))) return false;
+    } else if (commit.parents.length === 1 && prefixes.length
+      && commit.commit?.message?.split("\n")[0] === `docs(openspec): restore ${change} for re-finalization`) {
+      if (!await proveDeliveryRestore({ commit, change, specPaths: prefixes.filter(path => path.startsWith("openspec/specs/")).map(path => `${path}spec.md`),
+        baseSha: pull.base.sha, get, files: await pages(`/commits/${cursor}`, "files") })) return false;
     } else if (commit.parents.length === 2) {
       const base = commit.parents[1].sha;
       const ancestry = await get(`/compare/${base}...${pull.base.sha}`);

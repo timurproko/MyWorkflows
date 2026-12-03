@@ -5,9 +5,11 @@ import { checkDelivery } from "./delivery-check.mjs";
 import { inspectPlainBody } from "./plain-delivery.mjs";
 import { parseImplementation } from "./openspec-archive-policy.mjs";
 import { parseImplementationProgress } from "./openspec-acceptance-checklist.mjs";
-import { fastMergeReport } from "./delivery-diagnostics.mjs";
+import { readinessProtection } from "./ready-label-protection.mjs";
+export { readinessProtection } from "./ready-label-protection.mjs";
 import { proveCleanMerge } from "./ready-label-git.mjs";
-import { READY_RECORD, SHA, coveredApproval, later, requiredChecksGreen, roleNames, selectApproval, reviewBlockers, validOrder } from "./ready-label-policy.mjs";
+import { evaluatorCheckId } from "./ready-label-self-check.mjs";
+import { READY_RECORD, SHA, coveredApproval, later, requiredChecksResult, allHeadChecksResult, roleNames, selectApproval, reviewBlockers, validOrder } from "./ready-label-policy.mjs";
 
 export async function deliverable(reader, pull) {
   const progress = parseImplementationProgress(pull.body ?? "");
@@ -19,32 +21,9 @@ export async function deliverable(reader, pull) {
   return (await checkDelivery({ reader, number: pull.number, expectedHead: pull.head.sha })).outcome === "pass";
 }
 
-export async function readinessProtection({ repository, get, readApi }) {
-  const result = await fastMergeReport({ repository, get });
-  // REST 404 can hide classic protection from a restricted token. Confirm its
-  // presence/absence through the read-only Ref schema; never equate denied with none.
-  if (result.branch && !result.classic) {
-    const [owner, name] = repository.split("/");
-    const response = await readApi("POST", "graphql", { query: `query($owner:String!,$name:String!,$ref:String!){repository(owner:$owner,name:$name){ref(qualifiedName:$ref){branchProtectionRule{requiredStatusCheckContexts requiredStatusChecks{context app{databaseId}}}}}}`,
-      variables: { owner, name, ref: `refs/heads/${result.branch}` } });
-    const ref = response?.data?.repository?.ref;
-    if (response?.errors?.length || !ref || !Object.hasOwn(ref, "branchProtectionRule")) throw new Error("classic protection is unknown");
-    const rule = ref.branchProtectionRule;
-    if (rule) {
-      if (!Array.isArray(rule.requiredStatusCheckContexts) || !Array.isArray(rule.requiredStatusChecks)) throw new Error("invalid classic protection");
-      for (const context of rule.requiredStatusCheckContexts) {
-        if (typeof context !== "string") throw new Error("invalid classic check");
-        const pin = rule.requiredStatusChecks.find(check => check.context === context)?.app?.databaseId;
-        result.requiredChecks.push({ context, ...(pin != null ? { integration_id: pin } : {}) });
-      }
-    }
-  }
-  return result;
-}
-
 /** A bounded, advisory head/approval/check snapshot. No promotion or check writes. */
 export async function reconcileReadyLabel({ repository, number, event, api = labelApi, manifest,
-  botLogin, appSlug, enabled, readApi = api, validateDelivery = deliverable, protection = readinessProtection,
+  botLogin, appSlug, enabled, runtime, readApi = api, validateDelivery = deliverable, protection = readinessProtection,
   cleanMerge = commit => proveCleanMerge({ repository, commit, token: process.env.READINESS_READ_TOKEN ?? process.env.GH_TOKEN }) }) {
   if (enabled?.toLowerCase() === "false") return { disposition: "disabled" };
   validateRepository(repository);
@@ -60,7 +39,10 @@ export async function reconcileReadyLabel({ repository, number, event, api = lab
       const batch = field ? value?.[field] : value;
       if (!Array.isArray(batch) || batch.length > 100) throw new Error("invalid readiness pagination");
       items.push(...batch);
-      if (batch.length < 100) return items;
+      if (batch.length < 100) {
+        if (field && Number.isSafeInteger(value.total_count) && value.total_count > items.length) throw new Error("incomplete readiness listing");
+        return items;
+      }
     }
     throw new Error("readiness pagination limit");
   }
@@ -131,13 +113,12 @@ export async function reconcileReadyLabel({ repository, number, event, api = lab
     const reopened = events.filter(value => value.event === "reopened");
     const approval = selectApproval({ records: allowedRecords, reviews: allowedReviews, events, manifest, botLogin });
     const { changesRequested } = reviewBlockers({ events, reviews: allowedReviews, manifest, botLogin });
-    return { events, changesRequested, approval: approval && !reopened.some(value => !validOrder(value) || Date.parse(value.created_at) >= Date.parse(approval.at)) ? approval : null };
+    return { events, recordedIds: records.map(record => record.id), changesRequested, approval: approval && !reopened.some(value => !validOrder(value) || Date.parse(value.created_at) >= Date.parse(approval.at)) ? approval : null };
   }
   async function snapshot(capture = false) {
     const pull = await currentPull();
     if (pull.state === "closed" || pull.merged === true) return { pull, stage: null, reason: "closed" };
     const assigned = await assignments(), proof = await evidence(pull, capture);
-    if (proof.changesRequested) return { pull, stage: "review-changes-needed", reason: "outstanding changes requested", proof };
     const latestStage = proof.events.filter(value => value.event === "labeled" && validOrder(value) && value.actor?.login !== botLogin
       && [...roleNames(manifest, "under-review"), ...roleNames(manifest, "review-changes-needed"), ...roleNames(manifest, "review-approved")].includes(value.label?.name)).sort(later).at(-1);
     // Retire only review history proven older than this current-head push.
@@ -150,13 +131,30 @@ export async function reconcileReadyLabel({ repository, number, event, api = lab
       && (!proof.approval || later(latestStage, proof.approval) >= 0)) {
       return { pull, stage: "under-review", reason: "review in progress", proof };
     }
+    if (proof.changesRequested) return { pull, stage: "review-changes-needed", reason: "outstanding changes requested", proof };
     const covered = proof.approval && await coveredApproval({ pull, approvedHead: proof.approval.head, get, pages, appSlug, proveCleanMerge: cleanMerge });
-    const approvalOnly = reason => ({ pull, stage: covered ? "review-approved" : "review-changes-needed", reason, proof });
-    if (pull.draft || pull.head?.repo?.full_name !== repository || pull.mergeable === false) return approvalOnly("draft, fork or conflict");
+    // A competing queued event cannot bind a fresh label to a head. Preserve the
+    // external assignment, without certifying it, until its immutable webhook is
+    // captured. Track that source event independently of an older selected
+    // approval, which can remain recorded after an uncovered human push.
+    // An actual later push still invalidates it; never backfill history.
+    const pendingCapture = !pushedAfterReview && latestStage
+      && roleNames(manifest, "review-approved").includes(latestStage.label.name)
+      && assigned.some(name => roleNames(manifest, "review-approved").includes(name))
+      && !proof.recordedIds.includes(latestStage.id)
+      && !proof.events.some(value => value.event === "reopened" && Date.parse(value.created_at) >= Date.parse(latestStage.created_at))
+      && await authorized(latestStage.actor?.login);
+    const approvalOnly = reason => pendingCapture && !covered
+      ? { pull, stage: null, deferred: true, reason: "awaiting immutable approval webhook capture; no head inferred", proof }
+      : { pull, stage: covered ? "review-approved" : "review-changes-needed",
+        reason: `${reason}${proof.approval && !covered ? "; approval does not cover current head (unproven delivery descendant)" : ""}`, proof };
+    if (pull.draft) return approvalOnly("draft pull request");
+    if (pull.head?.repo?.full_name !== repository) return approvalOnly("fork head");
+    if (pull.mergeable === false) return approvalOnly("merge conflict");
     const rules = await protection({ repository, get: path => readApi("GET", path.replace(/^\//, "")), readApi });
-    if (rules.status === "unknown" || rules.unknown?.length || rules.branch !== pull.base.ref) return approvalOnly("required checks unknown or non-default target");
+    if (rules.status === "unknown" || rules.unknown?.length) return approvalOnly(`protection unknown: ${rules.unknown?.join("; ") || "discovery incomplete"}`);
+    if (rules.branch !== pull.base.ref) return approvalOnly(`non-default target ${JSON.stringify(pull.base.ref)}; default is ${JSON.stringify(rules.branch)}`);
     const requirements = [...rules.requiredChecks];
-    for (const context of rules.expectedChecks) if (!requirements.some(check => check.context === context)) requirements.push({ context });
     if (event?.workflow_run) {
       const id = event.workflow_run.id;
       if (!Number.isSafeInteger(id) || id < 1) throw new Error("invalid workflow-run identity");
@@ -166,14 +164,17 @@ export async function reconcileReadyLabel({ repository, number, event, api = lab
       }
       // A requested rerun can precede registration of its new check attempts.
       // Re-read the run, so a delayed pending webhook cannot block completed CI.
-      if (run.status !== "completed") return approvalOnly("required workflow not completed");
+      if (run.status !== "completed") return approvalOnly(`event workflow run ${id} pending (${run.status})`);
     }
     const runs = await pages(`/commits/${pull.head.sha}/check-runs?filter=all`, "check_runs");
     const statuses = await pages(`/commits/${pull.head.sha}/statuses`);
-    if (runs.some(run => run.head_sha !== pull.head.sha) || !requiredChecksGreen(requirements, runs, statuses)) return approvalOnly("required CI not green");
+    if (runs.some(run => run.head_sha !== pull.head.sha)) return approvalOnly("check evidence head differs from current head");
+    const ci = requirements.length ? requiredChecksResult(requirements, runs, statuses)
+      : allHeadChecksResult(runs, statuses, await evaluatorCheckId({ repository, number, runs, get, runtime }));
+    if (!ci.green) return approvalOnly(ci.blockers.join("; "));
     const reader = archiveReaderFromGet(repository, path => readApi("GET", path.replace(/^\//, "")));
     if (!await validateDelivery(reader, pull)) return approvalOnly("incomplete delivery");
-    return { pull, stage: "merge-ready", reason: "complete delivery and required CI green", proof };
+    return { pull, stage: "merge-ready", reason: requirements.length ? "complete delivery and required CI green" : "complete delivery and all latest head checks/statuses successful", proof };
   }
   // Ignore timestamps and label arrays changed by our own writes, not head/body/review facts.
   const fingerprint = value => JSON.stringify({ stage: value.stage, reason: value.reason,
@@ -191,6 +192,7 @@ export async function reconcileReadyLabel({ repository, number, event, api = lab
     let desired;
     try { desired = await snapshot(true); }
     catch (error) { await dropReady(); throw error; }
+    if (desired.deferred) { await dropReady(); return { disposition: "awaiting-approval-capture", reason: desired.reason }; }
     if (!desired.stage) return cleanupClosedReviewLabels({ repository, number, api, manifest, apply: true });
     // Bound a final coherent read, including all review/check/body facts. No sleep/poll.
     const confirmed = await snapshot();

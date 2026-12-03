@@ -64,6 +64,63 @@ describe("required CI policy", () => {
 });
 
 describe("head-bound readiness", () => {
+  it("distinguishes unknown protection, non-default targets and named pending contexts", async () => {
+    const f = await fixture(); await f.reconcile();
+    const aligned = await f.protection();
+    f.protection.mockResolvedValue({ status: "unknown", branch: "main", unknown: ["effective protection: HTTP 403"], requiredChecks: [], expectedChecks: [] });
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ reason: "protection unknown: effective protection: HTTP 403" });
+    f.protection.mockResolvedValue(aligned); f.pull.base.ref = "release";
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ reason: 'non-default target "release"; default is "main"' });
+    f.pull.base.ref = "main"; f.runs[0].status = "queued";
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ reason: 'required context "CI required" (App 42): pending (queued) [check:42]' });
+  });
+  it.each(["edited", "synchronize"])("re-approval after an uncovered push defers an older queued %s despite a prior record", async action => {
+    const f = await fixture();
+    await f.reconcile(); // Review round 1 persists approval for A.
+    expect(f.comments).toHaveLength(1);
+    f.pull.head.sha = next; f.runs[0].head_sha = next; f.runs[0].status = "queued";
+    const pushed = { action: "synchronize", pull_request: { ...structuredClone(f.pull), updated_at: "2026-12-03T11:00:00Z" } };
+    expect(await f.reconcile({ event: pushed })).toMatchObject({ disposition: "review-changes-needed" });
+    // Review round 2 approves B; its labeled webhook has not reached the queue.
+    f.events.push({ id: 100, event: "labeled", actor: { login: "owner" }, created_at: "2026-12-03T12:00:00Z", label: { name: f.name("review-approved") } });
+    f.labels.splice(0, f.labels.length, f.name("review-approved"));
+    f.api.mockClear();
+    const queued = action === "synchronize" ? pushed : { action };
+    expect(await f.reconcile({ event: queued })).toMatchObject({ disposition: "awaiting-approval-capture" });
+    expect(f.labels).toEqual([f.name("review-approved")]);
+    expect(f.comments).toHaveLength(1); expect(f.comments[0].body).toContain(head);
+    expect(f.api.mock.calls.every(([method]) => method === "GET")).toBe(true);
+    const fresh = { ...f.event, pull_request: { ...structuredClone(f.pull), updated_at: "2026-12-03T12:00:00Z" } };
+    expect(await f.reconcile({ event: fresh })).toMatchObject({ disposition: "review-approved" });
+    expect(f.comments).toHaveLength(2); expect(f.comments[1].body).toContain(next);
+    expect(await f.reconcile({ event: fresh })).toMatchObject({ disposition: "review-approved" });
+    expect(f.comments).toHaveLength(2);
+    // Once the latest source is captured, another human head cannot defer on it.
+    f.pull.head.sha = "c".repeat(40); f.runs[0].head_sha = f.pull.head.sha;
+    expect(await f.reconcile({ event: { action: "edited" } })).toMatchObject({ disposition: "review-changes-needed" });
+    expect(f.labels).toEqual([f.name("review-changes-needed")]);
+  });
+  it("an uncaptured re-assertion does not defer a still-covering older approval", async () => {
+    const f = await fixture(); await f.reconcile();
+    f.runs[0].status = "queued";
+    f.events.push({ id: 100, event: "labeled", actor: { login: "owner" }, created_at: "2026-12-03T12:00:00Z", label: { name: f.name("review-approved") } });
+    f.labels.splice(0, f.labels.length, f.name("review-approved")); f.api.mockClear();
+    expect(await f.reconcile({ event: { action: "edited" } })).toMatchObject({ disposition: "review-approved" });
+    expect(f.comments).toHaveLength(1);
+    expect(f.api.mock.calls.every(([method]) => method === "GET")).toBe(true);
+  });
+  it("zero required contexts still need successful nonempty current-head evidence", async () => {
+    const f = await fixture();
+    f.labels.splice(0); f.events.splice(0);
+    f.protection.mockResolvedValue({ status: "aligned", branch: "main", unknown: [], expectedChecks: [], requiredChecks: [] });
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "merge-ready" });
+    f.runs[0].status = "queued";
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed", reason: expect.stringContaining("pending") });
+    f.runs.splice(0);
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed", reason: expect.stringContaining("no head check/status evidence") });
+    f.protection.mockResolvedValue({ status: "unknown", branch: "main", unknown: ["effective protection: HTTP 403"], expectedChecks: [], requiredChecks: [] });
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ reason: expect.stringContaining("protection unknown") });
+  });
   it("captures Crew's exact event head, replaces Approved with Ready and retries idempotently", async () => {
     const f = await fixture();
     expect(await f.reconcile()).toMatchObject({ disposition: "merge-ready", head });
@@ -230,7 +287,7 @@ describe("head-bound readiness", () => {
     f.events.reverse(); f.reviews.reverse();
     expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "merge-ready" });
     f.runs[0].status = "queued";
-    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed", reason: "required CI not green" });
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed", reason: expect.stringContaining("pending (queued)") });
     f.pull.head.sha = next; f.runs[0].head_sha = next; f.runs[0].status = "completed";
     expect(await f.reconcile({ event: { action: "synchronize" } })).toMatchObject({ disposition: "merge-ready" });
     expect(f.comments).toHaveLength(recordCount); // Never invent a new approval for the rework.
