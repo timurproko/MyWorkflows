@@ -53,6 +53,8 @@ Implemented: shared strict decision/blocker results identify contexts and App pi
 
 ### 3. Active reviews and covered approvals survive queued recomputation and proven delivery-only descendants
 
+Implemented: active Review precedes old veto display; uncaptured external Approved defers conflicting writes without creating coverage; exact App restore transforms preserve archived blob identities and reset canonical specs to the real merge-base. Actual xrbuild merge-tree recomputation equals its published tree 120ce78652d81d4646881e78e4239468b9c3125f. Real timeline/lineage regressions and malicious controls pass.
+
 - Build secret-free regression fixtures from both real timelines, including issue-event IDs/timestamps/actors, approval comments and their later creation times, queued run results, and the xrbuild restoration/merge/refinalization chain.
 - Give the latest genuinely active review precedence over a prior unresolved changes request in the displayed stage, while retaining that request as a veto against Approved/Ready until a decisive authorized verdict resolves it. Preserve cancellation/abandonment cleanup and newer-push guards.
 - Prevent unrelated queued events from destructively replacing a fresh external Approved verdict while its exact immutable-head capture is still pending. Capture trusted Approved webhook evidence independently of slow readiness queue work, or explicitly defer conflicting recomputation until that event's capture is available. Never infer an approved head from a current label or issue-event timestamp; no historical naked-label backfill. Implementation must test the actual queue order and record delay, not just already-recorded approvals.

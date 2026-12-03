@@ -109,13 +109,12 @@ export async function reconcileReadyLabel({ repository, number, event, api = lab
     const reopened = events.filter(value => value.event === "reopened");
     const approval = selectApproval({ records: allowedRecords, reviews: allowedReviews, events, manifest, botLogin });
     const { changesRequested } = reviewBlockers({ events, reviews: allowedReviews, manifest, botLogin });
-    return { events, changesRequested, approval: approval && !reopened.some(value => !validOrder(value) || Date.parse(value.created_at) >= Date.parse(approval.at)) ? approval : null };
+    return { events, recordedIds: records.map(record => record.id), changesRequested, approval: approval && !reopened.some(value => !validOrder(value) || Date.parse(value.created_at) >= Date.parse(approval.at)) ? approval : null };
   }
   async function snapshot(capture = false) {
     const pull = await currentPull();
     if (pull.state === "closed" || pull.merged === true) return { pull, stage: null, reason: "closed" };
     const assigned = await assignments(), proof = await evidence(pull, capture);
-    if (proof.changesRequested) return { pull, stage: "review-changes-needed", reason: "outstanding changes requested", proof };
     const latestStage = proof.events.filter(value => value.event === "labeled" && validOrder(value) && value.actor?.login !== botLogin
       && [...roleNames(manifest, "under-review"), ...roleNames(manifest, "review-changes-needed"), ...roleNames(manifest, "review-approved")].includes(value.label?.name)).sort(later).at(-1);
     // Retire only review history proven older than this current-head push.
@@ -128,8 +127,21 @@ export async function reconcileReadyLabel({ repository, number, event, api = lab
       && (!proof.approval || later(latestStage, proof.approval) >= 0)) {
       return { pull, stage: "under-review", reason: "review in progress", proof };
     }
+    if (proof.changesRequested) return { pull, stage: "review-changes-needed", reason: "outstanding changes requested", proof };
     const covered = proof.approval && await coveredApproval({ pull, approvedHead: proof.approval.head, get, pages, appSlug, proveCleanMerge: cleanMerge });
-    const approvalOnly = reason => ({ pull, stage: covered ? "review-approved" : "review-changes-needed", reason, proof });
+    // A competing queued event cannot bind a fresh label to a head. Preserve the
+    // external assignment, without certifying it, until its immutable webhook is
+    // captured. An actual later push still invalidates it; never backfill history.
+    const pendingCapture = !proof.approval && !pushedAfterReview && latestStage
+      && roleNames(manifest, "review-approved").includes(latestStage.label.name)
+      && assigned.some(name => roleNames(manifest, "review-approved").includes(name))
+      && !proof.recordedIds.includes(latestStage.id)
+      && !proof.events.some(value => value.event === "reopened" && Date.parse(value.created_at) >= Date.parse(latestStage.created_at))
+      && await authorized(latestStage.actor?.login);
+    const approvalOnly = reason => pendingCapture
+      ? { pull, stage: null, deferred: true, reason: "awaiting immutable approval webhook capture; no head inferred", proof }
+      : { pull, stage: covered ? "review-approved" : "review-changes-needed",
+        reason: `${reason}${proof.approval && !covered ? "; approval does not cover current head (unproven delivery descendant)" : ""}`, proof };
     if (pull.draft) return approvalOnly("draft pull request");
     if (pull.head?.repo?.full_name !== repository) return approvalOnly("fork head");
     if (pull.mergeable === false) return approvalOnly("merge conflict");
@@ -173,6 +185,7 @@ export async function reconcileReadyLabel({ repository, number, event, api = lab
     let desired;
     try { desired = await snapshot(true); }
     catch (error) { await dropReady(); throw error; }
+    if (desired.deferred) { await dropReady(); return { disposition: "awaiting-approval-capture", reason: desired.reason }; }
     if (!desired.stage) return cleanupClosedReviewLabels({ repository, number, api, manifest, apply: true });
     // Bound a final coherent read, including all review/check/body facts. No sleep/poll.
     const confirmed = await snapshot();

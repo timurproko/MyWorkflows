@@ -1,4 +1,5 @@
 import { labelNames } from "./repository-labels.mjs";
+import { proveDeliveryRestore } from "./ready-label-restore.mjs";
 
 export const SHA = /^[a-f0-9]{40}$/;
 export const READY_RECORD = "<!-- delivery-review-v1\n";
@@ -54,6 +55,13 @@ export async function coveredApproval({ pull, approvedHead, get, pages, appSlug,
     // Capabilities must come from the approved snapshot, not attacker-supplied new paths.
     const tree = await get(`/git/trees/${approvedHead}?recursive=1`);
     if (tree.truncated || !Array.isArray(tree.tree)) return false;
+    // A restore temporarily removes archive metadata from the PR body. Recover
+    // only this change's archive roots from the approved immutable snapshot.
+    const archived = new RegExp(`^(openspec/changes/archive/\\d{4}-\\d{2}-\\d{2}-${change}/)`);
+    for (const entry of tree.tree) {
+      const root = archived.exec(entry.path ?? "")?.[1];
+      if (root && !prefixes.includes(root)) prefixes.push(root);
+    }
     prefixes.push(...tree.tree.flatMap(entry => {
       const root = prefixes.find(prefix => entry.path?.startsWith(`${prefix}specs/`) && entry.path.endsWith("/spec.md"));
       return root ? [`openspec/specs/${entry.path.slice(`${root}specs/`.length, -"spec.md".length)}`] : [];
@@ -70,6 +78,10 @@ export async function coveredApproval({ pull, approvedHead, get, pages, appSlug,
       const parts = await pages(`/commits/${cursor}`, "files");
       if (!parts.length || parts.some(file => ![file.filename, ...(file.previous_filename ? [file.previous_filename] : [])]
         .every(path => prefixes.some(prefix => path.startsWith(prefix))))) return false;
+    } else if (commit.parents.length === 1 && prefixes.length
+      && commit.commit?.message?.split("\n")[0] === `docs(openspec): restore ${change} for re-finalization`) {
+      if (!await proveDeliveryRestore({ commit, change, specPaths: prefixes.filter(path => path.startsWith("openspec/specs/")).map(path => `${path}spec.md`),
+        baseSha: pull.base.sha, get, files: await pages(`/commits/${cursor}`, "files") })) return false;
     } else if (commit.parents.length === 2) {
       const base = commit.parents[1].sha;
       const ancestry = await get(`/compare/${base}...${pull.base.sha}`);

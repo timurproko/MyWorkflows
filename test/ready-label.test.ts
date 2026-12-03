@@ -65,7 +65,7 @@ describe("required CI policy", () => {
 
 describe("head-bound readiness", () => {
   it("distinguishes unknown protection, non-default targets and named pending contexts", async () => {
-    const f = await fixture();
+    const f = await fixture(); await f.reconcile();
     const aligned = await f.protection();
     f.protection.mockResolvedValue({ status: "unknown", branch: "main", unknown: ["effective protection: HTTP 403"], requiredChecks: [], expectedChecks: [] });
     expect(await f.reconcile({ event: undefined })).toMatchObject({ reason: "protection unknown: effective protection: HTTP 403" });

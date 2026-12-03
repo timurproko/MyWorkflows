@@ -1,0 +1,38 @@
+{
+  "provenance": "Read-only gh-axi issue events/comments/pull commits captured 2026-12-03. Projections retain stage event IDs, actors and UTC times. No native reviews exist in either snapshot. Run logs are identified below, not synthesized verdicts.",
+  "xrbuild": {
+    "repository":"timurproko/xrbuild", "number":118,
+    "approvedHead":"4bb257e7662a8602c3f74586d04d5d1dac53f439",
+    "events":[
+      {"id":38119057938,"event":"labeled","actor":{"login":"timurproko"},"label":{"name":"review"},"created_at":"2026-12-03T17:33:59Z"},
+      {"id":38119725404,"event":"unlabeled","actor":{"login":"timurproko"},"label":{"name":"review"},"created_at":"2026-12-03T17:40:43Z"},
+      {"id":38119728317,"event":"labeled","actor":{"login":"timurproko"},"label":{"name":"approved"},"created_at":"2026-12-03T17:40:45Z"},
+      {"id":38119747551,"event":"unlabeled","actor":{"login":"openspec-ci[bot]"},"label":{"name":"approved"},"created_at":"2026-12-03T17:40:56Z"},
+      {"id":38119756445,"event":"labeled","actor":{"login":"openspec-ci[bot]"},"label":{"name":"build"},"created_at":"2026-12-03T17:41:01Z"},
+      {"id":38120556243,"event":"unlabeled","actor":{"login":"openspec-ci[bot]"},"label":{"name":"build"},"created_at":"2026-12-03T17:49:03Z"},
+      {"id":38120564743,"event":"labeled","actor":{"login":"openspec-ci[bot]"},"label":{"name":"approved"},"created_at":"2026-12-03T17:49:08Z"},
+      {"id":38120899834,"event":"unlabeled","actor":{"login":"openspec-ci[bot]"},"label":{"name":"approved"},"created_at":"2026-12-03T17:52:27Z"},
+      {"id":38120914304,"event":"labeled","actor":{"login":"openspec-ci[bot]"},"label":{"name":"build"},"created_at":"2026-12-03T17:52:35Z"}
+    ],
+    "record":{"version":1,"repository":"timurproko/xrbuild","number":118,"kind":"label","id":38119728317,"at":"2026-12-03T17:40:45Z","actor":"timurproko","head":"4bb257e7662a8602c3f74586d04d5d1dac53f439"},
+    "recordCreatedAt":"2026-12-03T17:48:57Z",
+    "runs":[{"id":47163523980,"at":"2026-12-03T17:41:06Z","reason":"required checks unknown or non-default target","stage":"review-changes-needed"},{"id":47165143616,"at":"2026-12-03T17:49:13Z","stage":"review-approved"},{"id":47167187116,"at":"2026-12-03T17:52:44Z","stage":"review-changes-needed"}]
+  },
+  "herdr": {
+    "repository":"timurproko/herdr-app", "number":161,
+    "approvedHead":"d0fe820066697e5ea48255c01687d03db62a42d5",
+    "events":[
+      {"id":38116548660,"event":"labeled","actor":{"login":"timurproko"},"label":{"name":"review"},"created_at":"2026-12-03T17:11:13Z"},
+      {"id":38117245569,"event":"labeled","actor":{"login":"timurproko"},"label":{"name":"build"},"created_at":"2026-12-03T17:17:26Z"},
+      {"id":38120244798,"event":"unlabeled","actor":{"login":"timurproko"},"label":{"name":"build"},"created_at":"2026-12-03T17:45:54Z"},
+      {"id":38120247967,"event":"labeled","actor":{"login":"timurproko"},"label":{"name":"review"},"created_at":"2026-12-03T17:45:56Z"},
+      {"id":38120258831,"event":"unlabeled","actor":{"login":"openspec-ci[bot]"},"label":{"name":"review"},"created_at":"2026-12-03T17:46:03Z"},
+      {"id":38120263667,"event":"labeled","actor":{"login":"openspec-ci[bot]"},"label":{"name":"build"},"created_at":"2026-12-03T17:46:06Z"},
+      {"id":38120525631,"event":"unlabeled","actor":{"login":"timurproko"},"label":{"name":"build"},"created_at":"2026-12-03T17:48:45Z"},
+      {"id":38120528699,"event":"labeled","actor":{"login":"timurproko"},"label":{"name":"approved"},"created_at":"2026-12-03T17:48:47Z"}
+    ],
+    "record":{"version":1,"repository":"timurproko/herdr-app","number":161,"kind":"label","id":38120528699,"at":"2026-12-03T17:48:47Z","actor":"timurproko","head":"d0fe820066697e5ea48255c01687d03db62a42d5"},
+    "recordCreatedAt":"2026-12-03T17:49:19Z",
+    "run":{"id":47165601445,"at":"2026-12-03T17:46:08Z","reason":"outstanding changes requested","stage":"review-changes-needed"}
+  }
+}
