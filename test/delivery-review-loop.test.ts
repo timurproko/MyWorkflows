@@ -32,7 +32,9 @@ describe("bounded delivery review loop", () => {
     expect(skill).not.toContain("hand off after approval/publication when final-head CI is green");
     for (const path of ["README.md", "docs/delivery-labels.md", "skills/change-delivery/SKILL.md"]) {
       const guidance = await text(path);
-      expect(guidance).toContain("the review approved that commit and CI is green on that same commit");
+      expect(guidance).toMatch(/complete non-draft delivery and successful required checks on the (?:current )?head, with or without (?:review|approval)/);
+      expect(guidance).toContain("`7a9a01`");
+      expect(guidance).not.toContain("the review approved that commit and CI is green on that same commit");
       expect(guidance).toContain("Closed/merged cleanup removes all four managed roles' current/historical assignments, including Approved and Ready aliases");
       expect(guidance).not.toContain("Approved stays as the record");
       expect(guidance).not.toMatch(/without waiting for CI|approved_head|reviewedHead|delivery-approval\.md/);

@@ -1,7 +1,7 @@
 # Delivery labels
 
 For green Ready, the approval-evidence model, exact caller YAML for every adopter and pre-adoption behavior,
-see [Ready rollout](ready-label-rollout.md). This page retains the definition/reference/cleanup contracts.
+see [Ready rollout](ready-label-rollout.md). Ready is complete delivery plus successful required CI, with or without review; lime Approved is covered approval while readiness conditions remain unmet. This page retains the definition/reference/cleanup contracts.
 
 ## Published palette and stable keys
 
@@ -10,7 +10,7 @@ see [Ready rollout](ready-label-rollout.md). This page retains the definition/re
 | Key | GitHub name | Color | Previous names |
 | --- | --- | --- | --- |
 | `under-review` | review | `840479` | Review, 🤖 Review, 🤖 Under review |
-| `review-approved` | approved | `0969da` | Approved, 🤖 Approved |
+| `review-approved` | approved | `7a9a01` | Approved, 🤖 Approved |
 | `merge-ready` | ready | `1a7f37` | none |
 | `review-changes-needed` | build | `9a6700` | Build, 🤖 Build, 🤖 Rework, 🤖 Changes needed |
 
@@ -261,9 +261,11 @@ closed-event job still owns closures; no stale verdict or review label is automa
 ## Review loop and stage meanings
 
 There are four managed labels: Build, Review, Approved and Ready. Build means building/fixing, including one
-combined fix round for CI failures and blocking review findings. Review means a review in progress; blue Approved
-is covered head-bound code-review approval, independent of CI. Green Ready means the review approved that commit and CI is green on that same commit,
-with complete non-draft delivery. Review approval alone or green checks on an earlier head cannot grant Ready.
+combined fix round for CI failures and blocking review findings, or finished work without approval and without green required CI. Review means an active review; lime Approved
+is covered head-bound code-review approval while Ready's conditions remain unmet, even with pending/failing CI. Green Ready is the single end state: complete non-draft delivery and successful required checks on the current head, with or without approval.
+Unresolved changes requested vetoes both Approved and Ready; comments do not resolve it. Active Review takes precedence. An external Review-to-Build sequence is Crew's blocking verdict, unlike plain work Build after Approved; own generated Build is not review evidence. A push retires obsolete active-review history. Finding resolution is historical, not current-head coverage: native approval resolves earlier Crew findings, and a reviewer's Crew approval resolves their own native request. Later ordinary work/coverage invalidation cannot resurrect those findings; another author's approval or a comment cannot resolve a native request. A newer request still blocks.
+Approved becomes Ready once delivery/checks qualify. Ready plus a required rerun/failure falls to Approved if still covered, otherwise Build. An uncovered push can become unreviewed Ready after new-head green CI; only proven delivery-App descendants retain approval. Green checks on an earlier head cannot grant Ready.
+Ready does not show whether it was reviewed: the immutable App approval comment/native review history remains inspectable, but old records still need current-head coverage/invalidation checks. Unreviewed Ready creates no approval record and no fifth label is added.
 Closed/merged cleanup removes all four managed roles' current/historical assignments, including Approved and Ready aliases;
 the review and check history, not a retained label, records approval.
 
@@ -290,11 +292,11 @@ Crew's separately implemented transport makes exactly one contents API read with
 
 - Resolve the implementation PR from the implementation report/current branch, not a `Plan:` report. Respect repository opt-out; use the runner's signed-in credential, not the delivery App key.
 - At review start, add current `under-review` and remove both verdict keys' current/historical assignments **before launching the reviewer**, even for drafts or pending CI.
-- On `APPROVE`, add current `review-approved` for covered head-bound review approval even while CI is pending. The shared evaluator captures fresh webhook/native-review evidence and selects `merge-ready` only when all required checks succeed and delivery is complete/non-draft. When both hold, clear current/historical review-in-progress and opposite-verdict names. On `CHANGES NEEDED` for blocking findings, clear competing roles and add current `review-changes-needed` (Build). FOLLOW-UP findings alone do not trigger another round. Verdicts are mutually exclusive.
+- On `APPROVE`, add current `review-approved` for covered head-bound review approval even while CI is pending. The shared evaluator captures fresh webhook/native-review evidence and selects `merge-ready` when all required checks succeed and delivery is complete/non-draft, with or without review. When those conditions hold, clear current/historical review-in-progress and opposite-verdict names. On `CHANGES NEEDED` for blocking findings, clear competing roles and add current `review-changes-needed` (Build). FOLLOW-UP findings alone do not trigger another round. Verdicts are mutually exclusive.
 - Failed launch/report, stop, finish, observed death or abandonment clears current/historical in-progress names without inventing a verdict. Complete old cleanup before replacement; retain one owner per PR or wait for that owner's last local reviewer to finish. Plain labels cannot coordinate overlapping independent controllers.
 - Use ordinary `POST /repos/{owner}/{repo}/issues/{pr}/labels` with `{"labels":["<resolved current name>"]}` and `DELETE /repos/{owner}/{repo}/issues/{pr}/labels/{URL-encoded-resolved-name}`. Do not replace the whole label set or delete repository definitions. Repeated add is harmless; confirm access and absence before treating a remove-label 404 as success. Warn on permissions/API failures and use existing recovery.
 
-Closed/merged cleanup removes all four managed roles' current/historical assignments, including Approved and Ready aliases. A reopened PR waits until the next review sets one; removed assignments are not restored. Unrelated labels remain untouched. This supersedes the earlier Approved-retention policy.
+Closed/merged cleanup removes all four managed roles' current/historical assignments, including Approved and Ready aliases. Reopening never restores old approval/assignments; fresh delivery/check evidence can compute unreviewed Ready. Unrelated labels remain untouched. This supersedes the earlier Approved-retention policy.
 
 All four labels are **advisory**, never required checks or merge gates; absence is not approval. A retained verdict is not a promise that later commits were reviewed. The readiness evaluator adds a head-bound App-authored approval comment, but no lease, heartbeat, timer, supervisor or cross-controller lock. There is **no time-based crash-expiry guarantee**: a lost machine can leave an open PR labeled until recovery or a person clears it.
 
@@ -314,7 +316,7 @@ The command uses the normal signed-in `gh` credential or `GH_TOKEN`, never the d
 
 Discovery paginates `GET /repos/{owner}/{repo}/pulls?state=closed&per_page=100&page=N` and validates the complete list before any mutation; it never treats ordinary issues as PRs. Assignment reads are also paginated. Each PR is freshly re-read for identity and closed state, and apply shares the event cleanup's before-each-removal reopen check, whole-managed-set rescan, bounded retry, confirmed absence and DELETE-404 access checks. Open/reopened PRs are skipped, not relabeled; no definitions are created/deleted, no verdicts added, and unrelated assignments remain unchanged. Read/access/malformed-data and pagination-limit failures fail closed, not as empty results. Apply failures exit nonzero and identify the failed PR; earlier PRs may already have been cleaned, with no rollback. Inspect a fresh report before retrying.
 
-GitHub has no atomic delete-if-still-closed operation: reopening between the final state read and DELETE remains possible, just as for event cleanup. Concurrent label/review changes may prevent confirmed cleanup and must fail visibly. Pagination is a bounded best-effort snapshot, not a frozen repository transaction; concurrent closures can require a fresh report and another separately authorized apply. Runners should not add new review labels to closed PRs. A reopened PR waits for its next review to set a label; no removed assignment is restored.
+GitHub has no atomic delete-if-still-closed operation: reopening between the final state read and DELETE remains possible, just as for event cleanup. Concurrent label/review changes may prevent confirmed cleanup and must fail visibly. Pagination is a bounded best-effort snapshot, not a frozen repository transaction; concurrent closures can require a fresh report and another separately authorized apply. Runners should not add new review labels to closed PRs. Reopening never restores old approval/assignments; a fresh complete/green delivery can compute unreviewed Ready.
 
 ### Manually dispatched sweep and consumer rollout
 
@@ -350,6 +352,8 @@ Sync, open-PR reconciliation and cleanup mint separate repository-scoped App tok
 Pruning additionally needs visibility of both issues and PRs, including closed/merged work; unreadable usage fails closed. It recognizes only ten original GitHub defaults (`accessibility`, `bug`, `documentation`, `duplicate`, `enhancement`, `good first issue`, `help wanted`, `invalid`, `question`, `wontfix`) with unchanged metadata and the default marker. **Current, previous and accepted reference names of managed labels are excluded**, even if a future name matches an otherwise eligible GitHub default. Custom/modified/default-marker-free labels are preserved; missing defaults are not recreated. It paginates all-state usage, preflights every candidate before deletion, then freshly checks identity, metadata, marker and usage per candidate. Missing definitions are skipped; permission failures are not absence and failed deletes are not blindly retried.
 
 **Deleting a label deletes its assignments everywhere.** GitHub has no atomic delete-if-unused operation. Obtain separate consent, inspect a fresh report and use a quiet maintenance window. Automatic preservation is the only zero-deletion-risk policy. The historical [base-label audit](plans/base-labels.md) counted 51 unused candidates but authorized none; a1's used bug/enhancement must remain.
+
+For Approved's second recolour, the maintainer merges reference PR #55 **before** semantics PR #56, then the subsequent lime-observation bot PR. Pending/unaccepted blue source drift otherwise blocks source PATCHes even while consumers turn lime; a reference reconciliation can propose blue again while its observation is still unaccepted. See [the precise order and recovery limits](ready-label-rollout.md#source-reference-pr-55-maintainer-merge-order). Do not alter source snapshots to desired values or bypass the identity guards.
 
 ## Repository identity validation
 

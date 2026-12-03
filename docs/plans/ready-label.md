@@ -1,5 +1,7 @@
 # Four distinct delivery stages, with green reserved for ready
 
+Historical plan: its blue Approved and approval-required Ready semantics are superseded by [ready-label-semantics](ready-label-semantics.md), PR #56. The current contract uses lime Approved `7a9a01` and green Ready `1a7f37` as the finished/required-CI-successful end state, with or without review. Keep the evidence, migration and isolation findings below as history, not current stage instructions. See [the rollout](../ready-label-rollout.md) for reference PR #55 ordering and unchanged adoption callers.
+
 Status: approved and implemented; all three outcomes delivered. Four-role palette and signed-App source bootstrap; durable exact-event-head/native approval; fail-closed required-check/delivery/ancestry snapshots; isolated review/check/lifecycle event wiring and per-repository rollout guidance are implemented. Targeted results and exact final head are recorded in the crew task report. No live label migration, policy apply or consumer edit performed.
 
 This repository has no `openspec/` directory. This plan and a draft PR carry the proposal without an Automation block. Scope is MyWorkflows only; Herdr and Crew are read-only investigations and separate follow-ups. Never merge or manually mark the PR ready.

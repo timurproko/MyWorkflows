@@ -52,6 +52,10 @@ describe("readiness event fan-in", () => {
     expect(await discover("pull_request_target", event({ action: "synchronize", pull_request: pull() }))).toEqual([1]);
     const delivery = parse(await readFile(".github/workflows/delivery.yml", "utf8"));
     expect(delivery.jobs.readiness.if).toContain("github.event.action != 'labeled'");
+    // Regression: MyConfigs run 47124908395 minted a valid write App token,
+    // but its separate evidence GITHUB_TOKEN had Contents/Metadata only.
+    expect(delivery.jobs.readiness.permissions).toEqual({ contents: "read", "pull-requests": "read" });
+    expect(parse(await readFile("templates/delivery-caller.yml", "utf8")).permissions).toEqual({ contents: "write", "pull-requests": "read" });
     expect(delivery.jobs.readiness.concurrency.group).toBe(delivery.jobs["review-label-cleanup"].concurrency.group);
     for (const job of [delivery.jobs.readiness, ...Object.values(parse(await readFile(".github/workflows/review-labels.yml", "utf8")).jobs)] as any[]) {
       expect(job["continue-on-error"]).toBe(true);

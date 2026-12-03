@@ -7,7 +7,7 @@ import { parseImplementation } from "./openspec-archive-policy.mjs";
 import { parseImplementationProgress } from "./openspec-acceptance-checklist.mjs";
 import { fastMergeReport } from "./delivery-diagnostics.mjs";
 import { proveCleanMerge } from "./ready-label-git.mjs";
-import { READY_RECORD, SHA, coveredApproval, later, requiredChecksGreen, roleNames, selectApproval, validOrder } from "./ready-label-policy.mjs";
+import { READY_RECORD, SHA, coveredApproval, later, requiredChecksGreen, roleNames, selectApproval, reviewBlockers, validOrder } from "./ready-label-policy.mjs";
 
 export async function deliverable(reader, pull) {
   const progress = parseImplementationProgress(pull.body ?? "");
@@ -130,26 +130,28 @@ export async function reconcileReadyLabel({ repository, number, event, api = lab
     // Prior-lifecycle evidence must not resurrect on reopen, even at the same SHA.
     const reopened = events.filter(value => value.event === "reopened");
     const approval = selectApproval({ records: allowedRecords, reviews: allowedReviews, events, manifest, botLogin });
-    return { events, hasEvidence: allowedReviews.length > 0 || records.length > 0, approval: approval && !reopened.some(value => !validOrder(value) || Date.parse(value.created_at) >= Date.parse(approval.at)) ? approval : null };
+    const { changesRequested } = reviewBlockers({ events, reviews: allowedReviews, manifest, botLogin });
+    return { events, changesRequested, approval: approval && !reopened.some(value => !validOrder(value) || Date.parse(value.created_at) >= Date.parse(approval.at)) ? approval : null };
   }
   async function snapshot(capture = false) {
     const pull = await currentPull();
     if (pull.state === "closed" || pull.merged === true) return { pull, stage: null, reason: "closed" };
     const assigned = await assignments(), proof = await evidence(pull, capture);
-    const latestStage = proof.events.filter(value => value.event === "labeled" && validOrder(value)
-      && [...roleNames(manifest, "under-review"), ...roleNames(manifest, "review-changes-needed")].includes(value.label?.name)).sort(later).at(-1);
-    if (!proof.approval) {
-      const latestApproved = proof.events.filter(value => value.event === "labeled" && validOrder(value)
-        && roleNames(manifest, "review-approved").includes(value.label?.name)).sort(later).at(-1);
-      const legacyApproved = !proof.hasEvidence && assigned.some(name => roleNames(manifest, "review-approved").includes(name))
-        && (!latestStage || !latestApproved || later(latestApproved, latestStage) > 0);
-      const stage = legacyApproved ? "review-approved"
-        : latestStage && roleNames(manifest, "under-review").includes(latestStage.label.name) ? "under-review" : "review-changes-needed";
-      return { pull, stage, reason: "no current review evidence", proof };
+    if (proof.changesRequested) return { pull, stage: "review-changes-needed", reason: "outstanding changes requested", proof };
+    const latestStage = proof.events.filter(value => value.event === "labeled" && validOrder(value) && value.actor?.login !== botLogin
+      && [...roleNames(manifest, "under-review"), ...roleNames(manifest, "review-changes-needed"), ...roleNames(manifest, "review-approved")].includes(value.label?.name)).sort(later).at(-1);
+    // Retire only review history proven older than this current-head push.
+    // A delayed synchronize must not erase a later review at the same/newer head.
+    const pushedAfterReview = event?.action === "synchronize" && event.pull_request?.head?.sha === pull.head.sha
+      && Number.isFinite(Date.parse(event.pull_request.updated_at))
+      && latestStage && Date.parse(latestStage.created_at) < Date.parse(event.pull_request.updated_at);
+    if (!pushedAfterReview && assigned.some(name => roleNames(manifest, "under-review").includes(name))
+      && latestStage && roleNames(manifest, "under-review").includes(latestStage.label.name)
+      && (!proof.approval || later(latestStage, proof.approval) >= 0)) {
+      return { pull, stage: "under-review", reason: "review in progress", proof };
     }
-    const covered = await coveredApproval({ pull, approvedHead: proof.approval.head, get, pages, appSlug, proveCleanMerge: cleanMerge });
-    if (!covered) return { pull, stage: "review-changes-needed", reason: "unreviewed head", proof };
-    const approvalOnly = reason => ({ pull, stage: "review-approved", reason, proof });
+    const covered = proof.approval && await coveredApproval({ pull, approvedHead: proof.approval.head, get, pages, appSlug, proveCleanMerge: cleanMerge });
+    const approvalOnly = reason => ({ pull, stage: covered ? "review-approved" : "review-changes-needed", reason, proof });
     if (pull.draft || pull.head?.repo?.full_name !== repository || pull.mergeable === false) return approvalOnly("draft, fork or conflict");
     const rules = await protection({ repository, get: path => readApi("GET", path.replace(/^\//, "")), readApi });
     if (rules.status === "unknown" || rules.unknown?.length || rules.branch !== pull.base.ref) return approvalOnly("required checks unknown or non-default target");
@@ -170,12 +172,12 @@ export async function reconcileReadyLabel({ repository, number, event, api = lab
     const statuses = await pages(`/commits/${pull.head.sha}/statuses`);
     if (runs.some(run => run.head_sha !== pull.head.sha) || !requiredChecksGreen(requirements, runs, statuses)) return approvalOnly("required CI not green");
     const reader = archiveReaderFromGet(repository, path => readApi("GET", path.replace(/^\//, "")));
-    if (!await validateDelivery(reader, pull)) return { pull, stage: "review-changes-needed", reason: "incomplete delivery", proof };
-    return { pull, stage: "merge-ready", reason: "covered approval and required CI green", proof };
+    if (!await validateDelivery(reader, pull)) return approvalOnly("incomplete delivery");
+    return { pull, stage: "merge-ready", reason: "complete delivery and required CI green", proof };
   }
   // Ignore timestamps and label arrays changed by our own writes, not head/body/review facts.
   const fingerprint = value => JSON.stringify({ stage: value.stage, reason: value.reason,
-    approval: value.proof?.approval, pull: value.pull && {
+    approval: value.proof?.approval, changesRequested: value.proof?.changesRequested, pull: value.pull && {
       number: value.pull.number, node_id: value.pull.node_id, state: value.pull.state, merged: value.pull.merged,
       draft: value.pull.draft, body: value.pull.body, head: value.pull.head, base: value.pull.base, mergeable: value.pull.mergeable,
     } });

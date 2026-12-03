@@ -68,14 +68,8 @@ export async function coveredApproval({ pull, approvedHead, get, pages, appSlug,
   return false;
 }
 
-/** Pure approval selection. Bot-generated stage churn must not mint a new approval. */
-export function selectApproval({ records, reviews, events, manifest, botLogin }) {
-  const candidates = records.filter(record => record.kind === "label" && validOrder(record)
-    && events.some(event => event.id === record.id && event.event === "labeled" && validOrder(event)
-      && event.actor?.login === record.actor && roleNames(manifest, "review-approved").includes(event.label?.name)
-      && event.created_at === record.at));
-  // Only a decisive verdict supersedes a reviewer's previous verdict. Comments
-  // neither erase an approval nor resolve outstanding changes/dismissals.
+/** Comment-only submissions cannot erase a decisive verdict, or resolve a request. */
+export function nativeReviewState(reviews) {
   const latest = new Map();
   for (const review of reviews) {
     if (["PENDING", "COMMENTED"].includes(review.state)) continue;
@@ -84,16 +78,72 @@ export function selectApproval({ records, reviews, events, manifest, botLogin })
     const prior = latest.get(review.user.login);
     if (!prior || later(review, prior) > 0) latest.set(review.user.login, review);
   }
-  candidates.push(...[...latest.values()].filter(review => review.state === "APPROVED").map(review => ({
+  return [...latest.values()];
+}
+
+/** Resolve findings chronologically, independently of current approval coverage.
+ * Native requests require the same reviewer's decisive resolution (native or Crew).
+ * Any authorized native approval can resolve Crew's review -> Build verdict.
+ * A later work push/Build/removal can revoke coverage, but cannot undo resolution.
+ */
+export function reviewBlockers({ events, reviews, manifest, botLogin }) {
+  nativeReviewState(reviews); // Validate decisive native evidence before folding it.
+  const timeline = [
+    ...events.filter(validOrder).map(value => ({ ...value, source: "label" })),
+    ...reviews.filter(value => !["PENDING", "COMMENTED"].includes(value.state)).map(value => ({ ...value, source: "review" })),
+  ].sort(later);
+  const nativeRequests = new Map();
+  let previous, previousAt, labelRequest, nativeApprovalAt;
+  for (const value of timeline) {
+    const at = order(value)[0];
+    if (value.source === "review") {
+      const actor = value.user.login;
+      if (value.state === "CHANGES_REQUESTED") nativeRequests.set(actor, value);
+      else if (value.state === "DISMISSED" || SHA.test(value.commit_id ?? "")) nativeRequests.delete(actor); // That reviewer's decisive resolution, never a comment.
+      if (value.state === "APPROVED" && SHA.test(value.commit_id ?? "")) {
+        // Unlike ids from one endpoint, review and issue-event ids cannot order
+        // equal-second evidence safely: an ambiguous resolution fails closed.
+        if (labelRequest && at > order(labelRequest)[0]) labelRequest = undefined;
+        nativeApprovalAt = at;
+      }
+      continue;
+    }
+    if (value.event === "reopened") {
+      previous = previousAt = labelRequest = nativeApprovalAt = undefined;
+      continue;
+    }
+    if (value.event !== "labeled" || value.actor?.login === botLogin) continue;
+    const role = ["under-review", "review-approved", "review-changes-needed"].find(key => roleNames(manifest, key).includes(value.label?.name));
+    if (!role) continue;
+    if (role === "review-approved") {
+      labelRequest = undefined;
+      const request = nativeRequests.get(value.actor?.login);
+      if (request && at > order(request)[0]) nativeRequests.delete(value.actor.login);
+    } else if (role === "review-changes-needed" && previous === "under-review"
+      && !(nativeApprovalAt > previousAt && nativeApprovalAt < at)) labelRequest = value;
+    previous = role; previousAt = at;
+  }
+  return { changesRequested: Boolean(labelRequest) || nativeRequests.size > 0 };
+}
+
+/** Pure approval selection. Bot-generated stage churn must not mint a new approval. */
+export function selectApproval({ records, reviews, events, manifest, botLogin }) {
+  const candidates = records.filter(record => record.kind === "label" && validOrder(record)
+    && events.some(event => event.id === record.id && event.event === "labeled" && validOrder(event)
+      && event.actor?.login === record.actor && roleNames(manifest, "review-approved").includes(event.label?.name)
+      && event.created_at === record.at));
+  const latest = nativeReviewState(reviews);
+  candidates.push(...latest.filter(review => review.state === "APPROVED").map(review => ({
     kind: "review", id: review.id, at: review.submitted_at, actor: review.user.login, head: review.commit_id,
   })));
-  if ([...latest.values()].some(review => review.state === "CHANGES_REQUESTED")) return null;
+  if (reviewBlockers({ events, reviews, manifest, botLogin }).changesRequested) return null;
   const invalidations = events.filter(event => {
     if (event.event === "review_dismissed") return true;
-    if (event.event === "labeled") return [...roleNames(manifest, "under-review"), ...roleNames(manifest, "review-changes-needed")].includes(event.label?.name);
+    if (event.event === "labeled") return event.actor?.login !== botLogin
+      && [...roleNames(manifest, "under-review"), ...roleNames(manifest, "review-changes-needed")].includes(event.label?.name);
     return event.event === "unlabeled" && event.actor?.login !== botLogin && roleNames(manifest, "review-approved").includes(event.label?.name);
   });
-  invalidations.push(...[...latest.values()].filter(review => ["CHANGES_REQUESTED", "DISMISSED"].includes(review.state)));
+  invalidations.push(...latest.filter(review => ["CHANGES_REQUESTED", "DISMISSED"].includes(review.state)));
   if (invalidations.some(value => !validOrder(value))) throw new Error("invalid review invalidation");
   return candidates.filter(candidate => SHA.test(candidate.head ?? "") && !invalidations.some(value => candidate.kind === "review"
       ? order(value)[0] >= order(candidate)[0] : later(value, candidate) >= 0)).sort(later).at(-1) ?? null;
