@@ -29,7 +29,7 @@ The read-only investigation records occurrences on November 26, November 30 and 
 - Perform identity checks before fetching where practical and recheck immediately before reset. Fail closed on missing, unresolvable or mismatched identity; never run reset after a refusal. Keep the existing one-line, non-blocking refresh/bootstrap failure reporting; explicit ensure/install callers retain their existing error contract.
 - Add disposable mismatch regressions, including a foreign metadata pointer that still reports the managed path as its worktree, a foreign worktree configured in managed metadata, and metadata/common-directory redirection. Assert refusal and unchanged managed/foreign branch, refs, index and working-tree state. Retain normal clone/update and hourly-throttle controls.
 
-### 3. Adopter bootstrap clears hook-local Git state before launching children
+### 3. Adopter bootstrap clears hook-local Git state before launching children (implemented)
 
 - Update the standalone `templates/workflow-bootstrap.mjs` so both its clone subprocess and delivery-bootstrap child receive the same repository-local environment isolation. It must remain self-contained when copied into an adopter that does not yet have the shared checkout; keep its removal contract aligned with the central implementation and cover that alignment in focused assertions.
 - Preserve authentication/SSH configuration, CI and `WORKFLOW_BOOTSTRAP_SKIP` behavior, stderr output, timeouts and the promise never to fail the caller. This is defense in depth: old carried templates still need central protection, and direct CLI calls must be safe too.

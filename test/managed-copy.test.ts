@@ -1,13 +1,14 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, readlink, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readFile, readdir, readlink, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { delimiter, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { disableClaudeAttribution, installEverything } from "../scripts/install.mjs";
 import { managedGitEnvironment } from "../scripts/git-environment.mjs";
-import { ensureManagedCopy, legacyRoot, managedRoot, refreshManagedCopy } from "../scripts/managed-copy.mjs";
+import { ensureManagedCopy, legacyRoot, managedRoot, refreshManagedCopy, SOURCE_URL } from "../scripts/managed-copy.mjs";
+import { ensureOpenspecSkills } from "../scripts/openspec-skills.mjs";
 
 const roots: string[] = [];
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
@@ -230,6 +231,100 @@ describe("managed copy", () => {
     expect(await ensureManagedCopy({ home: alias, url: origin })).toContain("updated");
     expect(git(managedRoot(home), "rev-parse", "HEAD")).toBe(git(origin, "rev-parse", "HEAD"));
   });
+
+  it("isolates template download and the environment passed to an older delivery CLI", async () => {
+    const { root, origin, home } = await upstream();
+    const { foreign, foreignOrigin } = await foreignRepository(root);
+    const foreignBefore = await snapshot(foreign);
+    await mkdir(join(origin, "bin"));
+    await writeFile(join(origin, "bin", "delivery.mjs"), `import { writeFileSync } from 'node:fs';
+      writeFileSync(process.env.DELIVERY_ENV_RECORD, JSON.stringify({ env: process.env, args: process.argv.slice(2) }));`);
+    git(origin, "add", "-A");
+    git(origin, "commit", "--quiet", "-m", "old CLI environment recorder");
+    // Normal per-user transport configuration is retained, but file-only transport prevents any network fallback.
+    await writeFile(join(home, ".gitconfig"), `[url "${origin.replaceAll("\\", "/")}"]\n insteadOf = ${SOURCE_URL}\n`);
+    const record = join(root, "delivery-env.json");
+    const auth = { GIT_SSH_COMMAND: "ssh -i test-key", SSH_AUTH_SOCK: "fixture-agent", GIT_ASKPASS: "fixture-askpass" };
+    const env = { ...process.env, HOME: home, USERPROFILE: home, CI: "", WORKFLOW_BOOTSTRAP_SKIP: "",
+      ...contamination("combined", home, foreign, foreignOrigin), GIT_CONFIG_GLOBAL: join(foreign, ".git", "config"),
+      ...auth, DELIVERY_ENV_RECORD: record, GIT_ALLOW_PROTOCOL: "file" };
+    const result = spawnSync(process.execPath, [resolve("templates/workflow-bootstrap.mjs")], {
+      cwd: foreign, env, encoding: "utf8", timeout: 30_000,
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout + result.stderr).toBe("");
+    const child = JSON.parse(await readFile(record, "utf8"));
+    expect(child.args).toEqual(["bootstrap"]);
+    expect(child.env).toEqual(managedGitEnvironment(env));
+    expect(git(managedRoot(home), "rev-parse", "HEAD")).toBe(git(origin, "rev-parse", "HEAD"));
+    expect(await workingTree(managedRoot(home))).toEqual(await workingTree(origin));
+    expect(await snapshot(foreign)).toEqual(foreignBefore);
+  }, 30_000);
+
+  it.each(["absolute Git dir", "relative Git dir"])(
+    "updates only the disposable managed checkout through a real pre-push/bootstrap with %s", async kind => {
+      const { root, origin, home } = await upstream();
+      const { foreign, foreignOrigin } = await foreignRepository(root);
+      // Carry real CLI/bootstrap/update code in the disposable managed origin, not a mock Git implementation.
+      for (const folder of ["bin", "scripts"]) await cp(resolve(folder), join(origin, folder), { recursive: true });
+      await cp(resolve("package.json"), join(origin, "package.json"));
+      await writeFile(join(origin, ".gitignore"), ".generated/\nsettings.local.json\n");
+      git(origin, "add", "-A");
+      git(origin, "commit", "--quiet", "-m", "real managed CLI");
+      await ensureManagedCopy({ home, url: origin });
+      const managed = managedRoot(home);
+      // Seed a valid generated cache without invoking npx or accessing the network.
+      await ensureOpenspecSkills({ root: managed, generate: async (directory: string) => {
+        const skill = join(directory, ".agents", "skills", "openspec-explore");
+        await mkdir(skill, { recursive: true });
+        await writeFile(join(skill, "SKILL.md"), "fixture generated skill\n");
+      } });
+      const stamp = join(managed, ".git", "FETCH_HEAD");
+      const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+      await writeFile(stamp, "");
+      await utimes(stamp, old, old);
+      await publish(origin, "name: change-delivery\nnew upstream from pre-push\n");
+
+      const template = join(foreign, "tools", "workflow-bootstrap.mjs");
+      await mkdir(join(foreign, "tools"));
+      await cp(resolve("templates/workflow-bootstrap.mjs"), template);
+      const hooks = join(foreign, ".git", "hooks");
+      git(foreign, "config", "core.hooksPath", hooks.replaceAll("\\", "/"));
+      const quote = (text: string) => `'${text.replaceAll("\\", "/").replaceAll("'", "'\\''")}'`;
+      const env = { ...contamination("combined", foreign, foreign, foreignOrigin),
+        GIT_DIR: kind === "relative Git dir" ? ".git" : join(foreign, ".git") };
+      const hook = join(hooks, "pre-push");
+      await writeFile(hook, `#!/bin/sh\n${Object.entries(env).map(([key, value]) => `export ${key}=${quote(value!)}`).join("\n")}\n${quote(process.execPath)} ${quote(template)}\n`);
+      await chmod(hook, 0o755);
+      // Avoid npm link touching machine-global state: the real bootstrap finds this fixture command on PATH.
+      const bin = join(root, "path-bin");
+      await mkdir(bin);
+      await writeFile(join(bin, "delivery"), "");
+      await writeFile(join(bin, "delivery.cmd"), "");
+      const receiver = join(root, "push-receiver.git");
+      git(root, "init", "--bare", "--quiet", receiver);
+      const before = await snapshot(foreign);
+      const originBefore = await snapshot(foreignOrigin);
+      const result = spawnSync("git", ["push", receiver, "HEAD:refs/heads/hook-proof"], {
+        cwd: foreign, encoding: "utf8", timeout: 60_000,
+        env: { ...process.env, HOME: home, USERPROFILE: home, CI: "", WORKFLOW_BOOTSTRAP_SKIP: "",
+          PATH: [bin, process.env.PATH].join(delimiter), GIT_ALLOW_PROTOCOL: "file", GIT_OPTIONAL_LOCKS: "0" },
+      });
+      expect(result.error).toBeUndefined();
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stderr).toContain("shared workflow updated to");
+      expect(result.stderr).not.toContain("shared workflow not updated:");
+      expect(git(managed, "rev-parse", "HEAD")).toBe(git(origin, "rev-parse", "HEAD"));
+      expect(git(managed, "ls-files", "--stage")).toBe(git(origin, "ls-files", "--stage"));
+      expect(git(managed, "status", "--porcelain=v1", "--untracked-files=all")).toBe("");
+      expect((await stat(stamp)).mtimeMs).toBeGreaterThan(old.getTime());
+      expect(await snapshot(foreign)).toEqual(before);
+      expect(await snapshot(foreignOrigin)).toEqual(originBefore);
+      expect(git(receiver, "rev-parse", "refs/heads/hook-proof")).toBe(before.head);
+      expect(await readFile(join(home, ".claude", "settings.json"), "utf8")).toContain("PreToolUse");
+    }, 60_000,
+  );
 
   it("downloads once, then fast-forwards, and the linked skill follows", async () => {
     const { origin, home } = await upstream();

@@ -30,7 +30,7 @@ describe("bootstrap", () => {
     const { origin, home } = await upstream();
     const linked: string[] = [];
     let present = false;
-    const options = { home, url: origin, link: async (root: string) => { linked.push(root); present = true; return "linked the delivery command"; }, onPath: async () => present };
+    const options = { home, url: origin, link: async (root: string) => { linked.push(root); present = true; return "linked the delivery command"; }, onPath: async () => present, misplaced: async () => [] };
 
     const first = await bootstrap(options);
     expect(first[0]).toContain("downloaded");
@@ -57,7 +57,7 @@ describe("bootstrap", () => {
 
   it("restores a removed skill link without downloading again", async () => {
     const { origin, home } = await upstream();
-    const options = { home, url: origin, link: async () => "linked the delivery command", onPath: async () => true };
+    const options = { home, url: origin, link: async () => "linked the delivery command", onPath: async () => true, misplaced: async () => [] };
     await bootstrap(options);
     await writeFile(join(managedRoot(home), ".git", "FETCH_HEAD"), "");
     await rm(join(home, ".agents", "skills", "change-delivery"), { recursive: true, force: true });
@@ -96,6 +96,13 @@ describe("bootstrap", () => {
 describe("repository bootstrap template", () => {
   const template = join("templates", "workflow-bootstrap.mjs");
   const run = (env: Record<string, string>) => spawnSync(process.execPath, [template], { encoding: "utf8", env: { ...process.env, ...env } });
+
+  it("keeps its self-contained sanitizer identical to the central Git boundary", async () => {
+    const extract = (text: string) => text.replaceAll("\r\n", "\n").match(/export function managedGitEnvironment[\s\S]*?\n\}/)?.[0];
+    const central = extract(await readFile("scripts/git-environment.mjs", "utf8"));
+    expect(central).toBeTruthy();
+    expect(extract(await readFile(template, "utf8"))).toBe(central);
+  });
 
   it("does nothing on a CI runner or when switched off", async () => {
     const { home } = await upstream();
