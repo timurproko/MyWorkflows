@@ -142,9 +142,12 @@ export async function reconcileReadyLabel({ repository, number, event, api = lab
     if (proof.changesRequested) return { pull, stage: "review-changes-needed", reason: "outstanding changes requested", proof };
     const latestStage = proof.events.filter(value => value.event === "labeled" && validOrder(value) && value.actor?.login !== botLogin
       && [...roleNames(manifest, "under-review"), ...roleNames(manifest, "review-changes-needed"), ...roleNames(manifest, "review-approved")].includes(value.label?.name)).sort(later).at(-1);
-    // Only a currently assigned external Review starts a review. A push retires
-    // its old lifecycle; historical Review and our generated Build never trap Ready.
-    if (event?.action !== "synchronize" && assigned.some(name => roleNames(manifest, "under-review").includes(name))
+    // Retire only review history proven older than this current-head push.
+    // A delayed synchronize must not erase a later review at the same/newer head.
+    const pushedAfterReview = event?.action === "synchronize" && event.pull_request?.head?.sha === pull.head.sha
+      && Number.isFinite(Date.parse(event.pull_request.updated_at))
+      && latestStage && Date.parse(latestStage.created_at) < Date.parse(event.pull_request.updated_at);
+    if (!pushedAfterReview && assigned.some(name => roleNames(manifest, "under-review").includes(name))
       && latestStage && roleNames(manifest, "under-review").includes(latestStage.label.name)
       && (!proof.approval || later(latestStage, proof.approval) >= 0)) {
       return { pull, stage: "under-review", reason: "review in progress", proof };

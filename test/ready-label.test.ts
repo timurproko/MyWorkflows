@@ -172,8 +172,16 @@ describe("head-bound readiness", () => {
     f.events.push({ id: 100, event: "labeled", actor: { login: "owner" }, created_at: "2026-12-03T11:00:00Z", label: { name: f.name("under-review") } });
     f.labels.push(f.name("under-review"));
     expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "under-review" });
-    expect(await f.reconcile({ event: { action: "synchronize" } })).toMatchObject({ disposition: "merge-ready" });
+    const push = { action: "synchronize", pull_request: { head: { sha: head }, updated_at: "2026-12-03T12:00:00Z" } };
+    expect(await f.reconcile({ event: push })).toMatchObject({ disposition: "merge-ready" });
     expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "merge-ready" });
+  });
+  it("a delayed synchronize cannot erase a later active review", async () => {
+    const f = await fixture(); f.events.splice(0); f.labels.splice(0, 1, f.name("under-review"));
+    f.events.push({ id: 100, event: "labeled", actor: { login: "owner" }, created_at: "2026-12-03T12:00:00Z", label: { name: f.name("under-review") } });
+    const push = { action: "synchronize", pull_request: { head: { sha: head }, updated_at: "2026-12-03T11:00:00Z" } };
+    expect(await f.reconcile({ event: push })).toMatchObject({ disposition: "under-review" });
+    expect(await f.reconcile({ event: { ...push, pull_request: { head: { sha: next }, updated_at: "2026-12-03T13:00:00Z" } } })).toMatchObject({ disposition: "under-review" });
   });
   it("a plain rework Build invalidates approval, but cannot permanently block finished unreviewed Ready", async () => {
     const f = await fixture(); await f.reconcile();
