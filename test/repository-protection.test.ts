@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
 import { DEFAULT_DECLARATIONS, DELIVERY_CHECK, PROTECTION_FILE, buildEventPolicy, buildRuleset, describePolicyChanges, describeChanges, findLiveRuleset, formatProtection, loadProtection, protectRepository, validateDeclarations } from "../scripts/repository-protection.mjs";
 
 const events = { kind: "workflow-events", workflows: [".github/workflows/delivery.yml"], events: ["pull_request_target", "workflow_dispatch"] };
@@ -149,8 +150,12 @@ describe("repository protection configuration", () => {
     const own = validateDeclarations(JSON.parse(await readFile(PROTECTION_FILE, "utf8")), "main");
     expect(own).toEqual([
       { kind: "default-branch", checks: ["Delivery tooling tests"] },
-      { kind: "workflow-events", workflows: [".github/workflows/self-delivery.yml", ".github/workflows/self-review-labels.yml"], events: ["pull_request_target", "workflow_dispatch"] },
+      { kind: "workflow-events", workflows: [".github/workflows/self-delivery.yml", ".github/workflows/self-review-labels.yml"],
+        events: ["pull_request_target", "workflow_dispatch", "pull_request_review", "workflow_run", "check_run", "check_suite", "status"] },
     ]);
+    const callerEvents = new Set((await Promise.all(own[1].workflows.map(async path =>
+      Object.keys(parse(await readFile(path, "utf8")).on)))).flat());
+    expect([...callerEvents].sort()).toEqual([...own[1].events].sort());
     expect(buildRuleset(own[0], "main").rules.some(rule => rule.type === "required_linear_history")).toBe(false);
     await expect(readFile("protection/repositories.json", "utf8")).rejects.toMatchObject({ code: "ENOENT" });
   });

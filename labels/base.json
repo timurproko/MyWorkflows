@@ -20,7 +20,7 @@
     },
     "review-approved": {
       "name": "approved",
-      "color": "1a7f37",
+      "color": "0969da",
       "description": "",
       "previousNames": [
         "Approved",
@@ -33,6 +33,12 @@
         "color": "1a7f37",
         "description": ""
       }
+    },
+    "merge-ready": {
+      "name": "ready",
+      "color": "1a7f37",
+      "description": "",
+      "previousNames": []
     },
     "review-changes-needed": {
       "name": "build",

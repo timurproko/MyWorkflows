@@ -66,9 +66,10 @@ export async function loadBaseLabels() {
 }
 
 /** Only these trusted routes are constructed by the caller; credentials come from gh's normal login or GH_TOKEN. */
-export async function labelApi(method, path, body) {
+export async function labelApi(method, path, body, token) {
   const child = run("gh", ["api", "-X", method, "-H", "X-GitHub-Api-Version: 2022-11-28", path,
-    ...(body === undefined ? [] : ["--input", "-"])], { windowsHide: true, maxBuffer: 16 * 1024 * 1024, timeout: 30_000 });
+    ...(body === undefined ? [] : ["--input", "-"])], { windowsHide: true, maxBuffer: 16 * 1024 * 1024, timeout: 30_000,
+      ...(token ? { env: { ...process.env, GH_TOKEN: token } } : {}) });
   if (body !== undefined) child.child.stdin.end(JSON.stringify(body));
   try {
     const { stdout } = await child;
@@ -121,7 +122,13 @@ export async function syncLabels({ repository, apply = false, api = labelApi, ma
     });
     let [current, ...old] = matches;
     if (referenceRepository) {
-      if (!wanted.reference) throw new Error("reference sync requires recorded label identities");
+      // Only a newly declared role may be created without an identity. Never adopt
+      // an existing same-name definition; the signed created event records its id.
+      if (!wanted.reference) {
+        if (["under-review", "review-approved", "review-changes-needed"].includes(key)) throw new Error("reference sync requires recorded label identities");
+        return { key, name: wanted.name,
+          action: current || old.some(Boolean) || referencePending ? "reference-drift" : "create" };
+      }
       const source = existing.find(label => label.id === wanted.reference.id);
       if (!source || source.node_id !== wanted.reference.nodeId || (current && current.id !== source.id)
         || (!sameMetadata(source, wanted) && (referencePending || !sameMetadata(source, wanted.reference)))) {
