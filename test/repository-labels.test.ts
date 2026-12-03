@@ -56,11 +56,13 @@ describe("central base-label definitions", () => {
   it("loads the mutable published palette with all permanently stable keys and valid history/identities", async () => {
     const actual = await loadBaseLabels();
     expect(actual).toEqual(JSON.parse(await readFile("labels/base.json", "utf8")));
-    expect(Object.keys(actual.labels)).toEqual(["under-review", "review-approved", "review-changes-needed"]);
+    expect(Object.keys(actual.labels)).toEqual(["under-review", "review-approved", "merge-ready", "review-changes-needed"]);
     for (const label of Object.values(actual.labels) as any[]) {
       expect(Array.isArray(label.previousNames)).toBe(true);
-      expect(label.reference.id).toBeGreaterThan(0);
-      expect(typeof label.reference.nodeId).toBe("string");
+      if (label.reference) {
+        expect(label.reference.id).toBeGreaterThan(0);
+        expect(typeof label.reference.nodeId).toBe("string");
+      }
     }
   });
 

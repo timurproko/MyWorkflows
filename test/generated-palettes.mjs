@@ -9,11 +9,15 @@ import { labelMetadata } from "../scripts/repository-labels.mjs";
 import { reconcileReferenceManifest } from "../scripts/reference-labels.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const bootstrap = JSON.parse(await readFile(join(root, "test/fixtures/bootstrap-labels.json"), "utf8"));
+const bootstrap = JSON.parse(await readFile(join(root, "labels/base.json"), "utf8"));
+// Synthetic identities are fixture data only; source bootstrap uses signed created events.
+for (const [index, label] of Object.values(bootstrap.labels).entries()) label.reference ??= {
+  id: 900000 + index, nodeId: `GENERATED_${index}`, ...labelMetadata(label),
+};
 const live = Object.values(bootstrap.labels).map(label => ({ ...labelMetadata(label), id: label.reference.id, node_id: label.reference.nodeId }));
 const snapshot = reconcileReferenceManifest({ manifest: bootstrap, live }).manifest;
-const edited = live.map((label, index) => ({ ...label, name: ["Reading", "Accepted", "Revise"][index],
-  color: ["123abc", "abc123", "234bcd"][index], description: `Reference description ${index}` }));
+const edited = live.map((label, index) => ({ ...label, name: ["Reading", "Accepted", "Integrate", "Revise"][index],
+  color: ["123abc", "abc123", "345cde", "234bcd"][index], description: `Reference description ${index}` }));
 const renamed = reconcileReferenceManifest({ manifest: snapshot, live: edited }).manifest;
 const variants = [["snapshot-refresh", snapshot], ["ui-rename-metadata", renamed]];
 const artifacts = join(root, ".artifacts");

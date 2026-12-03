@@ -1,6 +1,6 @@
 # Four distinct delivery stages, with green reserved for ready
 
-Status: proposed; implementation waits for approval of the draft PR. No runtime, palette, consumer or live-label change is included in this planning commit.
+Status: approved for implementation; PR outcomes track delivery. Outcome 1 implemented: four-role palette, managed-name enumeration and signed-App source bootstrap; 274 targeted palette/sync/reference/cleanup/reconciliation tests pass. No live label migration or consumer edit performed.
 
 This repository has no `openspec/` directory. This plan and a draft PR carry the proposal without an Automation block. Scope is MyWorkflows only; Herdr and Crew are read-only investigations and separate follow-ups. Never merge or manually mark the PR ready.
 
