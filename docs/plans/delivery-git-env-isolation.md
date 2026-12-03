@@ -4,7 +4,7 @@
 
 Prevent the shared workflow's self-update from selecting a caller repository through inherited Git environment variables. Every managed-checkout Git subprocess must use an isolated repository-local environment, and every hard reset must first establish the managed checkout's canonical worktree and metadata identity.
 
-This repository has no `openspec/` directory. This file is the plan; its draft PR omits Automation. Implementation requires explicit plan approval. Do not mark the PR ready, arm auto-merge or merge.
+This repository has no `openspec/` directory. This file is the approved plan; its draft PR omits Automation. The maintainer explicitly approved implementation, and all four outcomes below are delivered. Do not mark the PR ready, arm auto-merge or merge.
 
 ## Confirmed failure
 
@@ -36,7 +36,7 @@ The read-only investigation records occurrences on November 26, November 30 and 
 - Add the required end-to-end case in `test/managed-copy.test.ts`: a disposable adopter repository pushes to a disposable remote through a real `pre-push` hook running the copied template and real delivery bootstrap. Give it an isolated `HOME`/`USERPROFILE`, a disposable managed checkout/upstream, foreign hook-style Git selectors and an expired fixture `FETCH_HEAD` stamp. Use local origins only; no real-home access, production installation or external network is needed.
 - Assert the push/bootstrap path runs the due managed update, installs only its own upstream, and leaves caller local branch, refs, index and working tree unchanged. The receiving disposable push remote may gain the intentionally pushed commit; that expected effect is distinct from forbidden caller mutation. Cover relative and absolute selector behavior across the direct-child and hook cases. Keep existing template skip/offline controls.
 
-### 4. Shared guidance explains safe managed-home invocation and rollout
+### 4. Shared guidance explains safe managed-home invocation and rollout (implemented)
 
 - Correct the `~/.workflow` paragraph in `skills/change-delivery/SKILL.md`, not its installed user-level copy. Retain the legitimate shared checkout location and hourly-update behavior; explain that invoking delivery can update it and hook/cross-repository callers must clear repository-local Git variables while retaining authentication settings.
 - Document the central isolation and reset-identity boundary, disposable integration-test setup and template rollout in the existing managed-copy/bootstrap guidance in `README.md` as needed. A CLI-home variable is an input tool location, not an adopter output destination; relocating production home is not a workaround.
@@ -54,4 +54,4 @@ The read-only investigation records occurrences on November 26, November 30 and 
 
 Work only in `C:/Users/tprokopiev/.treehouse/MyWorkflows-a72bb3/1/MyWorkflows` on `fix/delivery-git-env-isolation`. Publish through the repository's normal checked draft-PR flow. Use `WORKFLOW_BOOTSTRAP_SKIP=1` for every push while the defect is unfixed, and verify local branch HEAD and the remote branch head equal the intended commit after each push. Read default-head health once before the final push and report the exact snapshot without polling CI.
 
-Publish this plan alone with all four PR Implementation outcomes unchecked, write the plan report and stop for approval. After approval, implement and tick those same outcomes in order; no scope expansion or real-home reproduction is authorized.
+The plan was published alone with all four outcomes unchecked in PR #54, then explicitly approved. Implementation delivered and ticked those outcomes in order. All regression fixtures used disposable homes and repositories; no scope expansion, real-home reproduction or cleanup was performed. Central protection still requires deployment through the normal managed update, and adopters must copy the corrected template separately. Report the pushed implementation without waiting for CI or bot readiness.
