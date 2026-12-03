@@ -82,18 +82,21 @@ export function nativeReviewState(reviews) {
 }
 
 /** Crew's review -> Build verdict is blocking; plain work after approval is not.
- * A new review/approval resolves this stage, and reopening retires the lifecycle.
+ * Only a decisive approval resolves it; reopening retires the lifecycle.
  * Ignore our own stage churn so a CI-generated Build is never a review verdict.
  */
 export function labelReviewState({ events, manifest, botLogin }) {
-  const stages = [];
+  let previous, changesRequested = false;
   for (const event of events.filter(validOrder).sort(later)) {
-    if (event.event === "reopened") { stages.length = 0; continue; }
+    if (event.event === "reopened") { previous = undefined; changesRequested = false; continue; }
     if (event.event !== "labeled" || event.actor?.login === botLogin) continue;
     const role = ["under-review", "review-approved", "review-changes-needed"].find(key => roleNames(manifest, key).includes(event.label?.name));
-    if (role && stages.at(-1) !== role) stages.push(role);
+    if (!role) continue;
+    if (role === "review-approved") changesRequested = false;
+    else if (role === "review-changes-needed" && previous === "under-review") changesRequested = true;
+    previous = role;
   }
-  return { changesRequested: stages.at(-1) === "review-changes-needed" && stages.at(-2) === "under-review" };
+  return { changesRequested };
 }
 
 /** Pure approval selection. Bot-generated stage churn must not mint a new approval. */

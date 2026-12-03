@@ -130,10 +130,9 @@ export async function reconcileReadyLabel({ repository, number, event, api = lab
     // Prior-lifecycle evidence must not resurrect on reopen, even at the same SHA.
     const reopened = events.filter(value => value.event === "reopened");
     const approval = selectApproval({ records: allowedRecords, reviews: allowedReviews, events, manifest, botLogin });
-    const latestReopen = reopened.filter(validOrder).sort(later).at(-1);
     const labelState = labelReviewState({ events, manifest, botLogin });
-    const changesRequested = (labelState.changesRequested && !approval) || nativeReviewState(allowedReviews).some(review => review.state === "CHANGES_REQUESTED"
-      && (!latestReopen || Date.parse(review.submitted_at) > Date.parse(latestReopen.created_at)));
+    const changesRequested = (labelState.changesRequested && !approval)
+      || nativeReviewState(allowedReviews).some(review => review.state === "CHANGES_REQUESTED");
     return { events, changesRequested, approval: approval && !reopened.some(value => !validOrder(value) || Date.parse(value.created_at) >= Date.parse(approval.at)) ? approval : null };
   }
   async function snapshot(capture = false) {

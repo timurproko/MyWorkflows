@@ -191,6 +191,9 @@ describe("head-bound readiness", () => {
     expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed" });
     f.pull.head.sha = next; f.runs[0].head_sha = next;
     expect(await f.reconcile({ event: { action: "synchronize" } })).toMatchObject({ disposition: "review-changes-needed" });
+    // Starting (or abandoning) another review does not resolve blocking findings.
+    f.events.push({ id: 150, event: "labeled", actor: { login: "owner" }, created_at: "2026-12-03T11:30:00Z", label: { name: f.name("under-review") } });
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed" });
     f.reviews.push({ id: 200, state: "APPROVED", submitted_at: "2026-12-03T12:00:00Z", commit_id: next, user: { login: "owner" } });
     expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "merge-ready" });
   });
@@ -202,6 +205,8 @@ describe("head-bound readiness", () => {
     f.reviews.push({ id: 201, state: "COMMENTED", submitted_at: "2026-12-03T11:00:00Z", commit_id: next, user: { login: "reviewer" } },
       { id: 202, state: "APPROVED", submitted_at: "2026-12-03T12:00:00Z", commit_id: next, user: { login: "another" } });
     expect(await f.reconcile({ event: { action: "synchronize" } })).toMatchObject({ disposition: "review-changes-needed" });
+    f.events.push({ id: 250, event: "reopened", created_at: "2026-12-03T12:30:00Z" });
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed" });
     f.reviews.push({ id: 203, state: "APPROVED", submitted_at: "2026-12-03T13:00:00Z", commit_id: next, user: { login: "reviewer" } });
     expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "merge-ready" });
   });
