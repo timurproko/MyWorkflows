@@ -7,7 +7,7 @@ import { parseImplementation } from "./openspec-archive-policy.mjs";
 import { parseImplementationProgress } from "./openspec-acceptance-checklist.mjs";
 import { fastMergeReport } from "./delivery-diagnostics.mjs";
 import { proveCleanMerge } from "./ready-label-git.mjs";
-import { READY_RECORD, SHA, coveredApproval, later, requiredChecksGreen, roleNames, selectApproval, nativeReviewState, labelReviewState, validOrder } from "./ready-label-policy.mjs";
+import { READY_RECORD, SHA, coveredApproval, later, requiredChecksGreen, roleNames, selectApproval, reviewBlockers, validOrder } from "./ready-label-policy.mjs";
 
 export async function deliverable(reader, pull) {
   const progress = parseImplementationProgress(pull.body ?? "");
@@ -130,9 +130,7 @@ export async function reconcileReadyLabel({ repository, number, event, api = lab
     // Prior-lifecycle evidence must not resurrect on reopen, even at the same SHA.
     const reopened = events.filter(value => value.event === "reopened");
     const approval = selectApproval({ records: allowedRecords, reviews: allowedReviews, events, manifest, botLogin });
-    const labelState = labelReviewState({ events, manifest, botLogin });
-    const changesRequested = (labelState.changesRequested && !approval)
-      || nativeReviewState(allowedReviews).some(review => review.state === "CHANGES_REQUESTED");
+    const { changesRequested } = reviewBlockers({ events, reviews: allowedReviews, manifest, botLogin });
     return { events, changesRequested, approval: approval && !reopened.some(value => !validOrder(value) || Date.parse(value.created_at) >= Date.parse(approval.at)) ? approval : null };
   }
   async function snapshot(capture = false) {

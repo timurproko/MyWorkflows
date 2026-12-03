@@ -205,6 +205,39 @@ describe("head-bound readiness", () => {
     f.reviews.push({ id: 200, state: "APPROVED", submitted_at: "2026-12-03T12:00:00Z", commit_id: next, user: { login: "owner" } });
     expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "merge-ready" });
   });
+  it.each(["native", "crew"])("%s resolution remains resolved after ordinary rework invalidates approval coverage", async source => {
+    const f = await fixture(); f.events.splice(0); f.labels.splice(0);
+    const label = (id, name, hour, actor = "owner") => f.events.push({ id, event: "labeled", actor: { login: actor }, created_at: `2026-12-03T${hour}:00:00Z`, label: { name: f.name(name) } });
+    if (source === "native") {
+      label(100, "under-review", "10"); label(101, "review-changes-needed", "11");
+    } else {
+      f.reviews.push({ id: 200, state: "CHANGES_REQUESTED", submitted_at: "2026-12-03T11:00:00Z", commit_id: head, user: { login: "owner" } });
+    }
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed", reason: "outstanding changes requested" });
+    if (source === "native") {
+      f.reviews.push({ id: 201, state: "APPROVED", submitted_at: "2026-12-03T12:00:00Z", commit_id: head, user: { login: "owner" } });
+    } else {
+      label(102, "review-approved", "12");
+      f.event.pull_request.updated_at = "2026-12-03T12:00:00Z";
+    }
+    expect(await f.reconcile({ event: source === "crew" ? f.event : undefined })).toMatchObject({ disposition: "merge-ready" });
+    const recordCount = f.comments.length;
+    label(103, "review-changes-needed", "13");
+    f.options.validateDelivery.mockResolvedValue(false);
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed", reason: "incomplete delivery" });
+    f.options.validateDelivery.mockResolvedValue(true);
+    // Same head, green CI, no covering approval: historical resolution survives rework.
+    f.events.reverse(); f.reviews.reverse();
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "merge-ready" });
+    f.runs[0].status = "queued";
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed", reason: "required CI not green" });
+    f.pull.head.sha = next; f.runs[0].head_sha = next; f.runs[0].status = "completed";
+    expect(await f.reconcile({ event: { action: "synchronize" } })).toMatchObject({ disposition: "merge-ready" });
+    expect(f.comments).toHaveLength(recordCount); // Never invent a new approval for the rework.
+    // A genuinely new request is not hidden by the historical resolution.
+    f.reviews.push({ id: 202, state: "CHANGES_REQUESTED", submitted_at: "2026-12-03T14:00:00Z", commit_id: next, user: { login: "owner" } });
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed", reason: "outstanding changes requested" });
+  });
   it("a native change request survives pushes, comment-only reviews and another author's approval", async () => {
     const f = await fixture();
     f.reviews.push({ id: 200, state: "CHANGES_REQUESTED", submitted_at: at, commit_id: head, user: { login: "reviewer" } });
@@ -213,6 +246,8 @@ describe("head-bound readiness", () => {
     f.reviews.push({ id: 201, state: "COMMENTED", submitted_at: "2026-12-03T11:00:00Z", commit_id: next, user: { login: "reviewer" } },
       { id: 202, state: "APPROVED", submitted_at: "2026-12-03T12:00:00Z", commit_id: next, user: { login: "another" } });
     expect(await f.reconcile({ event: { action: "synchronize" } })).toMatchObject({ disposition: "review-changes-needed" });
+    f.events.push({ id: 240, event: "labeled", created_at: "2026-12-03T12:15:00Z", actor: { login: "another" }, label: { name: f.name("review-approved") } });
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed" });
     f.events.push({ id: 250, event: "reopened", created_at: "2026-12-03T12:30:00Z" });
     expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed" });
     f.reviews.push({ id: 203, state: "APPROVED", submitted_at: "2026-12-03T13:00:00Z", commit_id: next, user: { login: "reviewer" } });
