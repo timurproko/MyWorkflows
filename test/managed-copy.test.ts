@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, readlink, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -43,7 +43,7 @@ function managedChild(home: string, env: NodeJS.ProcessEnv, action: "ensure" | "
     console.log(await ${action === "ensure" ? `ensureManagedCopy({ home, url: ${JSON.stringify(url)} })`
       : "refreshManagedCopy({ home, root: managedRoot(home), force: true, refreshSkills: async () => [] })"});`;
   return execFileSync(process.execPath, ["--input-type=module", "--eval", code], {
-    cwd: home, encoding: "utf8", timeout: 30_000,
+    cwd: home, encoding: "utf8", stdio: "pipe", timeout: 30_000,
     env: { ...process.env, HOME: home, USERPROFILE: home, ...env },
   });
 }
@@ -71,12 +71,13 @@ async function foreignRepository(root: string) {
   return { foreign, foreignOrigin: origin };
 }
 
-async function workingTree(root: string, prefix = ""): Promise<Record<string, string>> {
+async function workingTree(root: string, prefix = "", includeGit = false): Promise<Record<string, string>> {
   const files: Record<string, string> = {};
   for (const entry of await readdir(join(root, prefix), { withFileTypes: true })) {
-    if (!prefix && entry.name === ".git") continue;
+    if (!prefix && entry.name === ".git" && !includeGit) continue;
     const path = join(prefix, entry.name);
-    if (entry.isDirectory()) Object.assign(files, await workingTree(root, path));
+    if (entry.isSymbolicLink()) files[path] = `link:${await readlink(join(root, path))}`;
+    else if (entry.isDirectory()) Object.assign(files, await workingTree(root, path, includeGit));
     else files[path] = (await readFile(join(root, path))).toString("base64");
   }
   return files;
@@ -158,6 +159,77 @@ describe("managed copy", () => {
     expect(await snapshot(foreign)).toEqual(before);
     expect(await snapshot(foreignOrigin)).toEqual(originBefore);
   }, 30_000);
+
+  it.each(["foreign gitfile", "foreign metadata link", "foreign worktree", "foreign common dir", "missing metadata"])(
+    "refuses ensure and refresh without fetching/resetting when identity has %s", async kind => {
+      const { root, origin, home } = await upstream();
+      const { foreign } = await foreignRepository(root);
+      await ensureManagedCopy({ home, url: origin });
+      const managed = managedRoot(home);
+      const metadata = join(managed, ".git");
+      const saved = join(root, "managed-metadata");
+      if (["foreign gitfile", "foreign metadata link", "missing metadata"].includes(kind)) {
+        await rename(metadata, saved);
+        if (kind === "foreign gitfile") {
+          await writeFile(metadata, `gitdir: ${join(foreign, ".git").replaceAll("\\", "/")}\n`);
+          // This is the dangerous false-positive: the worktree looks right but the metadata is foreign.
+          expect(resolve(git(managed, "rev-parse", "--show-toplevel").trim())).toBe(resolve(managed));
+          expect(resolve(git(managed, "rev-parse", "--absolute-git-dir").trim())).toBe(resolve(foreign, ".git"));
+        } else if (kind === "foreign metadata link") await symlink(join(foreign, ".git"), metadata, "junction");
+      } else if (kind === "foreign worktree") git(managed, "config", "core.worktree", foreign);
+      else await writeFile(join(metadata, "commondir"), join(foreign, ".git").replaceAll("\\", "/") + "\n");
+
+      const before = await workingTree(managed, "", true);
+      const foreignBefore = await workingTree(foreign, "", true);
+      const savedBefore = existsSync(saved) ? await workingTree(saved, "", true) : null;
+      const trace = join(root, "git-trace.log");
+      expect(() => managedChild(home, { GIT_TRACE: trace }, "ensure", origin)).toThrow();
+      expect(managedChild(home, { GIT_TRACE: trace }, "refresh")).toContain("shared workflow not updated:");
+      const commands = await readFile(trace, "utf8").catch(() => "");
+      expect(commands).not.toMatch(/built-in: git (?:fetch|reset)\b/);
+      expect(await workingTree(managed, "", true)).toEqual(before);
+      expect(await workingTree(foreign, "", true)).toEqual(foreignBefore);
+      if (savedBefore) expect(await workingTree(saved, "", true)).toEqual(savedBefore);
+    }, 30_000,
+  );
+
+  it("rechecks identity after fetch and refuses a newly redirected worktree before reset", async () => {
+    const { root, origin, home } = await upstream();
+    const { foreign } = await foreignRepository(root);
+    await ensureManagedCopy({ home, url: origin });
+    const managed = managedRoot(home);
+    const before = await snapshot(managed);
+    const foreignBefore = await snapshot(foreign);
+    await publish(origin, "name: change-delivery\nnew upstream\n");
+    const calls: string[][] = [];
+    const realGit = async (cwd: string, args: string[]) => {
+      calls.push(args);
+      const result = git(cwd, ...args);
+      if (args[0] === "fetch") git(managed, "config", "core.worktree", foreign);
+      return result;
+    };
+    await expect(ensureManagedCopy({ home, url: origin, git: realGit })).rejects.toThrow("identity mismatch");
+    expect(calls.filter(args => args[0] === "fetch")).toHaveLength(1);
+    expect(calls.filter(args => args[0] === "rev-parse")).toHaveLength(2);
+    expect(calls.some(args => args[0] === "reset")).toBe(false);
+    git(managed, "config", "--unset", "core.worktree");
+    const after = await snapshot(managed);
+    expect(after.head).toBe(before.head);
+    expect(after.branch).toBe(before.branch);
+    expect(after.index).toBe(before.index);
+    expect(after.files).toEqual(before.files);
+    expect(await snapshot(foreign)).toEqual(foreignBefore);
+  });
+
+  it("accepts canonical managed paths through a home directory alias", async () => {
+    const { root, origin, home } = await upstream();
+    await ensureManagedCopy({ home, url: origin });
+    const alias = join(root, "home-alias");
+    await symlink(home, alias, "junction");
+    await publish(origin, "name: change-delivery\nupdated through alias\n");
+    expect(await ensureManagedCopy({ home: alias, url: origin })).toContain("updated");
+    expect(git(managedRoot(home), "rev-parse", "HEAD")).toBe(git(origin, "rev-parse", "HEAD"));
+  });
 
   it("downloads once, then fast-forwards, and the linked skill follows", async () => {
     const { origin, home } = await upstream();

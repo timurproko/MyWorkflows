@@ -22,7 +22,7 @@ The read-only investigation records occurrences on November 26, November 30 and 
 - Extend `test/managed-copy.test.ts` with real-child-Git disposable managed/upstream and foreign repository fixtures. Cover initial clone and both update entry points with absolute and relative `GIT_DIR`, explicit `GIT_WORK_TREE`, foreign index/common-dir, object/alternate/shallow and config-injection contamination, including indexed config entries. Exercise combinations as well as individual selectors.
 - For every successful update case, assert the managed checkout receives exactly its own upstream content/HEAD. Snapshot the foreign symbolic branch and HEAD, all refs, index bytes, tracked/untracked working-tree bytes and status before/after; include staged and unstaged foreign edits and a local commit ahead of upstream so an accidental reset cannot pass unnoticed. Assert those snapshots remain unchanged and transport settings survive sanitization.
 
-### 2. Hard reset requires the managed checkout's own canonical identity
+### 2. Hard reset requires the managed checkout's own canonical identity (implemented)
 
 - Before any reset, resolve the intended managed root and its own `.git` directory canonically. With the sanitized environment, obtain both Git's canonical worktree identity and its actual absolute metadata directory; check the common directory too so metadata redirection cannot select foreign state.
 - Require the worktree to be the canonical managed root and metadata/common directory to be that standalone managed clone's own `.git`. Reject foreign gitfiles, redirected/symlinked metadata and worktree configuration mismatches instead of trusting `cwd` or `--show-toplevel` alone. Preserve legitimate canonical path handling on Windows.
