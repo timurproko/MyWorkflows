@@ -1,7 +1,7 @@
 # Delivery labels
 
 For green Ready, the approval-evidence model, exact caller YAML for every adopter and pre-adoption behavior,
-see [Ready rollout](ready-label-rollout.md). Ready is complete delivery plus successful required CI, with or without review; lime Approved is covered approval while readiness conditions remain unmet. This page retains the definition/reference/cleanup contracts.
+see [Ready rollout](ready-label-rollout.md). Ready is complete delivery plus successful required CI, with or without review; lime Approved is covered approval while readiness conditions remain unmet. Positively zero required contexts instead require nonempty successful latest head checks/statuses, excluding only the provenance-verified running evaluator check; unknown is never zero. The same guide documents queued approval-capture deferral, Review precedence, exact App restoration coverage and full-run recomputation without a push. This page retains the definition/reference/cleanup contracts.
 
 ## Published palette and stable keys
 

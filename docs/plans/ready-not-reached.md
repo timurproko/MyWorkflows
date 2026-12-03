@@ -60,7 +60,7 @@ Implemented: active Review precedes old veto display; uncaptured external Approv
 - Prevent unrelated queued events from destructively replacing a fresh external Approved verdict while its exact immutable-head capture is still pending. Capture trusted Approved webhook evidence independently of slow readiness queue work, or explicitly defer conflicting recomputation until that event's capture is available. Never infer an approved head from a current label or issue-event timestamp; no historical naked-label backfill. Implementation must test the actual queue order and record delay, not just already-recorded approvals.
 - Preserve immutable source-event approval across the App's generated stage churn and replayed own-label events; assert no second record, revocation, Build detour or false approval is introduced.
 - Extend the narrow allowed descendant recognizer to the shared finalizer's exact restore-for-refinalization operation, using approved-snapshot change/capability paths, expected rename/deletion semantics, App author and committer, parent/head ancestry, and real clean-merge tree proof. Bot authorship or a matching subject alone is insufficient. Product edits, unrelated paths, forged actors, human commits, conflicting/manual merge trees and unknown evidence must still revoke/defer coverage.
-- Exercise restore, clean merge and refinalize as intermediate and final snapshots, including approval recorded before or during this sequence. Independently prove the real merge tree in implementation; the planning replay deliberately assumed that proof to isolate the restoration rejection and does not certify the merge.
+- Exercise restore, clean merge and refinalize as intermediate and final snapshots, including approval recorded before or during this sequence. The implementation's independent real merge-tree recomputation equals the published tree; the earlier planning replay deliberately assumed that proof only to isolate the restoration rejection.
 - Add diagnostic reasons separating missing/pending approval capture and rejected descendant coverage from protection/check blockers; the current generic CI/protection reason hides why the stage is Build rather than Approved.
 
 ### 4. Repositories without required contexts have an explicit conservative readiness policy
@@ -74,6 +74,8 @@ Approved by the coordinator, including both refinements below. Implemented: none
 - Document the no-required-checks contract and its limits rather than silently injecting built-in desired contexts into the effective requirement set.
 
 ### 5. Adopters and no-push recomputation are documented without live mutations
+
+Implemented: README, readiness/label guidance and the shared delivery skill describe effective discovery, zero-context policy, self-check provenance, stage stability and full-run recovery. The dated adopter audit and the fact that xrbuild#117 is already merged remain explicit; no live settings, labels, reruns or dispatches were changed.
 
 Read-only adopter snapshot:
 
