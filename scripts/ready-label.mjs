@@ -135,14 +135,16 @@ export async function reconcileReadyLabel({ repository, number, event, api = lab
     const covered = proof.approval && await coveredApproval({ pull, approvedHead: proof.approval.head, get, pages, appSlug, proveCleanMerge: cleanMerge });
     // A competing queued event cannot bind a fresh label to a head. Preserve the
     // external assignment, without certifying it, until its immutable webhook is
-    // captured. An actual later push still invalidates it; never backfill history.
-    const pendingCapture = !proof.approval && !pushedAfterReview && latestStage
+    // captured. Track that source event independently of an older selected
+    // approval, which can remain recorded after an uncovered human push.
+    // An actual later push still invalidates it; never backfill history.
+    const pendingCapture = !pushedAfterReview && latestStage
       && roleNames(manifest, "review-approved").includes(latestStage.label.name)
       && assigned.some(name => roleNames(manifest, "review-approved").includes(name))
       && !proof.recordedIds.includes(latestStage.id)
       && !proof.events.some(value => value.event === "reopened" && Date.parse(value.created_at) >= Date.parse(latestStage.created_at))
       && await authorized(latestStage.actor?.login);
-    const approvalOnly = reason => pendingCapture
+    const approvalOnly = reason => pendingCapture && !covered
       ? { pull, stage: null, deferred: true, reason: "awaiting immutable approval webhook capture; no head inferred", proof }
       : { pull, stage: covered ? "review-approved" : "review-changes-needed",
         reason: `${reason}${proof.approval && !covered ? "; approval does not cover current head (unproven delivery descendant)" : ""}`, proof };
