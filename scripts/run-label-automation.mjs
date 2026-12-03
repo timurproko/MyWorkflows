@@ -51,7 +51,9 @@ export async function runLabelAutomation({ environment = process.env, api = labe
     if (event.action === "labeled") await reconcileReviewLabels({ repository, event, api, manifest });
     const result = await reconcileReadyLabel({ repository, number, event, api, readApi, manifest,
       botLogin, appSlug: environment.LABELS_APP_SLUG, enabled: environment.DELIVERY_LABELS_ENABLED });
-    report(`Managed readiness PR #${number}: ${result.disposition}${result.reason ? ` (${result.reason})` : ""}.`);
+    // Context names and API-derived reasons are untrusted data, never new log lines/commands.
+    const reason = result.reason && JSON.stringify(result.reason).slice(1, -1).slice(0, 1800);
+    report(`Managed readiness PR #${number}: ${result.disposition}${reason ? ` (${reason})` : ""}.`);
     return result;
   }
   if (operation === "sweep") {

@@ -44,6 +44,8 @@ Implemented: independent effective discovery resolves classic REST uncertainty t
 
 ### 2. Readiness reports the exact unmet protection, target or check condition
 
+Implemented: shared strict decision/blocker results identify contexts and App pins; target/protection reasons are distinct, and runner logs escape/bound untrusted text.
+
 - Replace the combined unknown/non-default message with distinct default-target and protection-discovery reasons, including bounded endpoint/status details without credentials.
 - Name each blocking required context, its expected App when pinned, and whether it is missing, pending or completed unsuccessfully; distinguish wrong-head and wrong-App evidence where applicable.
 - Reuse the same check decision for the verdict and explanation so logs cannot contradict readiness. Keep deterministic ordering, bounded output and Actions annotation safety.

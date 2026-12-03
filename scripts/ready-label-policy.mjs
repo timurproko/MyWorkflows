@@ -7,22 +7,35 @@ export const order = value => [Date.parse(value.at ?? value.created_at ?? value.
 export const later = (a, b) => order(a)[0] - order(b)[0] || order(a)[1] - order(b)[1];
 export const validOrder = value => Number.isSafeInteger(value.id) && value.id > 0 && Number.isFinite(order(value)[0]);
 
-/** No display name is an approval, and no display rollup defines required checks. */
-export function requiredChecksGreen(requirements, runs, statuses) {
-  if (!requirements.length) return false;
-  return requirements.every(({ context, integration_id }) => {
+/** One decision supplies both certification and diagnostics; no display rollup is evidence. */
+export function requiredChecksResult(requirements, runs, statuses) {
+  const blockers = [];
+  for (const { context, integration_id } of requirements) {
+    const pinned = integration_id != null && integration_id !== -1;
+    const label = `required context ${JSON.stringify(context)}${pinned ? ` (App ${integration_id})` : ""}`;
     const candidates = [
-      ...runs.filter(run => run.name === context && (integration_id == null || integration_id === -1 || run.app?.id === integration_id))
-        .map(run => ({ source: `check:${run.app?.id ?? "unknown"}`, id: run.id, at: run.started_at ?? run.created_at, ok: run.status === "completed" && run.conclusion === "success" })),
-      // Legacy statuses do not prove an integration pin.
-      ...(integration_id == null || integration_id === -1 ? statuses.filter(status => status.context === context)
-        .map(status => ({ source: "status", id: status.id, at: status.created_at, ok: status.state === "success" })) : []),
+      ...runs.filter(run => run.name === context && (!pinned || run.app?.id === integration_id))
+        .map(run => ({ source: `check:${run.app?.id ?? "unknown"}`, id: run.id, at: run.started_at ?? run.created_at,
+          ok: run.status === "completed" && run.conclusion === "success",
+          reason: run.status !== "completed" ? `pending (${run.status})` : `non-success (${run.conclusion ?? "unknown"})` })),
+      // Legacy statuses cannot prove an integration pin.
+      ...(!pinned ? statuses.filter(status => status.context === context)
+        .map(status => ({ source: "status", id: status.id, at: status.created_at, ok: status.state === "success",
+          reason: status.state === "pending" ? "pending (status)" : `non-success (${status.state})` })) : []),
     ];
-    if (!candidates.length || candidates.some(item => !validOrder(item))) return false;
-    // A check run and legacy status with the same required name both gate it.
-    const sources = [...new Set(candidates.map(item => item.source))];
-    return sources.every(source => candidates.filter(item => item.source === source).sort(later).at(-1).ok);
-  });
+    if (!candidates.length) {
+      blockers.push(`${label}: missing${pinned && runs.some(run => run.name === context) ? " (wrong App)" : ""}`);
+    } else if (candidates.some(item => !validOrder(item))) blockers.push(`${label}: invalid attempt identity/order`);
+    else for (const source of [...new Set(candidates.map(item => item.source))].sort()) {
+      const latest = candidates.filter(item => item.source === source).sort(later).at(-1);
+      if (!latest.ok) blockers.push(`${label}: ${latest.reason} [${source}]`);
+    }
+  }
+  if (!requirements.length) blockers.push("no required contexts");
+  return { green: blockers.length === 0, blockers };
+}
+export function requiredChecksGreen(requirements, runs, statuses) {
+  return requiredChecksResult(requirements, runs, statuses).green;
 }
 
 /** Retain the approved first-parent lineage; never exempt human tests/docs. */

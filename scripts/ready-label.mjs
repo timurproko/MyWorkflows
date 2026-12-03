@@ -8,7 +8,7 @@ import { parseImplementationProgress } from "./openspec-acceptance-checklist.mjs
 import { readinessProtection } from "./ready-label-protection.mjs";
 export { readinessProtection } from "./ready-label-protection.mjs";
 import { proveCleanMerge } from "./ready-label-git.mjs";
-import { READY_RECORD, SHA, coveredApproval, later, requiredChecksGreen, roleNames, selectApproval, reviewBlockers, validOrder } from "./ready-label-policy.mjs";
+import { READY_RECORD, SHA, coveredApproval, later, requiredChecksResult, roleNames, selectApproval, reviewBlockers, validOrder } from "./ready-label-policy.mjs";
 
 export async function deliverable(reader, pull) {
   const progress = parseImplementationProgress(pull.body ?? "");
@@ -130,9 +130,12 @@ export async function reconcileReadyLabel({ repository, number, event, api = lab
     }
     const covered = proof.approval && await coveredApproval({ pull, approvedHead: proof.approval.head, get, pages, appSlug, proveCleanMerge: cleanMerge });
     const approvalOnly = reason => ({ pull, stage: covered ? "review-approved" : "review-changes-needed", reason, proof });
-    if (pull.draft || pull.head?.repo?.full_name !== repository || pull.mergeable === false) return approvalOnly("draft, fork or conflict");
+    if (pull.draft) return approvalOnly("draft pull request");
+    if (pull.head?.repo?.full_name !== repository) return approvalOnly("fork head");
+    if (pull.mergeable === false) return approvalOnly("merge conflict");
     const rules = await protection({ repository, get: path => readApi("GET", path.replace(/^\//, "")), readApi });
-    if (rules.status === "unknown" || rules.unknown?.length || rules.branch !== pull.base.ref) return approvalOnly("required checks unknown or non-default target");
+    if (rules.status === "unknown" || rules.unknown?.length) return approvalOnly(`protection unknown: ${rules.unknown?.join("; ") || "discovery incomplete"}`);
+    if (rules.branch !== pull.base.ref) return approvalOnly(`non-default target ${JSON.stringify(pull.base.ref)}; default is ${JSON.stringify(rules.branch)}`);
     const requirements = [...rules.requiredChecks];
     if (event?.workflow_run) {
       const id = event.workflow_run.id;
@@ -143,11 +146,13 @@ export async function reconcileReadyLabel({ repository, number, event, api = lab
       }
       // A requested rerun can precede registration of its new check attempts.
       // Re-read the run, so a delayed pending webhook cannot block completed CI.
-      if (run.status !== "completed") return approvalOnly("required workflow not completed");
+      if (run.status !== "completed") return approvalOnly(`event workflow run ${id} pending (${run.status})`);
     }
     const runs = await pages(`/commits/${pull.head.sha}/check-runs?filter=all`, "check_runs");
     const statuses = await pages(`/commits/${pull.head.sha}/statuses`);
-    if (runs.some(run => run.head_sha !== pull.head.sha) || !requiredChecksGreen(requirements, runs, statuses)) return approvalOnly("required CI not green");
+    if (runs.some(run => run.head_sha !== pull.head.sha)) return approvalOnly("check evidence head differs from current head");
+    const ci = requiredChecksResult(requirements, runs, statuses);
+    if (!ci.green) return approvalOnly(ci.blockers.join("; "));
     const reader = archiveReaderFromGet(repository, path => readApi("GET", path.replace(/^\//, "")));
     if (!await validateDelivery(reader, pull)) return approvalOnly("incomplete delivery");
     return { pull, stage: "merge-ready", reason: "complete delivery and required CI green", proof };
