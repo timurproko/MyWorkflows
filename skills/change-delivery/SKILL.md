@@ -188,9 +188,10 @@ or caller migration is needed.
    and one command the maintainer can run. Plan handoff still stops for approval.
 3. **One combined fix round:** collect CI failures and review findings together, fix the blocking items in the
    same PR, run only the relevant tests and push once. Do not weaken tests or checks. Keep one concern per PR.
-4. **Approval and readiness:** blue Approved means covered head-bound code-review approval. Green Ready means
-   the review approved that commit and CI is green on that same commit, with complete non-draft delivery.
-   Pending CI or uncovered earlier approval is not Ready. Required checks independently block merge.
+4. **Approval and readiness:** lime Approved means covered head-bound code-review approval while readiness conditions remain unmet, even with pending/failing CI.
+   Green Ready is the single end state: complete non-draft delivery and successful required checks on the current head, with or without review.
+   Covered Approved becomes Ready when those conditions hold. Unresolved changes requested vetoes both; active Review takes precedence.
+   A required rerun/failure drops Ready to Approved if still covered, otherwise Build. Required checks independently block merge.
 
 Reviewers inspect the exact pushed commit, run only relevant tests and state what was checked. Mark every
 finding **BLOCKING** or **FOLLOW-UP**. Only blocking findings cause another round; follow-ups are recorded for
@@ -211,7 +212,7 @@ trimming). Unset, empty, `true` and any other value remain enabled. Do not creat
 | Key | Name | Color | Previous names |
 | --- | --- | --- | --- |
 | `under-review` | review | `840479` | Review, 🤖 Review, 🤖 Under review |
-| `review-approved` | approved | `0969da` | Approved, 🤖 Approved |
+| `review-approved` | approved | `7a9a01` | Approved, 🤖 Approved |
 | `merge-ready` | ready | `1a7f37` | none |
 | `review-changes-needed` | build | `9a6700` | Build, 🤖 Build, 🤖 Rework, 🤖 Changes needed |
 
@@ -241,7 +242,8 @@ Do not run it or any live label apply/prune without separate named-repository au
   On `APPROVE`, add current `review-approved` for covered head-bound review approval even while CI is pending.
   The advisory readiness evaluator captures the fresh Approved webhook's immutable head SHA, or native review
   commit_id, and uses `merge-ready` only with complete non-draft delivery and successful required checks.
-  Uncovered pushes, drafts, open outcomes, red/pending/missing/skipped/neutral required CI never grant Ready.
+  Ready needs no approval: an uncovered finished head can qualify with green CI. Drafts, open outcomes, red/pending/missing/skipped/neutral/cancelled required CI never grant Ready.
+  Outstanding changes requested blocks both Approved and Ready; comments do not resolve it. A Review-to-Build sequence is Crew's blocking verdict, unlike plain rework Build after Approved. Own generated stage churn never creates or revokes approval.
   Clear current/historical review-in-progress and opposite-verdict assignments. On
   `CHANGES NEEDED` for blocking findings, clear competing roles and add current `review-changes-needed` (Build).
   FOLLOW-UP findings alone do not trigger another round.
@@ -254,8 +256,8 @@ Do not run it or any live label apply/prune without separate named-repository au
 - All four labels are advisory, never required checks or merge gates; absence is not approval. A retained
   verdict does not guarantee later commits were reviewed. Closed/merged cleanup removes all four managed roles'
   current/historical assignments, including Approved and Ready aliases. No verdict is added;
-  unrelated labels remain untouched. A reopened PR waits until the next review sets one;
-  removed assignments are not restored.
+  unrelated labels remain untouched. Reopening never restores old approval/assignments;
+  fresh complete delivery and successful checks may compute unreviewed Ready.
   Retain crew PR #7's lifecycle limits: no lease, heartbeat, timed crash expiry or automatic historical sweep. A lost runner
   may leave an open PR labeled until recovery or a person clears it. Crew integration is separate work in crew.
 - Consumer sync renames an existing previous-name definition with PATCH `new_name`, preserving assignments.
@@ -278,9 +280,10 @@ Ignore `unlabeled` events entirely when choosing the survivor. One assigned name
 two or more missing additions fail closed with a warning and no writes. Do not borrow another alias's history.
 Its exclusivity subroutine only removes conflicting managed assignments, never adds/restores labels or changes unrelated labels.
 The separate readiness subroutine keeps App-authored head-bound approval records, verifies actual effective
-required checks with App pins and complete delivery, and selects blue Approved or green Ready. New pushes
+required checks with App pins and complete delivery, and selects lime Approved while waiting or green Ready on success, whether reviewed or not. New pushes
 first remove Ready; only narrow proven delivery-App descendants may retain approval, not human test-only fixes.
-A naked historic Approved label cannot be backfilled into a head-bound approval.
+An uncovered push with pending CI shows Build, then becomes Ready once delivery/checks qualify. A covered allowed descendant shows Approved while pending, then Ready.
+A naked historic Approved label cannot be backfilled into a head-bound approval. Ready hides the review distinction: inspect the App approval comment/native review history and current coverage; unreviewed Ready creates no approval record.
 Closed/merged PRs use the shared all-role closure cleanup, including late additions after close. The existing opt-out applies before token minting or API reads.
 The per-PR multi-pending queue serializes this writer; history delays/API failures, queue overflow/cancellation and
 the non-atomic read/DELETE race remain best-effort limits, not a cross-controller lock or timed recovery guarantee.
@@ -289,7 +292,7 @@ forwarding review, push/body/draft and check events; keep both label actions out
 Use explicit repository CI/delivery workflow names for workflow_run, never the label workflow itself or a wildcard.
 Existing labeled-only callers can show Ready when fresh approval arrives after green CI; approval before CI stays
 Approved until a later subscribed event. Existing delivery pushes/body edits reevaluate stored/native evidence,
-not unreviewed new commits; check completion requires caller adoption. No-label-caller repositories cannot read
+and can grant unreviewed Ready from complete delivery and green checks, not approval of unreviewed commits; check completion requires caller adoption. No-label-caller repositories cannot read
 local Crew reports or bind old Approved assignments retrospectively. See `docs/ready-label-rollout.md` for exact
 per-repository YAML, read-permission additions, policy prerequisites and unchanged Herdr/Crew follow-ups. A skipped required job can
 satisfy GitHub protection and overwrite a failed gate: label runs must never call delivery/test workflows, even
@@ -318,6 +321,8 @@ The maintainer merges that follow-up; a pending reference PR can defer remaining
 Do not run a live migration. Crew's manifest path compares exact names plus aliases; its current robot-only
 fallback does not fully recognize capitalised/lowercase assignments. The separate `crew-review-label-fallback`
 follow-up owns that manifest-outage gap; do not silently claim fallback covers the rename.
+
+The lime recolour requires the maintainer to merge reference PR #55 before semantics PR #56, retaining accepted source observations/Ready identity, then merge the later lime-observation bot PR. Reversing the order leaves guarded source drift (and may republish blue as desired metadata); never bypass guards or blindly merge a regenerated blue palette. Blue and old-green consumers recolour in place on their next event. The expanded caller remains unchanged and necessary.
 
 See `docs/delivery-labels.md` in MyWorkflows for the complete manifest/API, transition and recovery contract.
 

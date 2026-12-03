@@ -59,9 +59,11 @@ describe("stable reference-driven label and runner contract", () => {
       expect(text).toContain("Closed/merged cleanup removes all four managed roles'");
       expect(text).toContain("current/historical assignments, including Approved and Ready aliases");
       expect(text).not.toContain("Approved stays as the record");
-      expect(text).toContain("the review approved that commit and CI is green on that same commit");
-      expect(text).not.toContain("without waiting for CI");
-      expect(text).toContain("until the next review sets one");
+      expect(text).toMatch(/with or without (?:review|approval)/);
+      expect(text).toContain("`7a9a01`");
+      expect(text).toContain("`1a7f37`");
+      expect(text).not.toContain("the review approved that commit and CI is green on that same commit");
+      expect(text).toMatch(/[Rr]eopening never restores old approval\/assignments/);
       expect(text).toContain("delivery labels-sweep --repo owner/name");
       expect(text).toContain("read-only");
       expect(text).toContain("--apply");
@@ -123,6 +125,7 @@ describe("stable reference-driven label and runner contract", () => {
     const rollout = await file("docs/ready-label-rollout.md");
     const caller = rollout.match(/<!-- ready-labels-caller:start -->\n```yaml\n([\s\S]*?)\n```/)?.[1];
     expect(caller).toBe((await file("templates/review-labels-caller.yml")).trimEnd());
+    for (const term of ["herdr-app #163", "crew #34", "xrbuild #114", "MyConfigs #16", "before semantics PR #56", "Pull requests read", "6.45:1", "6.61:1"]) expect(rollout).toContain(term);
     expect(docs).toContain("skipped required");
     expect(docs).toContain("separate named-repository authorization");
     expect(docs).not.toContain("+    types: [opened, synchronize, ready_for_review, converted_to_draft, reopened, edited, closed, labeled]");
