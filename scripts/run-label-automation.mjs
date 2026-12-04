@@ -44,13 +44,15 @@ export async function runLabelAutomation({ environment = process.env, api = labe
     }
     const readApi = api === labelApi && environment.READINESS_READ_TOKEN
       ? (method, path, body) => labelApi(method, path, body, environment.READINESS_READ_TOKEN) : api;
-    const candidates = await readinessCandidates({ repository, eventName: environment.GITHUB_EVENT_NAME, event, api: readApi });
+    const liveState = environment.READINESS_LIVE_STATE === "true";
+    const candidates = await readinessCandidates({ repository, eventName: environment.GITHUB_EVENT_NAME, event, api: readApi, includeChangedHeads: liveState });
     const number = Number(environment.READINESS_PR_NUMBER);
     if (!candidates.includes(number)) throw new Error("readiness PR is not associated with this trusted event head");
     // Existing exclusivity remains the first operation on an external addition.
     if (event.action === "labeled") await reconcileReviewLabels({ repository, event, api, manifest });
     const result = await reconcileReadyLabel({ repository, number, event, api, readApi, manifest,
       botLogin, appSlug: environment.LABELS_APP_SLUG, enabled: environment.DELIVERY_LABELS_ENABLED,
+      liveState, captureEvidence: !liveState, retryChanged: true,
       runtime: { runId: Number(environment.GITHUB_RUN_ID), attempt: Number(environment.GITHUB_RUN_ATTEMPT), job: environment.GITHUB_JOB } });
     // Context names and API-derived reasons are untrusted data, never new log lines/commands.
     const reason = result.reason && JSON.stringify(result.reason).slice(1, -1).slice(0, 1800);

@@ -8,7 +8,8 @@ export async function discoverReadyLabels(environment = process.env) {
   const event = JSON.parse(await readFile(environment.GITHUB_EVENT_PATH, "utf8"));
   const numbers = await readinessCandidates({ repository: environment.GITHUB_REPOSITORY,
     eventName: environment.GITHUB_EVENT_NAME, event, enabled: environment.DELIVERY_LABELS_ENABLED });
-  if (environment.GITHUB_OUTPUT) await appendFile(environment.GITHUB_OUTPUT, `numbers=${JSON.stringify(numbers)}\n`);
+  const capture = numbers.length > 0 && environment.GITHUB_EVENT_NAME === "pull_request_target" && ["labeled", "synchronize"].includes(event.action);
+  if (environment.GITHUB_OUTPUT) await appendFile(environment.GITHUB_OUTPUT, `numbers=${JSON.stringify(numbers)}\ncapture=${capture}\n`);
   return numbers;
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

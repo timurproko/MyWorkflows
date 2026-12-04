@@ -10,7 +10,9 @@ export { readinessProtection } from "./ready-label-protection.mjs";
 import { proveCleanMerge } from "./ready-label-git.mjs";
 import { evaluatorCheckId } from "./ready-label-self-check.mjs";
 import { successfulCiCheckId } from "./ready-label-ci-check.mjs";
-import { READY_RECORD, SHA, coveredApproval, later, requiredChecksResult, allHeadChecksResult, roleNames, selectApproval, reviewBlockers, validOrder } from "./ready-label-policy.mjs";
+import { SHA, coveredApproval, later, requiredChecksResult, allHeadChecksResult, roleNames, selectApproval, reviewBlockers, validOrder } from "./ready-label-policy.mjs";
+import { captureReadyEvidence, evidenceRecords, PUSH_RECORD } from "./ready-label-capture.mjs";
+import { setTimeout as sleep } from "node:timers/promises";
 
 export async function deliverable(reader, pull) {
   const progress = parseImplementationProgress(pull.body ?? "");
@@ -22,9 +24,24 @@ export async function deliverable(reader, pull) {
   return (await checkDelivery({ reader, number: pull.number, expectedHead: pull.head.sha })).outcome === "pass";
 }
 
+/** Retry changed snapshots, never a stale desired label. The final wake-up cannot
+ * silently disappear merely because a concurrent write changed its first read. */
+export async function reconcileReadyLabel(options) {
+  const attempts = options.retryChanged ? 3 : 1;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const result = await reconcileOnce(options);
+    if (!["changed-before-label", "changed-after-label"].includes(result.disposition)) return result;
+    if (attempt + 1 === attempts) {
+      if (!options.retryChanged) return result;
+      throw new Error("readiness snapshot retry budget exhausted; Ready was not certified");
+    }
+    await (options.sleep ?? sleep)(250 * 2 ** attempt);
+  }
+}
+
 /** A bounded, advisory head/approval/check snapshot. No promotion or check writes. */
-export async function reconcileReadyLabel({ repository, number, event, api = labelApi, manifest,
-  botLogin, appSlug, enabled, runtime, readApi = api, validateDelivery = deliverable, protection = readinessProtection,
+async function reconcileOnce({ repository, number, event, api = labelApi, manifest,
+  botLogin, appSlug, enabled, runtime, captureEvidence = true, liveState = false, readApi = api, validateDelivery = deliverable, protection = readinessProtection,
   cleanMerge = commit => proveCleanMerge({ repository, commit, token: process.env.READINESS_READ_TOKEN ?? process.env.GH_TOKEN }) }) {
   if (enabled?.toLowerCase() === "false") return { disposition: "disabled" };
   validateRepository(repository);
@@ -87,35 +104,12 @@ export async function reconcileReadyLabel({ repository, number, event, api = lab
     const ok = ["admin", "maintain", "write"].includes(value.permission);
     permissions.set(actor, ok); return ok;
   }
-  async function evidence(pull, capture = false) {
+  async function evidence() {
     const events = await pages(`${issue}/events`);
     const reviews = await pages(`/pulls/${number}/reviews`);
-    const records = (await pages(`${issue}/comments`)).flatMap(comment => {
-      if (comment.user?.type !== "Bot" || comment.user.login !== botLogin || !comment.body?.startsWith(READY_RECORD) || !comment.body.endsWith("\n-->")) return [];
-      try {
-        const record = JSON.parse(comment.body.slice(READY_RECORD.length, -4));
-        return record.version === 1 && record.repository === repository && record.number === number && record.kind === "label"
-          && SHA.test(record.head ?? "") && validOrder(record) ? [record] : [];
-      } catch { return []; }
-    });
-    if (capture && event?.action === "labeled" && event.sender?.login !== botLogin
-      && roleNames(manifest, "review-approved").includes(event.label?.name)) {
-      // A labeled webhook has no issue-event id. Demand an unambiguous exact
-      // actor/name/timestamp match; never guess from commit or job start times.
-      const matches = events.filter(value => value.event === "labeled" && value.label?.name === event.label.name
-        && value.actor?.login === event.sender?.login && value.created_at === event.pull_request?.updated_at);
-      const head = event.pull_request?.head?.sha;
-      if (event.repository?.full_name !== repository || event.pull_request?.number !== number
-        || event.pull_request?.base?.repo?.full_name !== repository || !SHA.test(head ?? "")
-        || matches.length !== 1 || !validOrder(matches[0]) || !await authorized(event.sender.login)) throw new Error("unproven approval webhook");
-      const record = { version: 1, repository, number, kind: "label", id: matches[0].id,
-        at: matches[0].created_at, actor: event.sender.login, head };
-      if (!records.some(value => value.id === record.id)) {
-        // Immutable per-source records make delayed/replayed jobs harmless.
-        await api("POST", `${prefix}${issue}/comments`, { body: `${READY_RECORD}${JSON.stringify(record)}\n-->` });
-        records.push(record);
-      }
-    }
+    const comments = await pages(`${issue}/comments`);
+    const records = evidenceRecords(comments, { repository, number, botLogin });
+    const pushes = evidenceRecords(comments, { repository, number, botLogin, marker: PUSH_RECORD });
     const allowedRecords = [];
     for (const record of records) if (await authorized(record.actor)) allowedRecords.push(record);
     const allowedReviews = [];
@@ -124,19 +118,19 @@ export async function reconcileReadyLabel({ repository, number, event, api = lab
     const reopened = events.filter(value => value.event === "reopened");
     const approval = selectApproval({ records: allowedRecords, reviews: allowedReviews, events, manifest, botLogin });
     const { changesRequested } = reviewBlockers({ events, reviews: allowedReviews, manifest, botLogin });
-    return { events, recordedIds: records.map(record => record.id), changesRequested, approval: approval && !reopened.some(value => !validOrder(value) || Date.parse(value.created_at) >= Date.parse(approval.at)) ? approval : null };
+    return { events, pushes, recordedIds: records.map(record => record.id), changesRequested, approval: approval && !reopened.some(value => !validOrder(value) || Date.parse(value.created_at) >= Date.parse(approval.at)) ? approval : null };
   }
-  async function snapshot(capture = false) {
+  async function snapshot() {
     const pull = await currentPull();
     if (pull.state === "closed" || pull.merged === true) return { pull, stage: null, reason: "closed" };
-    const assigned = await assignments(), proof = await evidence(pull, capture);
+    const assigned = await assignments(), proof = await evidence();
     const latestStage = proof.events.filter(value => value.event === "labeled" && validOrder(value) && value.actor?.login !== botLogin
       && [...roleNames(manifest, "under-review"), ...roleNames(manifest, "review-changes-needed"), ...roleNames(manifest, "review-approved")].includes(value.label?.name)).sort(later).at(-1);
     // Retire only review history proven older than this current-head push.
     // A delayed synchronize must not erase a later review at the same/newer head.
-    const pushedAfterReview = event?.action === "synchronize" && event.pull_request?.head?.sha === pull.head.sha
-      && Number.isFinite(Date.parse(event.pull_request.updated_at))
-      && latestStage && Date.parse(latestStage.created_at) < Date.parse(event.pull_request.updated_at);
+    const pushes = [...proof.pushes, ...(!liveState && event?.action === "synchronize" ? [{ head: event.pull_request?.head?.sha, at: event.pull_request?.updated_at }] : [])];
+    const pushedAfterReview = latestStage && pushes.some(push => push.head === pull.head.sha
+      && Number.isFinite(Date.parse(push.at)) && Date.parse(latestStage.created_at) < Date.parse(push.at));
     if (!pushedAfterReview && assigned.some(name => roleNames(manifest, "under-review").includes(name))
       && latestStage && roleNames(manifest, "under-review").includes(latestStage.label.name)
       && (!proof.approval || later(latestStage, proof.approval) >= 0)) {
@@ -170,12 +164,13 @@ export async function reconcileReadyLabel({ repository, number, event, api = lab
       const id = event.workflow_run.id;
       if (!Number.isSafeInteger(id) || id < 1) throw new Error("invalid workflow-run identity");
       const run = await get(`/actions/runs/${id}`);
-      if (run.head_sha !== pull.head.sha || !["completed", "queued", "in_progress", "waiting", "pending", "requested"].includes(run.status)) {
+      if (!liveState && (run.head_sha !== pull.head.sha || !["completed", "queued", "in_progress", "waiting", "pending", "requested"].includes(run.status))) {
         return approvalOnly("workflow head or status changed");
       }
-      // A requested rerun can precede registration of its new check attempts.
-      // Re-read the run, so a delayed pending webhook cannot block completed CI.
-      if (run.status !== "completed") return approvalOnly(`event workflow run ${id} pending (${run.status})`);
+      // Re-read pending/rerun state, never replay a delayed pending payload. An
+      // old-head wake-up may evaluate the replacement's fresh evidence, but an
+      // old producer must not constrain that replacement's decision.
+      if (run.head_sha === pull.head.sha && run.status !== "completed") return approvalOnly(`event workflow run ${id} pending (${run.status})`);
     }
     const runs = await pages(`/commits/${pull.head.sha}/check-runs?filter=all`, "check_runs");
     const statuses = await pages(`/commits/${pull.head.sha}/statuses`);
@@ -201,7 +196,8 @@ export async function reconcileReadyLabel({ repository, number, event, api = lab
       || event?.workflow_run && event.action !== "completed"
       || event?.check_run && event.check_run.status !== "completed"
       || event?.state && event.state !== "success") await dropReady();
-    const desired = await snapshot(true);
+    if (captureEvidence && event?.action === "labeled") await captureReadyEvidence({ repository, number, event, botLogin, api, readApi, manifest });
+    const desired = await snapshot();
     if (desired.deferred) { await dropReady(); return { disposition: "awaiting-approval-capture", reason: desired.reason }; }
     if (!desired.stage) return cleanupClosedReviewLabels({ repository, number, api, manifest, apply: true });
     // Bound a final coherent read, including all review/check/body facts. No sleep/poll.

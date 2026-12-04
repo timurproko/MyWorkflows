@@ -5,7 +5,7 @@ export const READY_EVENTS = ["pull_request_target", "pull_request_review", "chec
 export const READY_PR_ACTIONS = ["labeled", "unlabeled", "synchronize", "edited", "converted_to_draft", "ready_for_review", "reopened", "closed", "opened"];
 
 /** Read-only discovery. Never trust a check event's possibly empty PR association array. */
-export async function readinessCandidates({ repository, eventName, event, api = labelApi, enabled }) {
+export async function readinessCandidates({ repository, eventName, event, api = labelApi, enabled, includeChangedHeads = false }) {
   if (enabled?.toLowerCase() === "false") return [];
   validateRepository(repository);
   if (!READY_EVENTS.includes(eventName) || event.repository?.full_name !== repository) throw new Error("untrusted readiness event");
@@ -34,7 +34,7 @@ export async function readinessCandidates({ repository, eventName, event, api = 
     if (!Array.isArray(pulls) || pulls.length > 100) throw new Error("invalid check PR listing");
     for (const pull of pulls) {
       if (!Number.isSafeInteger(pull.number) || !SHA.test(pull.head?.sha ?? "") || pull.base?.repo?.full_name !== repository) throw new Error("invalid check PR identity");
-      if (pull.state === "open" && pull.head.sha === sha && pull.head.repo?.full_name === repository) numbers.add(pull.number);
+      if ((includeChangedHeads || pull.state === "open" && pull.head.sha === sha) && pull.head.repo?.full_name === repository) numbers.add(pull.number);
     }
     if (pulls.length < 100) {
       if (numbers.size > 256) throw new Error("readiness matrix limit");

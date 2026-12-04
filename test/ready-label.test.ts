@@ -5,6 +5,7 @@ import { coveredApproval, requiredChecksGreen, selectApproval, READY_RECORD } fr
 import replay from "./fixtures/ready-label/xrbuild-34-unprotected.json";
 import private403 from "./fixtures/ready-label/private-readiness-403.json";
 import { automationMain } from "../scripts/run-label-automation.mjs";
+import { captureReadyEvidence, PUSH_RECORD } from "../scripts/ready-label-capture.mjs";
 
 const repository = "owner/repo", head = "a".repeat(40), next = "b".repeat(40), botLogin = "delivery[bot]", at = "2026-12-03T09:00:00Z";
 async function fixture(repository = "owner/repo") {
@@ -66,6 +67,58 @@ async function unprotectedReplay() {
   });
   return f;
 }
+
+describe("capture before coalescing and final-state evaluation", () => {
+  it("captures immutable approval once before a later head/pending/closure wake-up", async () => {
+    const f = await fixture();
+    const options = { ...f.options, sourceId: 10 };
+    await captureReadyEvidence(options); await captureReadyEvidence(options);
+    expect(f.comments).toHaveLength(1); expect(f.comments[0].body).toContain(head);
+    f.pull.head.sha = next; f.runs[0].head_sha = next; f.runs[0].status = "queued";
+    expect(await f.reconcile({ event: { action: "completed" }, liveState: true, captureEvidence: false })).toMatchObject({ disposition: "review-changes-needed" });
+    expect(f.comments).toHaveLength(1); expect(f.comments[0].body).not.toContain(next);
+    f.pull.state = "closed";
+    await f.reconcile({ event: { action: "completed" }, liveState: true, captureEvidence: false });
+    expect(f.labels).toEqual(["unrelated"]);
+  });
+  it("a captured push invalidates older Review even when completion supersedes synchronize", async () => {
+    const f = await fixture(); f.labels.splice(0, f.labels.length, f.name("under-review"));
+    f.events[0].label.name = f.name("under-review"); f.runs[0].status = "queued";
+    const event = { ...f.event, action: "synchronize", pull_request: { ...structuredClone(f.pull), updated_at: "2026-12-03T11:00:00Z" } };
+    await captureReadyEvidence({ ...f.options, event, sourceId: 10 });
+    expect(f.comments[0].body).toContain(PUSH_RECORD);
+    expect(await f.reconcile({ event: undefined, liveState: true, captureEvidence: false })).toMatchObject({ disposition: "review-changes-needed" });
+    expect(f.labels).not.toContain(f.name("under-review"));
+  });
+  it("retries a changed final snapshot with no subsequent event", async () => {
+    const f = await fixture(); f.events.splice(0); f.labels.splice(0);
+    const original = f.api.getMockImplementation()!; let pulls = 0;
+    f.api.mockImplementation(async (method, path, body) => {
+      if (path.endsWith("/pulls/1") && ++pulls === 3) f.pull.body = "new complete body";
+      return original(method, path, body);
+    });
+    const sleep = vi.fn(async () => {});
+    expect(await f.reconcile({ event: undefined, liveState: true, retryChanged: true, sleep })).toMatchObject({ disposition: "merge-ready" });
+    expect(sleep).toHaveBeenCalledOnce(); expect(f.labels).toEqual([f.name("merge-ready")]);
+  });
+  it("persistent churn exhausts bounded retries visibly without Ready", async () => {
+    const f = await fixture(); f.events.splice(0); f.labels.splice(0);
+    const original = f.api.getMockImplementation()!; let pulls = 0;
+    f.api.mockImplementation(async (method, path, body) => {
+      if (path.endsWith("/pulls/1")) f.pull.body = `changed ${++pulls}`;
+      return original(method, path, body);
+    });
+    const sleep = vi.fn(async () => {});
+    await expect(f.reconcile({ event: undefined, retryChanged: true, sleep })).rejects.toThrow("retry budget exhausted");
+    expect(sleep).toHaveBeenCalledTimes(2); expect(f.labels).not.toContain(f.name("merge-ready"));
+  });
+  it("a delayed old-head completion does not constrain fresh replacement-head checks", async () => {
+    const f = await fixture(); f.events.splice(0); f.labels.splice(0); f.pull.head.sha = next; f.runs[0].head_sha = next;
+    const original = f.api.getMockImplementation()!;
+    f.api.mockImplementation(async (method, path, body) => path.endsWith("/actions/runs/99") ? { head_sha: head, status: "completed" } : original(method, path, body));
+    expect(await f.reconcile({ event: { action: "completed", workflow_run: { id: 99 } }, liveState: true })).toMatchObject({ disposition: "merge-ready", head: next });
+  });
+});
 
 describe("required CI policy", () => {
   const run = (extra = {}) => ({ id: 1, name: "gate", started_at: at, status: "completed", conclusion: "success", app: { id: 42 }, ...extra });

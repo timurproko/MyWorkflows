@@ -69,7 +69,7 @@ describe("label workflow and required-check namespaces", () => {
     ]);
     expect(violations(workflows, required)).toEqual([]);
     expect(publishedChecks(workflows, "templates/review-labels-caller.yml")).toEqual([
-      "review-labels", "review-labels / Discover readiness candidates (advisory)", "review-labels / Reconcile managed review labels (advisory)",
+      "review-labels", "review-labels / Discover readiness candidates (advisory)", "review-labels / Capture immutable review evidence (advisory)", "review-labels / Reconcile managed review labels (advisory)",
     ]);
   });
 
@@ -139,7 +139,7 @@ describe("label workflow and required-check namespaces", () => {
     } });
     const reusable = await read(".github/workflows/review-labels.yml");
     expect(Object.keys(reusable.on)).toEqual(["workflow_call"]);
-    expect(Object.keys(reusable.jobs)).toEqual(["discover", "review-label-reconciliation"]);
+    expect(Object.keys(reusable.jobs)).toEqual(["discover", "capture", "review-label-reconciliation"]);
     expect(reusable.permissions).toBeUndefined(); // inherit caller read scopes, including legacy callers
     expect(reusable.jobs["review-label-reconciliation"].concurrency.group).toContain("matrix.pr");
     expect(reusable.on.workflow_call.inputs.tools_ref.default).toBe("main");

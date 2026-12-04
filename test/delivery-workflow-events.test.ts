@@ -31,7 +31,7 @@ function enabled(section: string, action: string, eventName = "pull_request_targ
   }
   return Boolean(runInNewContext(expression, {
     inputs: {}, always: () => true, cancelled: () => isCancelled,
-    needs: { finalize: { result: dependency }, discover: { outputs: { numbers: dependency === "success" ? "[1]" : "[]" } } },
+    needs: { finalize: { result: dependency }, discover: { result: dependency, outputs: { numbers: dependency === "success" ? "[1]" : "[]" } }, capture: { result: "skipped", outputs: {} } },
     github: {
       event_name: eventName,
       event: {
@@ -153,16 +153,16 @@ describe("label-only delivery events", () => {
     const section = job(labels, "review-label-reconciliation");
     expect(workflow).not.toContain("review-label-reconciliation:");
     expect(workflow).not.toContain("review-labels.yml");
-    expect(labels.match(/^  [a-z][\w-]*:/gm)).toEqual(["  workflow_call:", "  discover:", "  review-label-reconciliation:"]);
+    expect(labels.match(/^  [a-z][\w-]*:/gm)).toEqual(["  workflow_call:", "  discover:", "  capture:", "  review-label-reconciliation:"]);
     expect(section).toContain("    continue-on-error: true");
-    expect(section).toContain("    needs: discover");
+    expect(section).toContain("    needs: [discover, capture]");
     expect(section).toContain("group: delivery-review-label-reconciliation-${{ github.repository }}-${{ matrix.pr }}");
     expect(section).toContain("queue: max");
     expect(section).toContain("cancel-in-progress: false");
     expect(section).toContain("repository: timurproko/MyWorkflows");
     expect(section).toContain("ref: ${{ inputs.tools_ref }}");
     expect(section).toContain("persist-credentials: false");
-    expect(section).toContain("if: vars.DELIVERY_LABELS_ENABLED != 'false'");
+    expect(section).toContain("vars.DELIVERY_LABELS_ENABLED != 'false'");
     expect(section).toContain("permission-pull-requests: write");
     expect(section).not.toMatch(/permission-(contents|issues|workflows): write/);
     expect(section).toContain("GH_TOKEN: ${{ steps.review-labels-app.outputs.token }}");

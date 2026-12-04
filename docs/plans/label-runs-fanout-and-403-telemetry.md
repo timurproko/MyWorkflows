@@ -1,6 +1,6 @@
 # Coalesced review-label evaluation and refused-request telemetry
 
-Status: proposed; implementation requires plan approval. No implementation is included in this draft.
+Status: approved by the coordinator; implementation in progress. Outcome 1 is implemented; outcomes 2–3 remain open.
 
 ## Problem, evidence and boundary
 
@@ -91,6 +91,14 @@ Update this repository's template and `.github/workflows/self-review-labels.yml`
 - Implement structured API metadata and credential-role propagation through discovery, capture, evidence and writes; update refusal notices/warnings/summaries without weakening advisory/failure boundaries.
 - Add bounded, injectable secondary-limit retry and idempotency guards, preserving safe request handling and current permission ceilings.
 - Add focused tests for evidence/App/CLI roles, normal 403 no retry, 429/secondary 403 with and without Retry-After, date headers, primary exhaustion, eventual success, budget exhaustion, duplicate-comment prevention, safe writes, redaction/injection/length limits and unavailable-evidence cleanup.
+
+## Implementation notes
+
+Outcome 1 uses the plan's successful-superseded-ingress alternative, not raw pending-job cancellation. The existing per-PR `queue: max` remains a write mutex; queued obsolete wake-ups check for a positively proven newer pending same-PR writer and finish successfully before Node/dependency setup and reconciliation token minting. This logically coalesces expensive evaluations without introducing canceled latest advisory gates. Lightweight checkout/API jobs still drain through the physical queue; there is no claim of a native one-slot queue or fixed scheduling latency. Missing Actions read/provenance, unrecognized caller paths, bounded-search exhaustion or missing delivery PR associations fall back to current-state evaluation, never lost work. A terminal/canceled/failed candidate cannot suppress the last wake-up.
+
+Immutable external approval and synchronize-head evidence are persisted before coalescing; push records prevent a completion wake-up from retaining Review that predates a current-head push. Stage writers use fresh evidence and retry changing snapshots at most three times. Capture has a distinct event-preserving per-PR lane and failed capture never becomes a successfully superseded source event. Existing exact reconciliation/advisory check names and the current-evaluator-only exclusion are unchanged.
+
+Outcome 1 targeted validation: `npx vitest run test/ready-label-coalescing.test.ts test/ready-label.test.ts test/ready-label-events.test.ts test/ready-label-runner.test.ts test/delivery-workflow-events.test.ts test/review-label-workflow-isolation.test.ts test/review-label-sweep-workflow.test.ts test/ready-label-unprotected.test.ts` — 176 tests passed. No full local suite was run.
 
 ## Targeted validation after approval
 

@@ -306,8 +306,6 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-      - name: Install trusted validation dependencies without hooks
-        run: npm ci --ignore-scripts --omit=dev
       - name: Mint a separate readiness token unless opted out
         id: readiness-app
         if: vars.DELIVERY_LABELS_ENABLED != 'false'
@@ -317,7 +315,7 @@ jobs:
           app-id: ${{ secrets.app_id }}
           private-key: ${{ secrets.app_private_key }}
           permission-pull-requests: write
-      - name: Drop stale readiness and evaluate the current head
+      - name: Persist immutable push facts before coalescing
         env:
           GH_TOKEN: ${{ steps.readiness-app.outputs.token }}
           LABELS_APP_TOKEN: ${{ steps.readiness-app.outputs.token }}
@@ -325,6 +323,26 @@ jobs:
           READINESS_READ_TOKEN: ${{ github.token }}
           DELIVERY_LABELS_ENABLED: ${{ vars.DELIVERY_LABELS_ENABLED }}
           READINESS_PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: node scripts/capture-ready-labels.mjs
+      - name: Coalesce pending wake-ups before dependency installation
+        id: coalesce
+        env:
+          GH_TOKEN: ${{ github.token }}
+          READINESS_PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: node scripts/coalesce-ready-labels.mjs
+      - name: Install trusted validation dependencies without hooks
+        if: steps.coalesce.outputs.evaluate == 'true'
+        run: npm ci --ignore-scripts --omit=dev
+      - name: Drop stale readiness and evaluate the current head
+        if: steps.coalesce.outputs.evaluate == 'true'
+        env:
+          GH_TOKEN: ${{ steps.readiness-app.outputs.token }}
+          LABELS_APP_TOKEN: ${{ steps.readiness-app.outputs.token }}
+          LABELS_APP_SLUG: ${{ steps.readiness-app.outputs.app-slug }}
+          READINESS_READ_TOKEN: ${{ github.token }}
+          DELIVERY_LABELS_ENABLED: ${{ vars.DELIVERY_LABELS_ENABLED }}
+          READINESS_PR_NUMBER: ${{ github.event.pull_request.number }}
+          READINESS_LIVE_STATE: 'true'
           LABELS_OPERATION: ready
         run: node scripts/run-label-automation.mjs
 
@@ -353,9 +371,16 @@ jobs:
         with:
           node-version: 24
 
+      - name: Coalesce pending closure wake-ups
+        id: coalesce
+        env:
+          GH_TOKEN: ${{ github.token }}
+          READINESS_PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: node scripts/coalesce-ready-labels.mjs
+
       - name: Mint a separate cleanup App token unless opted out
         id: cleanup-app
-        if: vars.DELIVERY_LABELS_ENABLED != 'false'
+        if: steps.coalesce.outputs.evaluate == 'true' && vars.DELIVERY_LABELS_ENABLED != 'false'
         continue-on-error: true
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -364,6 +389,7 @@ jobs:
           permission-pull-requests: write
 
       - name: Clear all current and historical managed review names or report opt-out
+        if: steps.coalesce.outputs.evaluate == 'true'
         env:
           GH_TOKEN: ${{ steps.cleanup-app.outputs.token }}
           LABELS_APP_TOKEN: ${{ steps.cleanup-app.outputs.token }}
