@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import replay from "./fixtures/ready-label/xrbuild-124-github-clean.json";
+import captureFailure from "./fixtures/ready-label/xrbuild-122-capture-unavailable.json";
+import queuedCancellation from "./fixtures/ready-label/herdr-181-advisory-cancelled.json";
 import { githubMergeReadiness, MERGE_CHECKS_QUERY } from "../scripts/ready-label-merge-state.mjs";
 
 function fixture(state = "CLEAN") {
@@ -58,6 +60,31 @@ describe("GitHub owns protected readiness, not latest required attempt selection
 });
 
 describe("UNSTABLE is ready only for positively proven own non-required advisory checks", () => {
+  it.each([
+    [captureFailure, "failure"], [captureFailure, "neutral"], [queuedCancellation, "cancelled"],
+  ] as const)("accepts real advisory provenance without requiring that advisory to pass: %j / %s", async (snapshot, conclusion) => {
+    const { repository, number, head, run } = snapshot;
+    const job = { ...snapshot.job, conclusion };
+    const node: any = { __typename: "CheckRun", databaseId: job.id, name: job.name, isRequired: false,
+      status: "COMPLETED", conclusion: conclusion.toUpperCase(), detailsUrl: job.html_url,
+      checkSuite: { databaseId: run.check_suite_id, app: { databaseId: 15368, slug: "github-actions" } } };
+    const pull = { number, state: "OPEN", isDraft: false, headRefOid: head, baseRefName: "main", mergeable: "MERGEABLE", mergeStateStatus: "UNSTABLE",
+      commits: { nodes: [{ commit: { oid: head, statusCheckRollup: { contexts: { nodes: [node], pageInfo: { hasNextPage: false } } } } }] } };
+    const readApi = vi.fn(async () => ({ data: { repository: { nameWithOwner: repository, pullRequest: structuredClone(pull) } } }));
+    const get = vi.fn(async path => {
+      if (path === `/actions/runs/${run.id}`) return structuredClone(run);
+      if (path === `/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100&page=1`) return { jobs: [structuredClone(job)] };
+      throw new Error(`unexpected advisory provenance read ${path}`);
+    });
+    const evaluate = () => githubMergeReadiness({ repository, number, head, base: "main", readApi, get });
+    expect(await evaluate()).toMatchObject({ green: true, reason: expect.stringContaining("only proven non-required") });
+    node.isRequired = true;
+    expect(await evaluate()).toMatchObject({ green: false });
+    // Pending product CI still blocks Herdr. The advisory exception never changes
+    // GitHub BLOCKED to green merely because an Approved label is assigned.
+    node.isRequired = false; pull.mergeStateStatus = "BLOCKED";
+    expect(await evaluate()).toMatchObject({ green: false, reason: "GitHub merge state BLOCKED" });
+  });
   it("accepts our canceled advisory with exact App/run/attempt/job/suite/head proof", async () => {
     const f = fixture("UNSTABLE");
     expect(await f.evaluate()).toMatchObject({ green: true, reason: expect.stringContaining("only proven non-required") });

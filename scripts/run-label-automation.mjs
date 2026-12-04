@@ -8,6 +8,7 @@ import { sweepReviewLabels } from "./review-label-sweep.mjs";
 import { reconcileReadyLabel } from "./ready-label.mjs";
 import { readinessCandidates, READY_EVENTS } from "./ready-label-events.mjs";
 import { formatApiError } from "./label-api.mjs";
+import { cleanupUnavailableReady, ReadyCleanupError } from "./ready-label-cleanup.mjs";
 
 // JSON plus Markdown/HTML escaping keeps arbitrary UI names inert in logs and summaries.
 const data = value => JSON.stringify(value).replace(/[<>&`*_[\]#!|]/g, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
@@ -39,6 +40,12 @@ export async function runLabelAutomation({ environment = process.env, api = labe
   const defaultApi = api === labelApi;
   if (defaultApi) api = createLabelApi({ token: environment.GH_TOKEN, credentialRole: dryRun ? "readiness-evidence" : "delivery-app", report });
   if (operation === "ready") {
+    if (environment.READINESS_CLEANUP_ONLY === "true") {
+      const number = Number(environment.READINESS_PR_NUMBER);
+      await cleanupUnavailableReady({ repository, number, api, manifest });
+      report(`::notice::Readiness source capture unavailable for PR #${number}; guarded stale-Ready cleanup completed; no approval head inferred or Ready certified.`);
+      return { disposition: "readiness-unavailable" };
+    }
     event ??= JSON.parse(await readFile(environment.GITHUB_EVENT_PATH, "utf8"));
     const botLogin = `${environment.LABELS_APP_SLUG}[bot]`;
     if (["labeled", "unlabeled"].includes(event.action) && event.sender?.login === botLogin && event.pull_request?.state === "open") {
@@ -104,7 +111,7 @@ export async function automationMain(options = {}) {
     await runLabelAutomation({ ...options, environment, report: message => { messages.push(message); report(message); } });
     return 0;
   } catch (error) {
-    const detail = formatApiError(error);
+    const detail = formatApiError(error) || (error instanceof ReadyCleanupError ? error.message : "");
     const message = `Delivery label automation failed${error.status ? ` (HTTP ${error.status})` : ""}${detail ? `; ${detail}` : ""}; check trusted inputs, App secrets, repository Pull requests write access and caller Actions/checks/statuses/protection read access. Promotion/finalization are independent. No fallback credential was used for writes.`;
     messages.push(message);
     report(`::warning::${message}`);
