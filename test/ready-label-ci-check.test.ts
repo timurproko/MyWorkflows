@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import replay from "./fixtures/ready-label/xrbuild-34-unprotected.json";
 import { successfulCiCheckId } from "../scripts/ready-label-ci-check.mjs";
-import { allHeadChecksResult, requiredChecksResult } from "../scripts/ready-label-policy.mjs";
+import { allHeadChecksResult } from "../scripts/ready-label-policy.mjs";
 
 function fixture() {
   const data = structuredClone(replay) as any;
@@ -19,10 +19,10 @@ describe("verified real CI success in the unprotected fallback", () => {
   it("replays .xrbuild PR 34's pre-closure head: the three skipped jobs no longer strand Ready", async () => {
     const f = fixture();
     expect(f.data.checks.every(check => check.head_sha === f.data.head && check.started_at < f.data.closedAt)).toBe(true);
-    const strict = requiredChecksResult(f.data.checks.map(check => ({ context: check.name })), f.data.checks, []);
-    expect(strict.blockers).toHaveLength(3);
+    const skipped = f.data.checks.filter(check => check.conclusion === "skipped");
+    expect(skipped).toHaveLength(3);
     for (const name of ["Clear the closed pull request's managed review labels", "Delete the merged topic branch", "Refresh stale ready pull requests"]) {
-      expect(strict.blockers.some(blocker => blocker.includes(name) && blocker.includes("skipped"))).toBe(true);
+      expect(skipped.some(check => check.name.includes(name))).toBe(true);
     }
     const witness = await f.identify();
     expect(witness).toBe(144894209111);

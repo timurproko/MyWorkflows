@@ -1,0 +1,11 @@
+{
+  "repository": "timurproko/xrbuild",
+  "number": 124,
+  "head": "e34ad703a5bdf5df136e97183dbcb1a4d7217275",
+  "provenance": "Check ids/results/times were read from the exact head after closure. The person reported GitHub CLEAN/green merge button while open; that historical merge state cannot be re-fetched after merge (current state is MERGED/UNKNOWN). The open GraphQL envelope below is a generated regression input representing that reported observation, not a fresh live certification.",
+  "checks": [
+    {"id": 144993066750, "name": "CI required", "head_sha": "e34ad703a5bdf5df136e97183dbcb1a4d7217275", "status": "completed", "conclusion": "success", "started_at": "2026-12-04T10:45:46Z", "app": {"id": 15368}, "event": "pull_request", "details_url": "https://github.com/timurproko/xrbuild/actions/runs/47314309740/job/144993066750"},
+    {"id": 144993516339, "name": "CI required", "head_sha": "e34ad703a5bdf5df136e97183dbcb1a4d7217275", "status": "completed", "conclusion": "failure", "started_at": "2026-12-04T10:46:37Z", "app": {"id": 15368}, "event": "workflow_dispatch", "details_url": "https://github.com/timurproko/xrbuild/actions/runs/47314584083/job/144993516339"}
+  ],
+  "graphql": {"data": {"repository": {"nameWithOwner": "timurproko/xrbuild", "pullRequest": {"number": 124, "state": "OPEN", "isDraft": false, "headRefOid": "e34ad703a5bdf5df136e97183dbcb1a4d7217275", "baseRefName": "main", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN"}}}}
+}

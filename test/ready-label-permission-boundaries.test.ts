@@ -64,6 +64,9 @@ async function fixture(boundary?: keyof typeof boundaries, { protectedRepository
     throw new Error(`unexpected evidence GET ${route}`);
   }
   const reader = vi.fn(async (method: string, route: string) => {
+    if (method === "POST" && route === "graphql") return { data: { repository: { nameWithOwner: repository, pullRequest: {
+      number: 1, state: "OPEN", isDraft: false, headRefOid: pull.head.sha, baseRefName: "main", mergeable: "MERGEABLE", mergeStateStatus: "CLEAN",
+    } } } };
     if (method !== "GET") throw new Error(`unexpected evidence method ${method}`);
     if (boundary && route === `${prefix}${boundaries[boundary]}`) throw Object.assign(new Error("forbidden fixture evidence"), { status });
     return response(route);
@@ -81,7 +84,7 @@ async function fixture(boundary?: keyof typeof boundaries, { protectedRepository
   });
   const reconcile = () => reconcileReadyLabel({ repository, number: 1, manifest, api: writer, readApi: reader, botLogin: "delivery[bot]", appSlug: "delivery" });
   const report = vi.fn();
-  const run = () => automationMain({ manifest, report, api: (method, route, payload) => method === "GET" ? reader(method, route) : writer(method, route, payload),
+  const run = () => automationMain({ manifest, report, api: (method, route, payload) => method === "GET" || route === "graphql" ? reader(method, route) : writer(method, route, payload),
     environment: { GITHUB_ACTIONS: "true", GITHUB_REPOSITORY: repository, GITHUB_EVENT_NAME: "pull_request_target", LABELS_OPERATION: "ready",
       LABELS_APP_SLUG: "delivery", LABELS_APP_TOKEN: "test-only", GH_TOKEN: "test-only", READINESS_PR_NUMBER: "1" },
     event: { repository: { full_name: repository }, action: "edited", pull_request: pull },

@@ -122,8 +122,7 @@ jobs:
     timeout-minutes: 10
     concurrency:
       group: delivery-review-label-reconciliation-${{ github.repository }}-${{ matrix.pr }}
-      # Successful lightweight supersession avoids cancelled advisory gates.
-      queue: max
+      # One running writer finishes; only the newest pending wake-up survives.
       cancel-in-progress: false
     env:
       DELIVERY_BASE_BRANCH: ${{ github.event.repository.default_branch }}
@@ -134,24 +133,15 @@ jobs:
           repository: timurproko/MyWorkflows
           ref: ${{ inputs.tools_ref }}
           persist-credentials: false
-      - name: Coalesce pending wake-ups before expensive setup
-        id: coalesce
-        env:
-          GH_TOKEN: ${{ github.token }}
-          DELIVERY_LABELS_ENABLED: ${{ vars.DELIVERY_LABELS_ENABLED }}
-          READINESS_PR_NUMBER: ${{ matrix.pr }}
-        run: node scripts/coalesce-ready-labels.mjs
       - name: Set up Node
-        if: steps.coalesce.outputs.evaluate == 'true'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
       - name: Install trusted validation dependencies without hooks
-        if: steps.coalesce.outputs.evaluate == 'true'
         run: npm ci --ignore-scripts --omit=dev
       - name: Mint a separate reconciliation App token unless opted out
         id: review-labels-app
-        if: steps.coalesce.outputs.evaluate == 'true' && vars.DELIVERY_LABELS_ENABLED != 'false'
+        if: vars.DELIVERY_LABELS_ENABLED != 'false'
         continue-on-error: true
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -159,7 +149,6 @@ jobs:
           private-key: ${{ secrets.app_private_key }}
           permission-pull-requests: write
       - name: Reconcile review evidence and readiness or report opt-out
-        if: steps.coalesce.outputs.evaluate == 'true'
         env:
           GH_TOKEN: ${{ steps.review-labels-app.outputs.token }}
           LABELS_APP_TOKEN: ${{ steps.review-labels-app.outputs.token }}

@@ -98,7 +98,7 @@ describe("manual-only dispatched closed-PR sweep", () => {
     expect(workflow.jobs.test.if).toBeUndefined();
   });
 
-  it("does not skip closed label webhooks and shares the close/reconcile multi-pending queue", async () => {
+  it("does not skip closed label webhooks and isolates closure from single-pending evaluations", async () => {
     const labels = (await yaml(".github/workflows/review-labels.yml")).jobs["review-label-reconciliation"];
     const close = (await yaml(".github/workflows/delivery.yml")).jobs["review-label-cleanup"];
     expect(labels.if).toContain("needs.discover.outputs.numbers");
@@ -107,7 +107,9 @@ describe("manual-only dispatched closed-PR sweep", () => {
     expect(labels.if).toContain("github.event.pull_request.state == 'open'");
     expect(labels.if).toContain("github.event.sender.login == 'openspec-ci[bot]'");
     expect(labels.if).not.toContain("pull_request.merged");
-    expect(close.concurrency).toEqual({ ...labels.concurrency, group: labels.concurrency.group.replace("matrix.pr", "github.event.pull_request.number") });
+    expect(close.concurrency.group).not.toBe(labels.concurrency.group.replace("matrix.pr", "github.event.pull_request.number"));
+    expect(labels.concurrency).toMatchObject({ "cancel-in-progress": false });
+    expect(labels.concurrency.queue).toBeUndefined();
     expect(close.concurrency).toMatchObject({ queue: "max", "cancel-in-progress": false });
   });
 });

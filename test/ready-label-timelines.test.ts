@@ -43,6 +43,10 @@ async function snapshot(source: typeof timelines.xrbuild | typeof timelines.herd
   const run = { id: 1, name: "CI required", started_at: cutoff, head_sha: source.approvedHead, status: "queued", conclusion: null as string | null, app: { id: 15368 } };
   const api = vi.fn(async (method: string, route: string, body?: any): Promise<any> => {
     const path = route.replace(`repos/${source.repository}`, "");
+    if (method === "POST" && path === "graphql") return { data: { repository: { nameWithOwner: source.repository, pullRequest: {
+      number: source.number, state: "OPEN", isDraft: pull.draft, headRefOid: pull.head.sha, baseRefName: pull.base.ref,
+      mergeable: "MERGEABLE", mergeStateStatus: run.status === "completed" && run.conclusion === "success" ? "CLEAN" : "BLOCKED",
+    } } } };
     if (method === "GET") {
       if (path === `/pulls/${source.number}`) return structuredClone(pull);
       if (path.includes("/labels?")) return labels.map(name => ({ name }));
@@ -74,7 +78,7 @@ describe("real review timelines", () => {
     const f = await snapshot(timelines.xrbuild, "2026-12-03T17:40:50Z", ["approved"]);
     expect(await f.reconcile()).toMatchObject({ disposition: "awaiting-approval-capture" });
     expect(f.labels).toEqual([f.name("approved")]); expect(f.comments).toHaveLength(0);
-    expect(f.api.mock.calls.some(([method]) => method !== "GET")).toBe(false);
+    expect(f.api.mock.calls.some(([method, route]) => method !== "GET" && route !== "graphql")).toBe(false);
     expect(await f.reconcile(f.webhook)).toMatchObject({ disposition: "review-approved" });
     expect(f.comments).toHaveLength(1); expect(f.comments[0].body).toContain(JSON.stringify(timelines.xrbuild.record));
     for (let replay = 0; replay < 2; replay++) expect(await f.reconcile(f.webhook)).toMatchObject({ disposition: "review-approved" });

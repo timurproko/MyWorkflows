@@ -10,9 +10,10 @@ export { readinessProtection } from "./ready-label-protection.mjs";
 import { proveCleanMerge } from "./ready-label-git.mjs";
 import { evaluatorCheckId } from "./ready-label-self-check.mjs";
 import { successfulCiCheckId } from "./ready-label-ci-check.mjs";
-import { SHA, coveredApproval, later, requiredChecksResult, allHeadChecksResult, roleNames, selectApproval, reviewBlockers, validOrder } from "./ready-label-policy.mjs";
+import { SHA, coveredApproval, later, allHeadChecksResult, roleNames, selectApproval, reviewBlockers, validOrder } from "./ready-label-policy.mjs";
 import { captureReadyEvidence, evidenceRecords, PUSH_RECORD } from "./ready-label-capture.mjs";
 import { setTimeout as sleep } from "node:timers/promises";
+import { githubMergeReadiness } from "./ready-label-merge-state.mjs";
 
 export async function deliverable(reader, pull) {
   const progress = parseImplementationProgress(pull.body ?? "");
@@ -27,15 +28,16 @@ export async function deliverable(reader, pull) {
 /** Retry changed snapshots, never a stale desired label. The final wake-up cannot
  * silently disappear merely because a concurrent write changed its first read. */
 export async function reconcileReadyLabel(options) {
-  const attempts = options.retryChanged ? 3 : 1;
+  const attempts = 3;
   for (let attempt = 0; attempt < attempts; attempt++) {
     const result = await reconcileOnce(options);
-    if (!["changed-before-label", "changed-after-label"].includes(result.disposition)) return result;
+    const changed = ["changed-before-label", "changed-after-label"].includes(result.disposition);
+    if (!result.retryable && !(changed && options.retryChanged)) return result;
     if (attempt + 1 === attempts) {
-      if (!options.retryChanged) return result;
+      if (result.retryable) return { ...result, retryable: false, mergeStateUnknown: true, reason: `${result.reason}; UNKNOWN retry budget exhausted` };
       throw new Error("readiness snapshot retry budget exhausted; Ready was not certified");
     }
-    await (options.sleep ?? sleep)(250 * 2 ** attempt);
+    await (options.sleep ?? sleep)((result.retryable ? 1000 : 250) * 2 ** attempt);
   }
 }
 
@@ -49,16 +51,17 @@ async function reconcileOnce({ repository, number, event, api = labelApi, manife
   manifest ??= await loadBaseLabels();
   if (!manifest.labels["merge-ready"]) return { disposition: "legacy-palette" };
   const prefix = `repos/${repository}`, issue = `/issues/${number}`;
-  const readGet = async path => {
-    try { return await readApi("GET", path); }
+  const readEvidence = async (method, path, body) => {
+    try { return await (body === undefined ? readApi(method, path) : readApi(method, path, body)); }
     catch (error) {
       if (error.status !== 403) throw error;
       // A refused evidence read is not failed product CI. Keep its exact trusted
       // route, never the API body/credential-bearing subprocess error.
-      throw Object.assign(new Error(`readiness evidence unavailable: GET ${path} (HTTP 403); no Ready certification`),
+      throw Object.assign(new Error(`readiness evidence unavailable: ${method} ${path} (HTTP 403); no Ready certification`),
         { code: "READINESS_READ_UNAVAILABLE", status: 403 });
     }
   };
+  const readGet = path => readEvidence("GET", path);
   const get = path => readGet(`${prefix}${path}`);
   async function pages(path, field, reader = get) {
     const items = [];
@@ -155,33 +158,30 @@ async function reconcileOnce({ repository, number, event, api = labelApi, manife
         reason: `${reason}${proof.approval && !covered ? "; approval does not cover current head (unproven delivery descendant)" : ""}`, proof };
     if (pull.draft) return approvalOnly("draft pull request");
     if (pull.head?.repo?.full_name !== repository) return approvalOnly("fork head");
-    if (pull.mergeable === false) return approvalOnly("merge conflict");
     const rules = await protection({ repository, get: path => readApi("GET", path.replace(/^\//, "")), readApi });
     if (rules.status === "unknown" || rules.unknown?.length) return approvalOnly(`protection unknown: ${rules.unknown?.join("; ") || "discovery incomplete"}`);
     if (rules.branch !== pull.base.ref) return approvalOnly(`non-default target ${JSON.stringify(pull.base.ref)}; default is ${JSON.stringify(rules.branch)}`);
     const requirements = [...rules.requiredChecks];
-    if (event?.workflow_run) {
-      const id = event.workflow_run.id;
-      if (!Number.isSafeInteger(id) || id < 1) throw new Error("invalid workflow-run identity");
-      const run = await get(`/actions/runs/${id}`);
-      if (!liveState && (run.head_sha !== pull.head.sha || !["completed", "queued", "in_progress", "waiting", "pending", "requested"].includes(run.status))) {
-        return approvalOnly("workflow head or status changed");
-      }
-      // Re-read pending/rerun state, never replay a delayed pending payload. An
-      // old-head wake-up may evaluate the replacement's fresh evidence, but an
-      // old producer must not constrain that replacement's decision.
-      if (run.head_sha === pull.head.sha && run.status !== "completed") return approvalOnly(`event workflow run ${id} pending (${run.status})`);
-    }
-    const runs = await pages(`/commits/${pull.head.sha}/check-runs?filter=all`, "check_runs");
-    const statuses = await pages(`/commits/${pull.head.sha}/statuses`);
-    if (runs.some(run => run.head_sha !== pull.head.sha)) return approvalOnly("check evidence head differs from current head");
-    const ci = requirements.length ? requiredChecksResult(requirements, runs, statuses)
-      : allHeadChecksResult(runs, statuses, await evaluatorCheckId({ repository, number, runs, get, runtime }),
+    let readinessReason;
+    if (requirements.length) {
+      const ci = await githubMergeReadiness({ repository, number, head: pull.head.sha, base: pull.base.ref, readApi: readEvidence, get });
+      if (!ci.green) return { ...approvalOnly(ci.reason), ...(ci.retryable ? { retryable: true } : {}) };
+      readinessReason = ci.reason;
+    } else {
+      // GitHub CLEAN is a weak signal with positively zero required contexts.
+      // Retain #59 exactly here, never use it as a competing protected policy.
+      if (pull.mergeable === false) return approvalOnly("merge conflict");
+      const runs = await pages(`/commits/${pull.head.sha}/check-runs?filter=all`, "check_runs");
+      const statuses = await pages(`/commits/${pull.head.sha}/statuses`);
+      if (runs.some(run => run.head_sha !== pull.head.sha)) return approvalOnly("check evidence head differs from current head");
+      const ci = allHeadChecksResult(runs, statuses, await evaluatorCheckId({ repository, number, runs, get, runtime }),
         await successfulCiCheckId({ repository, head: pull.head.sha, runs, get, runtime }));
-    if (!ci.green) return approvalOnly(ci.blockers.join("; "));
+      if (!ci.green) return approvalOnly(ci.blockers.join("; "));
+      readinessReason = "latest head checks/statuses satisfied and verified non-evaluator CI successful";
+    }
     const reader = archiveReaderFromGet(repository, path => readGet(path.replace(/^\//, "")));
     if (!await validateDelivery(reader, pull)) return approvalOnly("incomplete delivery");
-    return { pull, stage: "merge-ready", reason: requirements.length ? "complete delivery and required CI green" : "complete delivery, latest head checks/statuses satisfied and verified non-evaluator CI successful", proof };
+    return { pull, stage: "merge-ready", reason: `complete delivery; ${readinessReason}`, proof };
   }
   // Ignore timestamps and label arrays changed by our own writes, not head/body/review facts.
   const fingerprint = value => JSON.stringify({ stage: value.stage, reason: value.reason,
@@ -219,7 +219,7 @@ async function reconcileOnce({ repository, number, event, api = labelApi, manife
     if (after.stage !== final.stage || final.stage === "merge-ready" && fingerprint(after) !== fingerprint(final)) {
       await dropReady(); return { disposition: "changed-after-label" };
     }
-    return { disposition: desired.stage, reason: desired.reason, head: desired.pull.head.sha };
+    return { disposition: desired.stage, reason: desired.reason, head: desired.pull.head.sha, ...(desired.retryable ? { retryable: true } : {}) };
   } catch (error) {
     if (error.code === "READINESS_READ_UNAVAILABLE") {
       // Cleanup-only assignment reads with the writer are not certification

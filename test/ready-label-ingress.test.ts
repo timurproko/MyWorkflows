@@ -1,8 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { runInNewContext } from "node:vm";
 import { parse } from "yaml";
-import { describe, expect, it, vi } from "vitest";
-import { coalescingMain } from "../scripts/coalesce-ready-labels.mjs";
+import { describe, expect, it } from "vitest";
 
 const load = async (path: string) => parse(await readFile(path, "utf8"));
 function context(action = "labeled", extra: any = {}) {
@@ -61,8 +60,5 @@ describe("own-label events never allocate a runner or queue a PR-head check", ()
       // GitHub string comparisons are case-insensitive; model that here.
       expect(enabled(discover, context("edited", { vars: { DELIVERY_LABELS_ENABLED: value.toLowerCase() } }))).toBe(false);
     }
-    const api = vi.fn();
-    expect(await coalescingMain({ DELIVERY_LABELS_ENABLED: "FALSE" }, { api, report: vi.fn() })).toEqual({ disposition: "disabled" });
-    expect(api).not.toHaveBeenCalled();
   });
 });
