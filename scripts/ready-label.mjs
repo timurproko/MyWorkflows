@@ -15,6 +15,7 @@ import { captureReadyEvidence, evidenceRecords, PUSH_RECORD } from "./ready-labe
 import { setTimeout as sleep } from "node:timers/promises";
 import { githubMergeReadiness } from "./ready-label-merge-state.mjs";
 import { formatApiError } from "./label-api.mjs";
+import { cleanupUnavailableReady } from "./ready-label-cleanup.mjs";
 
 export async function deliverable(reader, pull) {
   const progress = parseImplementationProgress(pull.body ?? "");
@@ -98,11 +99,7 @@ async function reconcileOnce({ repository, number, event, api = labelApi, manife
       if ((await assignments()).includes(name)) throw error;
     }
   }
-  async function dropReady(reader = get) {
-    for (const name of (await assignments(reader)).filter(name => roleNames(manifest, "merge-ready").includes(name))) {
-      await remove(name, async () => (await assignments(reader)).includes(name) ? true : { done: true });
-    }
-  }
+  const dropReady = (reader = readEvidence) => cleanupUnavailableReady({ repository, number, api, readApi: reader, manifest });
   const permissions = new Map();
   async function authorized(actor) {
     if (permissions.has(actor)) return permissions.get(actor);
@@ -214,15 +211,19 @@ async function reconcileOnce({ repository, number, event, api = labelApi, manife
     if (definition?.name !== name || definition.color?.toLowerCase() !== wanted.color.toLowerCase()) {
       throw new Error("managed definition awaits base-label synchronization");
     }
-    for (const assigned of (await assignments()).filter(value => managedReviewNames(manifest).includes(value) && value !== name)) {
-      await remove(assigned, async () => fingerprint(await snapshot()) === fingerprint(confirmed));
-    }
-    const final = await snapshot();
-    // Assignment removals are not evidence changes (own Approved cleanup is ignored).
-    if (fingerprint(final) !== fingerprint(confirmed)) { await dropReady(); return { disposition: "changed-before-label" }; }
+    // A replacement must exist before any old stage is removed. Own App writes
+    // do not change review evidence; temporary overlap is safer than no stage.
     if (!(await assignments()).includes(name)) await api("POST", `${prefix}${issue}/labels`, { labels: [name] }, {
-      beforeRetry: async () => fingerprint(await snapshot()) === fingerprint(final),
+      beforeRetry: async () => fingerprint(await snapshot()) === fingerprint(confirmed),
     });
+    const final = await snapshot();
+    if (fingerprint(final) !== fingerprint(confirmed)) { await dropReady(); return { disposition: "changed-after-label" }; }
+    for (const assigned of (await assignments()).filter(value => managedReviewNames(manifest).includes(value) && value !== name)) {
+      if (!(await assignments()).includes(name) || fingerprint(await snapshot()) !== fingerprint(final)) {
+        await dropReady(); return { disposition: "changed-before-label" };
+      }
+      await remove(assigned, async () => (await assignments()).includes(name) && fingerprint(await snapshot()) === fingerprint(final));
+    }
     const after = await snapshot();
     if (after.stage !== final.stage || final.stage === "merge-ready" && fingerprint(after) !== fingerprint(final)) {
       await dropReady(); return { disposition: "changed-after-label" };
@@ -232,7 +233,7 @@ async function reconcileOnce({ repository, number, event, api = labelApi, manife
     if (error.code === "READINESS_READ_UNAVAILABLE") {
       // Cleanup-only assignment reads with the writer are not certification
       // evidence. Never retry a forbidden evidence read using write credentials.
-      await dropReady(path => api("GET", `${prefix}${path}`));
+      await dropReady(api);
       return { disposition: "readiness-unavailable", reason: error.message };
     }
     await dropReady();

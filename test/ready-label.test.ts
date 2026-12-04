@@ -77,6 +77,97 @@ async function unprotectedReplay() {
   return f;
 }
 
+describe("open-PR stage continuity", () => {
+  async function observe(f: Awaited<ReturnType<typeof fixture>>, extra: any = {}) {
+    const original = f.api.getMockImplementation()!;
+    const history: string[][] = [];
+    f.api.mockClear();
+    f.api.mockImplementation(async (method, path, body) => {
+      const value = await original(method, path, body);
+      if (["POST", "DELETE"].includes(method) && path.includes("/issues/1/labels")) {
+        history.push([...f.labels]);
+        if (f.pull.state === "open") expect(f.labels.some(label => Object.values(f.options.manifest.labels)
+          .some((role: any) => [role.name, ...role.previousNames].includes(label)))).toBe(true);
+      }
+      return value;
+    });
+    const result = await f.reconcile({ event: undefined, ...extra });
+    return { result, history };
+  }
+  it("adds Ready before removing Approved and preserves unrelated labels", async () => {
+    const f = await fixture();
+    const { history } = await observe(f);
+    expect(history[0]).toEqual([f.name("review-approved"), "unrelated", f.name("merge-ready")]);
+    expect(history.at(-1)).toEqual(["unrelated", f.name("merge-ready")]);
+  });
+  it.each(["review-approved", "under-review", "review-changes-needed"])("adds %s before withdrawing sole Ready", async stage => {
+    const f = await fixture(); await f.reconcile();
+    if (stage === "review-approved") f.runs[0].status = "queued";
+    if (stage === "review-changes-needed") { f.pull.head.sha = next; f.runs[0].status = "queued"; }
+    if (stage === "under-review") {
+      f.labels.push(f.name(stage));
+      f.events.push({ id: 100, event: "labeled", actor: { login: "owner" }, created_at: "2026-12-03T11:00:00Z", label: { name: f.name(stage) } });
+    }
+    await observe(f);
+    expect(f.labels).toEqual(["unrelated", f.name(stage)]);
+  });
+  it.each(["synchronize", "converted_to_draft", "dismissed"])("keeps a stage during early %s withdrawal", async action => {
+    const f = await fixture(); await f.reconcile();
+    await observe(f, { event: { action } });
+    const calls = f.api.mock.calls.filter(([method, path]) => method !== "GET" && path.includes("/issues/1/labels"));
+    const deletion = calls.findIndex(([method]) => method === "DELETE");
+    expect(calls.slice(0, deletion).some(([method, , body]) => method === "POST" && body.labels?.includes(f.name("review-changes-needed")))).toBe(true);
+  });
+  it("keeps Approved if the replacement Ready addition fails", async () => {
+    const f = await fixture(), original = f.api.getMockImplementation()!;
+    f.api.mockImplementation(async (method, path, body) => {
+      if (method === "POST" && body?.labels) throw new Error("addition refused");
+      return original(method, path, body);
+    });
+    await expect(f.reconcile({ event: undefined })).rejects.toThrow("addition refused");
+    expect(f.labels).toEqual([f.name("review-approved"), "unrelated"]);
+    expect(f.api.mock.calls.some(([method]) => method === "DELETE")).toBe(false);
+  });
+  it("retains the replacement when old-stage removal fails", async () => {
+    const f = await fixture(), original = f.api.getMockImplementation()!;
+    f.api.mockImplementation(async (method, path, body) => {
+      if (method === "DELETE") throw new Error("removal refused");
+      return original(method, path, body);
+    });
+    await expect(f.reconcile({ event: undefined })).rejects.toThrow("removal refused");
+    expect(f.labels).toContain(f.name("review-approved"));
+  });
+  it("compensates a changed head after Ready addition without an empty stage", async () => {
+    const f = await fixture(), original = f.api.getMockImplementation()!;
+    f.api.mockImplementation(async (method, path, body) => {
+      const value = await original(method, path, body);
+      if (method === "POST" && body?.labels?.includes(f.name("merge-ready"))) f.pull.head.sha = next;
+      return value;
+    });
+    const { result } = await observe(f);
+    expect(result).toMatchObject({ disposition: "changed-after-label" });
+    expect(f.labels).toEqual([f.name("review-approved"), "unrelated"]);
+  });
+  it("keeps a conservative stage after a denied evidence read when Ready was sole stage", async () => {
+    const f = await fixture(); f.labels.splice(0, 1, f.name("merge-ready"));
+    const readApi = async () => { throw Object.assign(new Error("denied"), { status: 403 }); };
+    const { result } = await observe(f, { readApi });
+    expect(result.disposition).toBe("readiness-unavailable");
+    expect(f.labels).toEqual(["unrelated", f.name("review-changes-needed")]);
+  });
+  it("moves a historic alias to the current stage without dropping all roles", async () => {
+    const f = await fixture();
+    f.labels.splice(0, 1, f.options.manifest.labels["review-approved"].previousNames[0]);
+    await observe(f);
+    expect(f.labels).toEqual(["unrelated", f.name("merge-ready")]);
+  });
+  it("closed PR cleanup intentionally leaves no stage", async () => {
+    const f = await fixture(); f.pull.state = "closed";
+    await observe(f);
+    expect(f.labels).toEqual(["unrelated"]);
+  });
+});
+
 describe("capture before coalescing and final-state evaluation", () => {
   it("captures immutable approval once before a later head/pending/closure wake-up", async () => {
     const f = await fixture();
@@ -130,7 +221,7 @@ describe("capture before coalescing and final-state evaluation", () => {
     expect(result).toMatchObject({ disposition: "readiness-unavailable", reason: expect.stringContaining("credential=readiness-evidence") });
     expect(result.reason).toContain("x-ratelimit-remaining=17"); expect(result.reason).toContain("x-github-request-id=ABC:123");
     expect(result.reason).not.toContain("never-log-me"); expect(f.labels).not.toContain(f.name("merge-ready"));
-    expect(f.api.mock.calls.every(([, path]) => path.includes("/labels"))).toBe(true);
+    expect(f.api.mock.calls.every(([, path]) => path.includes("/labels") || path.endsWith("/pulls/1"))).toBe(true);
   });
   it("a secondary-limit pause cannot replay a Ready addition after fresh state becomes draft", async () => {
     const f = await fixture(); f.events.splice(0); f.labels.splice(0); let additions = 0;
@@ -242,7 +333,7 @@ describe("head-bound readiness", () => {
     const result = await f.reconcile({ event: undefined, readApi: reader, protection: readinessProtection });
     expect(result).toEqual({ disposition: "readiness-unavailable", reason: `readiness evidence unavailable: GET ${private403.reconstructedXrbuildUncaughtRequest} (HTTP 403); no Ready certification` });
     expect(reader.mock.calls.some(([, route]) => route === "graphql")).toBe(true);
-    expect(f.labels).toEqual(["unrelated"]);
+    expect(f.labels).toEqual(["unrelated", f.name("review-changes-needed")]);
     expect(f.api.mock.calls.some(([, route]) => route.includes("/check-runs"))).toBe(false); // No writer certification fallback.
     const report = vi.fn();
     expect(await automationMain({ api: reader, manifest: f.options.manifest, report,
@@ -259,7 +350,7 @@ describe("head-bound readiness", () => {
     const result = await f.reconcile({ event: undefined, readApi: reader });
     expect(result).toMatchObject({ disposition: "readiness-unavailable", reason: expect.stringContaining("GET repos/owner/repo/pulls/1 (HTTP 403)") });
     expect(f.labels).not.toContain(f.name("merge-ready"));
-    expect(f.api.mock.calls.every(([, route]) => route.includes("/labels"))).toBe(true);
+    expect(f.api.mock.calls.every(([, route]) => route.includes("/labels") || route.endsWith("/pulls/1"))).toBe(true);
   });
   it("does not hide a cleanup write refusal behind evidence unavailability", async () => {
     const f = await fixture(); f.labels.push(f.name("merge-ready"));

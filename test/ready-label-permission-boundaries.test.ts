@@ -72,6 +72,9 @@ async function fixture(boundary?: keyof typeof boundaries, { protectedRepository
     return response(route);
   });
   const writer = vi.fn(async (method: string, route: string, payload?: any) => {
+    // Cleanup-only PR identity/definition/assignment reads cannot certify Ready.
+    if (method === "GET" && route === `${prefix}/pulls/1`) return structuredClone(pull);
+    if (method === "GET" && route.startsWith(`${prefix}/labels/`)) return response(route);
     if (method === "GET" && route.startsWith(`${prefix}/issues/1/labels?`)) return labels.map(name => ({ name }));
     if (method === "DELETE" && route.startsWith(`${prefix}/issues/1/labels/`)) {
       if (cleanupDenied) throw Object.assign(new Error("App cleanup write denied"), { status: 403 });
@@ -102,11 +105,13 @@ describe("permission boundaries through the default delivery validator", () => {
   it.each(Object.keys(boundaries) as (keyof typeof boundaries)[])("keeps a denied %s read advisory with its exact request, not a red check", async boundary => {
     const f = await fixture(boundary), request = `${prefix}${boundaries[boundary]}`;
     expect(await f.reconcile()).toEqual({ disposition: "readiness-unavailable", reason: `readiness evidence unavailable: GET ${request} (HTTP 403); no Ready certification` });
-    expect(f.labels).toEqual(["unrelated"]);
-    expect(f.writer.mock.calls.every(([method, route]) => method !== "GET" || route.includes("/issues/1/labels?"))).toBe(true);
+    const manifest = await loadBaseLabels();
+    expect(f.labels).toEqual(["unrelated", manifest.labels["review-changes-needed"].name]);
+    expect(f.writer.mock.calls.every(([method, route]) => method !== "GET" || route.includes("/labels") || route.endsWith("/pulls/1"))).toBe(true);
+    expect(f.writer.mock.calls.some(([, route]) => /check-runs|actions\/runs|\/commits|\/files|\/trees/.test(route))).toBe(false);
     f.labels.push(f.ready);
     expect(await f.run()).toBe(0);
-    expect(f.labels).toEqual(["unrelated"]);
+    expect(f.labels).toEqual(["unrelated", manifest.labels["review-changes-needed"].name]);
     expect(f.report).toHaveBeenCalledWith(expect.stringContaining(`::notice::Readiness could not be decided`));
     expect(f.report).toHaveBeenCalledWith(expect.stringContaining(`GET ${request} (HTTP 403)`));
     expect(f.report.mock.calls.some(([line]) => line.includes("automation failed"))).toBe(false);
