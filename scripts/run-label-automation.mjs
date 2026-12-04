@@ -55,6 +55,9 @@ export async function runLabelAutomation({ environment = process.env, api = labe
     // Context names and API-derived reasons are untrusted data, never new log lines/commands.
     const reason = result.reason && JSON.stringify(result.reason).slice(1, -1).slice(0, 1800);
     report(`Managed readiness PR #${number}: ${result.disposition}${reason ? ` (${reason})` : ""}.`);
+    if (result.disposition === "readiness-unavailable" || result.reason?.startsWith("protection unknown")) {
+      report(`::notice::Readiness could not be decided for PR #${number}; Ready was not certified. ${reason?.replace(/%/g, "%25") ?? "Evidence unavailable"}. Product CI and delivery gates are independent.`);
+    }
     return result;
   }
   if (operation === "sweep") {

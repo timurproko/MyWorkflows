@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import { loadBaseLabels } from "../scripts/repository-labels.mjs";
-import { reconcileReadyLabel } from "../scripts/ready-label.mjs";
+import { reconcileReadyLabel, readinessProtection } from "../scripts/ready-label.mjs";
 import { coveredApproval, requiredChecksGreen, selectApproval, READY_RECORD } from "../scripts/ready-label-policy.mjs";
 import replay from "./fixtures/ready-label/xrbuild-34-unprotected.json";
+import private403 from "./fixtures/ready-label/private-readiness-403.json";
+import { automationMain } from "../scripts/run-label-automation.mjs";
 
 const repository = "owner/repo", head = "a".repeat(40), next = "b".repeat(40), botLogin = "delivery[bot]", at = "2026-12-03T09:00:00Z";
 async function fixture(repository = "owner/repo") {
@@ -136,6 +138,64 @@ describe("head-bound readiness", () => {
     expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed", reason: expect.stringContaining("no head check/status evidence") });
     f.protection.mockResolvedValue({ status: "unknown", branch: "main", unknown: ["effective protection: HTTP 403"], expectedChecks: [], requiredChecks: [] });
     expect(await f.reconcile({ event: undefined })).toMatchObject({ reason: expect.stringContaining("protection unknown") });
+  });
+  it("proves private protection absence, then reports the exact forbidden head check read without a red advisory result", async () => {
+    const f = await unprotectedReplay(); f.pull.head.sha = private403.head;
+    f.labels.push(f.name("merge-ready"), "unrelated");
+    const reader = vi.fn(async (method, route) => {
+      const prefix = `repos/${private403.repository}`;
+      if (route === prefix) return { default_branch: "main" };
+      if (route.includes("/rules/branches/") || route.endsWith("/protection") || route === private403.reconstructedXrbuildUncaughtRequest) {
+        throw Object.assign(new Error("forbidden evidence"), { status: 403 });
+      }
+      if (route === `${prefix}/branches/main`) return private403.branch;
+      if (method === "POST" && route === "graphql") return private403.graphql;
+      return f.api(method, route);
+    });
+    const result = await f.reconcile({ event: undefined, readApi: reader, protection: readinessProtection });
+    expect(result).toEqual({ disposition: "readiness-unavailable", reason: `readiness evidence unavailable: GET ${private403.reconstructedXrbuildUncaughtRequest} (HTTP 403); no Ready certification` });
+    expect(reader.mock.calls.some(([, route]) => route === "graphql")).toBe(true);
+    expect(f.labels).toEqual(["unrelated"]);
+    expect(f.api.mock.calls.some(([, route]) => route.includes("/check-runs"))).toBe(false); // No writer certification fallback.
+    const report = vi.fn();
+    expect(await automationMain({ api: reader, manifest: f.options.manifest, report,
+      environment: { GITHUB_ACTIONS: "true", GITHUB_REPOSITORY: private403.repository, GITHUB_EVENT_NAME: "pull_request_target",
+        LABELS_OPERATION: "ready", LABELS_APP_SLUG: "delivery", LABELS_APP_TOKEN: "token", GH_TOKEN: "token", READINESS_PR_NUMBER: "1" },
+      event: { repository: { full_name: private403.repository }, action: "edited", pull_request: structuredClone(f.pull) },
+    })).toBe(0);
+    expect(report).toHaveBeenCalledWith(expect.stringContaining(`::notice::Readiness could not be decided`));
+    expect(report).toHaveBeenCalledWith(expect.stringContaining(private403.reconstructedXrbuildUncaughtRequest));
+  });
+  it("older Contents-only evidence can clear stale Ready without retrying its forbidden PR read with the writer", async () => {
+    const f = await fixture(); f.labels.push(f.name("merge-ready"));
+    const reader = async () => { throw Object.assign(new Error("missing PR read"), { status: 403 }); };
+    const result = await f.reconcile({ event: undefined, readApi: reader });
+    expect(result).toMatchObject({ disposition: "readiness-unavailable", reason: expect.stringContaining("GET repos/owner/repo/pulls/1 (HTTP 403)") });
+    expect(f.labels).not.toContain(f.name("merge-ready"));
+    expect(f.api.mock.calls.every(([, route]) => route.includes("/labels"))).toBe(true);
+  });
+  it("does not hide a cleanup write refusal behind evidence unavailability", async () => {
+    const f = await fixture(); f.labels.push(f.name("merge-ready"));
+    const original = f.api.getMockImplementation()!;
+    f.api.mockImplementation(async (method, route, body) => {
+      if (method === "DELETE") throw Object.assign(new Error("App label write denied"), { status: 403 });
+      return original(method, route, body);
+    });
+    const reader = async () => { throw Object.assign(new Error("evidence denied"), { status: 403 }); };
+    await expect(f.reconcile({ event: undefined, readApi: reader })).rejects.toThrow("App label write denied");
+  });
+  it("does not classify malformed evidence as an unavailable permission read", async () => {
+    const f = await fixture();
+    const reader = async (method, route) => route.includes("/check-runs?") ? { check_runs: null } : f.api(method, route);
+    await expect(f.reconcile({ event: undefined, readApi: reader })).rejects.toThrow("invalid readiness pagination");
+  });
+  it.each([401, 404, 429, 500])("does not hide an unexpected evidence HTTP %s", async status => {
+    const f = await fixture();
+    const reader = async (method, route) => {
+      if (route.endsWith("/pulls/1")) throw Object.assign(new Error("real error"), { status });
+      return f.api(method, route);
+    };
+    await expect(f.reconcile({ event: undefined, readApi: reader })).rejects.toThrow("real error");
   });
   it("does not read producer evidence or relax skipped checks when actual required contexts exist", async () => {
     const f = await fixture();

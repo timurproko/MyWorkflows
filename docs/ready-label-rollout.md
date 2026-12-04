@@ -102,7 +102,7 @@ jobs:
 
 The `workflow_run` subscription is essential: GitHub does not start check_run/check_suite workflows for Actions-created checks. `requested`, `in_progress` and `completed` handle pending/rerun removal as well as success. Do **not** use `workflows: ['*']` or include Review labels; that would subscribe to the label workflow's own completions. Read-only discovery additionally rejects its own known paths and resolves PRs from paginated commit associations when webhook PR arrays are empty. Old-head completions cannot certify replacement heads. Non-Actions providers use check_run/check_suite/status subscriptions.
 
-The **2026-12-04 audit snapshot** gives these exact producer lists and adoption states. It is dated evidence, not continuous monitoring; re-read before undertaking a follow-up.
+The **2026-12-04 07:37–07:45 UTC audit snapshot** gives these exact producer lists and adoption states. It is dated evidence, not continuous monitoring; re-read before undertaking a follow-up. Later in this task, `.xrbuild` PR #35 was verified merged at 08:13:32 UTC and its default-branch review caller was verified present; do not duplicate that adoption work.
 
 | Repository | Adoption at the audit snapshot | Exact `on.workflow_run.workflows` value |
 | --- | --- | --- |
@@ -146,6 +146,20 @@ After the shared fix merges, moving-main callers use it on the next subscribed e
 MyConfigs [run 47124908395](https://github.com/timurproko/MyConfigs/actions/runs/47124908395), readiness job `144318504932`, successfully minted/revoked the repository App token with Pull requests write. Its separate evidence GITHUB_TOKEN had only Contents/Metadata read. The missing capability was **Pull requests read on that job's evidence token**, not an absent installation, missing private-key secret or App write grant. The shared readiness job now explicitly requests Contents read and Pull requests read, within the existing delivery caller's ceiling. No App reinstall, secret rotation, repository setting change or Issues grant is needed: the maintainer ships this shared correction and a normal delivery event uses it.
 
 This does not grant extra Actions/checks/statuses/protection access to legacy delivery callers. Do not request scopes above their ceilings (that can reject the whole reusable workflow), and never use the write token as a certification fallback. MyConfigs #16's expanded advisory caller is installed as of the 2026-12-04 audit; keep it unchanged for continuous full check evidence. That separate job cannot grant rights retroactively to the delivery readiness job. Unknown further evidence still warns/fails closed. No live settings were changed during diagnosis.
+
+## Private-repository red advisory checks: evidence access, not failed CI
+
+`.xrbuild` [run 47292979129, job 144905592735](https://github.com/timurproko/.xrbuild/actions/runs/47292979129/job/144905592735) used shared tooling `b7ff6335...` and an evidence token with only Contents/Metadata/PullRequests read. The job exited 1 with a generic HTTP 403 warning. Protection REST refusals were already caught; the code could independently prove absence through branch/GraphQL reads, without Administration rights. The first uncaught CI-evidence request was:
+
+```text
+GET repos/timurproko/.xrbuild/commits/2bd0d31c6b52cbc89487ad7de6e8bf4307616d95/check-runs?filter=all&per_page=100&page=1
+```
+
+This path is reconstructed from call order, the job's permission ceiling and the contemporaneous no-review history; the historical log does not include endpoint telemetry or a recoverable expired job token. The regression fixture labels this distinction. Fresh signed-in reads prove `main protected:false`, null classic protection and a complete empty inherited rulesets connection. Those reads are independent absence evidence, not a claim that arbitrary forbidden protection reads mean no rules or that the historical job token was replayed.
+
+MyConfigs also had failed readiness jobs `144318019152`, `144318309187` and `144318504932`. The inspected last job in [run 47124908395](https://github.com/timurproko/MyConfigs/actions/runs/47124908395) used older tooling `69c070d5...` and only Contents/Metadata read; its first PR read (`GET repos/timurproko/MyConfigs/pulls/16`) lacked PullRequests read, the previously documented defect. The newest sampled Delivery run `47130971383` skipped readiness after closure, so it is not proof of runtime recovery. Fresh reads found no open MyConfigs PRs and independently confirmed the same branch/GraphQL absence conditions. No event was manufactured for either repository.
+
+A forbidden readiness evidence GET now returns `readiness-unavailable`, names the exact trusted request in a notice/summary and finishes the advisory runner successfully **without certifying Ready**. It removes stale Ready using cleanup-only App assignment reads/writes; those reads never substitute for certification evidence. If cleanup itself cannot be confirmed or an App write fails, the job still fails. Unknown protection likewise emits a notice, never a zero-context inference. Invalid inputs, malformed evidence and unexpected errors are not blanket-ignored. No workflow `continue-on-error` workaround, token widening, App reinstall, secret rotation, settings change or write-token certification fallback is introduced. Expanded callers remain necessary for full check/Actions/status evidence and prompt recomputation.
 
 ## What appears until adoption?
 

@@ -172,7 +172,9 @@ updates, transition/race limits and the exact runner contract](docs/delivery-lab
 The **2026-12-04 read-only audit** found expanded callers installed on herdr-app, crew, xrbuild,
 MyConfigs and MyWorkflows (self variant); the four external adoption PRs are no longer open work.
 At that snapshot a1 and .xrbuild lacked review callers (.xrbuild adoption was in draft PR #35), while
-xrbuild.dev needed full delivery/credential/policy bootstrap. These are dated observations, not a live inventory.
+xrbuild.dev needed full delivery/credential/policy bootstrap. Subsequently, .xrbuild PR #35 merged at
+08:13:32 UTC on the same day and its default-branch review caller was verified present; do not duplicate it.
+These are dated observations, not a live inventory.
 Crew/herdr Actions policies had already been repaired; crew still lacked a post-repair run, while herdr
 had successful reconciliation. Crew/MyConfigs' blue Approved definitions awaited ordinary current-main sync,
 not a manual migration. See [the dated adoption table and caller YAML](docs/ready-label-rollout.md#exact-caller-change).
@@ -182,7 +184,7 @@ approval, but cannot approve new human commits. An unreviewed finished head can 
 Check completion and same-head reruns require the expanded separate caller; keep installed subscriptions intact.
 Repositories without that caller cannot bind old Crew labels to a head; fresh captured evidence is required to claim approval, not to become Ready.
 The source recolour's historical order was reference PR #55 **before** semantics PR #56, then the lime-observation bot PR. The audit found the source palette/reference snapshots aligned; do not repeat those migration instructions. Consumers still blue or old-green sync in place on ordinary events. See [the historical order and failure modes](docs/ready-label-rollout.md#source-reference-pr-55-maintainer-merge-order).
-The shared delivery readiness job now explicitly has PR read on its evidence token, fixing MyConfigs' Contents-only 403; no App reinstall or secret rotation is needed. Older callers can still lack check/protection evidence.
+The shared delivery readiness job explicitly has PR read on its evidence token, fixing MyConfigs' older Contents-only 403; delivery callers can still lack Checks/Actions/Statuses read. Forbidden evidence reads now yield a successful advisory `readiness-unavailable` notice with the exact request and no Ready certification, after guarded stale-Ready cleanup. Cleanup/write failures still fail. No App reinstall, permission widening or write-token certification fallback is used; see [the private 403 diagnosis](docs/ready-label-rollout.md#private-repository-red-advisory-checks-evidence-access-not-failed-ci).
 No external repository or live policy is changed here. Older public read scopes can leave requirements unknown;
 unknown evidence never grants Ready. The zero-context fallback now satisfies routine skipped maintenance jobs
 alongside verified real CI success, repairing the private-repository blocker observed in the audit; it neither

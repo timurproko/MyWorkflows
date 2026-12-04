@@ -1,0 +1,24 @@
+{
+  "provenance": {
+    "captured": "2026-12-04",
+    "note": "Read-only signed-in API branch/GraphQL proof and gh-axi FORBIDDEN responses. Historical job logs record only a generic HTTP 403, not its request path/body. Limited-token endpoint failures below are reconstructed regression controls from token ceilings and call order, not a replay using an expired GITHUB_TOKEN.",
+    "xrbuildLog": "https://github.com/timurproko/.xrbuild/actions/runs/47292979129/job/144905592735",
+    "xrbuildTooling": "b7ff63358df6c68f78981c44802c59553e031f4c",
+    "myconfigsLog": "https://github.com/timurproko/MyConfigs/actions/runs/47124908395/job/144318504932",
+    "myconfigsTooling": "69c070d5ab089436606d6067189247f0ad59cb39"
+  },
+  "repository": "timurproko/.xrbuild",
+  "head": "2bd0d31c6b52cbc89487ad7de6e8bf4307616d95",
+  "observedXrbuildPermissions": ["contents:read", "metadata:read", "pull-requests:read"],
+  "observedMyconfigsPermissions": ["contents:read", "metadata:read"],
+  "privateRestDenied": {
+    "status": 403,
+    "renderedCode": "FORBIDDEN",
+    "renderedMessage": "Insufficient permissions for this action",
+    "paths": ["repos/timurproko/.xrbuild/rules/branches/main", "repos/timurproko/.xrbuild/branches/main/protection"]
+  },
+  "branch": {"name":"main","protected":false},
+  "graphql": {"data":{"repository":{"ref":{"branchProtectionRule":null},"rulesets":{"nodes":[],"pageInfo":{"hasNextPage":false}}}}},
+  "reconstructedXrbuildUncaughtRequest": "repos/timurproko/.xrbuild/commits/2bd0d31c6b52cbc89487ad7de6e8bf4307616d95/check-runs?filter=all&per_page=100&page=1",
+  "reconstructedMyconfigsUncaughtRequest": "repos/timurproko/MyConfigs/pulls/16"
+}

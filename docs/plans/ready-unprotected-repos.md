@@ -1,6 +1,6 @@
 # Ready for positively unprotected repositories
 
-Status: approved by the coordinator; implementation is in progress.
+Status: approved and implemented, including the coordinator's advisory-403 scope extension. Outcome commits and targeted results are recorded in the PR and handoff report.
 
 ## Problem and evidence
 
@@ -132,16 +132,18 @@ The cited job has only Contents/Metadata/PullRequests read. Protection REST erro
 are already caught and alternative GraphQL absence proof exists; the first
 uncaught CI read is the head check-runs listing, which requires Checks read.
 
-- Capture the private entitlement 403 and independent branch/GraphQL proof in a
-  secret-free regression fixture. Do not equate any 403 with absent protection.
+- Capture the private protection REST 403 (gh-axi renders FORBIDDEN, not the raw
+  entitlement message) and independent branch/GraphQL proof in a secret-free
+  regression fixture. Do not equate any 403 with absent protection.
 - Replay the limited-token boundary and report the exact trusted request path;
   historical logs omit request telemetry, so distinguish reconstruction from
   direct token replay. Existing expired job credentials cannot be recovered.
 - Preserve the existing permission-safe zero-context proof and unknown handling.
   No caller permission escalation or write-credential evidence fallback.
 - Classify forbidden check/status/Actions evidence reads as readiness unavailable,
-  remove stale Ready through the existing guarded cleanup, and finish the advisory
-  runner successfully with a clear notice. Unproven evidence never grants Ready.
+  remove stale Ready through guarded cleanup-only App assignment reads/writes,
+  never writer certification evidence, and finish the advisory runner successfully
+  with a clear notice. Unproven evidence never grants Ready.
 - Do not swallow App label-write failures, invalid inputs, malformed evidence or
   unexpected errors; keep their nonzero result and test those negative controls.
 - Check MyConfigs' recent readiness jobs read-only and report actual evidence,
