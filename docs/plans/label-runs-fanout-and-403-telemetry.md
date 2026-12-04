@@ -1,6 +1,6 @@
 # GitHub-owned Ready, coalesced label runs and refusal telemetry
 
-Status: revised design explicitly approved by the person through the coordinator; implementation continues without another approval stop. Earlier commits implemented the original plan; incompatible parts are removed rather than retained as competing modes.
+Status: all three revised outcomes implemented after explicit approval by the person through the coordinator. Earlier commits implemented the original plan; incompatible parts are removed rather than retained as competing modes.
 
 ## Problem and scope
 
@@ -50,7 +50,7 @@ Update this repository's template and `.github/workflows/self-review-labels.yml`
 
 ### Expected runs and latency
 
-Let W=producer attempts, P=relevant lifecycle/body events, L=external labels, A=own App labels, R=reviews, C=check-run events, S=suite events and T=statuses. Old Review labels workflow records are approximately `3W+P+L+A+R+C+S+T` (requested is absent for reruns); after adoption they are `W+P+L+A+R`. A still creates workflow records but all jobs immediately skip. Example W=2, P=4, L=2, A=4, others zero: 16 → 12 records and 16 → 8 expensive requests before native coalescing, with immutable capture jobs counted separately. Delivery no longer adds four competing stage-evaluation requests in this example. Legacy callers keep their workflow-record volume until edited, but shared filtering/coalescing reduces expensive work immediately.
+Let W=producer attempts, P=relevant lifecycle/body events, L=external labels, A=own App labels, R=reviews, C=check-run events, S=suite events and T=statuses. Old Review labels workflow records are approximately `3W+P+L+A+R+C+S+T` (requested is absent for reruns); after adoption they are `W+P+L+A+R`. A still creates workflow records but all jobs immediately skip. Example W=2, P=4, L=2, A=4, others zero: 16 → 12 records and 16 → 8 expensive requests before native coalescing, with immutable capture jobs counted separately. For P=synchronize/edited/ready_for_review/closed, Delivery's three former open-PR evaluations are removed; one push-capture job and its existing closed-PR cleanup fallback remain separately counted. Legacy callers keep their workflow-record volume until edited, but shared filtering/coalescing reduces expensive work immediately.
 
 A burst has one running writer plus one replaceable pending writer, not a historical FIFO backlog. After the final accepted event, expected queue delay is the remainder of one running writer plus normal startup and a fresh evaluation. No fixed GitHub scheduling SLA, timed recovery from API/platform failures, or Ready-after-merge guarantee is claimed.
 
@@ -61,6 +61,12 @@ A burst has one running writer plus one replaceable pending writer, not a histor
 - Distinguish ordinary permission refusals, primary exhaustion and secondary 403/429 limits. Retry safe reads (including read-only GraphQL queries) and demonstrated-idempotent exact assignment writes with the same credential. Honor Retry-After seconds/date, otherwise start at 60s with exponential backoff and bounded jitter. Use injectable transport/clock/sleep/random; allow at most two retries and enforce time/wait budgets. Never retry early because a server delay exceeds the remaining budget.
 - Do not blindly replay comment creation or other non-idempotent POSTs after ambiguous failure. Capture rereads durable source keys before a later retry; preserve failure when safe replay cannot be proven. Ordinary permission refusals are not retried. Primary exhaustion is reported with reset metadata, not hammered as a secondary limit.
 - Preserve #59's boundaries: refused certification reads are advisory after guarded stale-Ready cleanup and cannot certify Ready; cleanup/App writes still fail on refusal/exhaustion. No credential fallback or permission broadening.
+
+## Implementation validation
+
+The final targeted label/transport/policy/runner/workflow/reference/pruning set passes 639 tests across 23 explicitly selected files; this is not the full repository suite. New deterministic cases cover reported xrbuild #124 CLEAN despite a later red dispatch, lazy-state retries, strict unprotected fallback, native pending supersession, immediate own-write skips, all actual shared advisory identities, sanitized headers/roles, bounded secondary-limit delays, write fresh-state guards and duplicate-comment prevention. The exact GraphQL advisory query was also accepted in a read-only request for already-merged PR #124 (current UNKNOWN; no live readiness assertion).
+
+No caller, label, setting, grant or external repository was modified. Remaining limits are explicit: GitHub scheduling/delivery/API availability, bounded retry exhaustion, unknown/custom App identity taking the conservative path, and completion-only subscriptions not waking on pending reruns or arbitrary external status changes. Exact seven-repository recommendations and counts are above and in the rollout guide. Historical 403 cause remains unknown; new diagnostics preserve the request boundary without guessing it.
 
 ## Validation and delivery
 

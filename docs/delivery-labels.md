@@ -273,11 +273,17 @@ churn produce visible advisory warnings/summaries; required delivery jobs are in
 occurs before token minting or label API reads and no fallback credential is used for writes.
 
 Limits: GitHub's timestamps can tie, so the event-id tie-break is deterministic rather than a subsecond wall-clock
-claim. History/webhook visibility delays, failed APIs, explicit cancellations, queue overflow (100 pending jobs)
+claim. History/webhook visibility delays, failed APIs, explicit cancellations, capture/definition queue overflow (100 pending jobs)
 and consumer whole-run cancellation can postpone reconciliation. There is no schedule/backfill, historical sweep,
 lease, timer, crash-expiry guarantee or cross-controller lock. GitHub offers no atomic delete-if-still-open-and-latest
 endpoint; the read/DELETE race remains: independent writers or closure/reopen between the last read and DELETE remain a non-atomic race. The
 closed-event job still owns closures; no stale verdict or review label is automatically restored after reopening.
+
+### Refusals and secondary-rate-limit recovery
+
+API notices and terminal warnings retain sanitized method/path, credential role (`readiness-evidence`, `delivery-app`, `signed-in-cli`) and allowlisted rate-limit/retry/request-id headers. Arbitrary query values and label-name path segments are redacted; tokens, request/response bodies, subprocess exceptions and environments are never printed. Annotation/Markdown/control characters and lengths are bounded. Protection-unknown and readiness-unavailable retain the same context; a successful fallback does not silently erase the original refused-request notice.
+
+Secondary 403/429 limits honor Retry-After seconds/date, otherwise start at 60 seconds with exponential backoff and bounded jitter, at most two retries and bounded elapsed/wait budgets. A delay exceeding budget fails rather than retrying early. Only safe reads/read-only GraphQL and guarded idempotent writes are replayed with the same credential. Ready/assignment retries recheck current snapshots/winners/closure after the delay; capture retries reread the exact durable source key and converge without duplicating comments. Ordinary permission refusals and primary quota exhaustion are reported, not hammered. Refused certification reads remain advisory after guarded stale-Ready cleanup; real App cleanup/write failures still fail. No credential fallback or added grants.
 
 ## Review loop and stage meanings
 

@@ -14,6 +14,7 @@ import { SHA, coveredApproval, later, allHeadChecksResult, roleNames, selectAppr
 import { captureReadyEvidence, evidenceRecords, PUSH_RECORD } from "./ready-label-capture.mjs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { githubMergeReadiness } from "./ready-label-merge-state.mjs";
+import { formatApiError } from "./label-api.mjs";
 
 export async function deliverable(reader, pull) {
   const progress = parseImplementationProgress(pull.body ?? "");
@@ -57,8 +58,9 @@ async function reconcileOnce({ repository, number, event, api = labelApi, manife
       if (error.status !== 403) throw error;
       // A refused evidence read is not failed product CI. Keep its exact trusted
       // route, never the API body/credential-bearing subprocess error.
-      throw Object.assign(new Error(`readiness evidence unavailable: ${method} ${path} (HTTP 403); no Ready certification`),
-        { code: "READINESS_READ_UNAVAILABLE", status: 403 });
+      const request = formatApiError(error) || `${method} ${path} (HTTP 403)`;
+      throw Object.assign(new Error(`readiness evidence unavailable: ${request}; no Ready certification`),
+        { code: "READINESS_READ_UNAVAILABLE", status: 403, request: error.request });
     }
   };
   const readGet = path => readEvidence("GET", path);
@@ -88,8 +90,8 @@ async function reconcileOnce({ repository, number, event, api = labelApi, manife
     if (values.some(label => typeof label.name !== "string")) throw new Error("invalid readiness labels");
     return values.map(label => label.name);
   };
-  async function remove(name) {
-    try { await api("DELETE", `${prefix}${issue}/labels/${encodeURIComponent(name)}`); }
+  async function remove(name, beforeRetry) {
+    try { await api("DELETE", `${prefix}${issue}/labels/${encodeURIComponent(name)}`, undefined, { beforeRetry }); }
     catch (error) {
       if (error.status !== 404) throw error;
       await currentPull();
@@ -97,7 +99,9 @@ async function reconcileOnce({ repository, number, event, api = labelApi, manife
     }
   }
   async function dropReady(reader = get) {
-    for (const name of (await assignments(reader)).filter(name => roleNames(manifest, "merge-ready").includes(name))) await remove(name);
+    for (const name of (await assignments(reader)).filter(name => roleNames(manifest, "merge-ready").includes(name))) {
+      await remove(name, async () => (await assignments(reader)).includes(name) ? true : { done: true });
+    }
   }
   const permissions = new Map();
   async function authorized(actor) {
@@ -210,11 +214,15 @@ async function reconcileOnce({ repository, number, event, api = labelApi, manife
     if (definition?.name !== name || definition.color?.toLowerCase() !== wanted.color.toLowerCase()) {
       throw new Error("managed definition awaits base-label synchronization");
     }
-    for (const assigned of (await assignments()).filter(value => managedReviewNames(manifest).includes(value) && value !== name)) await remove(assigned);
+    for (const assigned of (await assignments()).filter(value => managedReviewNames(manifest).includes(value) && value !== name)) {
+      await remove(assigned, async () => fingerprint(await snapshot()) === fingerprint(confirmed));
+    }
     const final = await snapshot();
     // Assignment removals are not evidence changes (own Approved cleanup is ignored).
     if (fingerprint(final) !== fingerprint(confirmed)) { await dropReady(); return { disposition: "changed-before-label" }; }
-    if (!(await assignments()).includes(name)) await api("POST", `${prefix}${issue}/labels`, { labels: [name] });
+    if (!(await assignments()).includes(name)) await api("POST", `${prefix}${issue}/labels`, { labels: [name] }, {
+      beforeRetry: async () => fingerprint(await snapshot()) === fingerprint(final),
+    });
     const after = await snapshot();
     if (after.stage !== final.stage || final.stage === "merge-ready" && fingerprint(after) !== fingerprint(final)) {
       await dropReady(); return { disposition: "changed-after-label" };

@@ -1,12 +1,13 @@
 import { appendFile, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { labelApi, syncLabels, validateRepository } from "./repository-labels.mjs";
+import { labelApi, createLabelApi, syncLabels, validateRepository } from "./repository-labels.mjs";
 import { cleanupReviewLabel } from "./review-label-cleanup.mjs";
 import { reconcileReviewLabels } from "./review-label-reconciliation.mjs";
 import { sweepReviewLabels } from "./review-label-sweep.mjs";
 import { reconcileReadyLabel } from "./ready-label.mjs";
 import { readinessCandidates, READY_EVENTS } from "./ready-label-events.mjs";
+import { formatApiError } from "./label-api.mjs";
 
 // JSON plus Markdown/HTML escaping keeps arbitrary UI names inert in logs and summaries.
 const data = value => JSON.stringify(value).replace(/[<>&`*_[\]#!|]/g, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
@@ -35,6 +36,8 @@ export async function runLabelAutomation({ environment = process.env, api = labe
   if (!dryRun && (!environment.LABELS_APP_TOKEN || environment.GH_TOKEN !== environment.LABELS_APP_TOKEN)) {
     throw new Error("label writes require the separate delivery App token with Pull requests write");
   }
+  const defaultApi = api === labelApi;
+  if (defaultApi) api = createLabelApi({ token: environment.GH_TOKEN, credentialRole: dryRun ? "readiness-evidence" : "delivery-app", report });
   if (operation === "ready") {
     event ??= JSON.parse(await readFile(environment.GITHUB_EVENT_PATH, "utf8"));
     const botLogin = `${environment.LABELS_APP_SLUG}[bot]`;
@@ -42,8 +45,8 @@ export async function runLabelAutomation({ environment = process.env, api = labe
       report("Managed readiness: own label write; no new review evidence.");
       return { disposition: "own-write" };
     }
-    const readApi = api === labelApi && environment.READINESS_READ_TOKEN
-      ? (method, path, body) => labelApi(method, path, body, environment.READINESS_READ_TOKEN) : api;
+    if (defaultApi && !environment.READINESS_READ_TOKEN) throw new Error("readiness certification requires its separate evidence credential");
+    const readApi = defaultApi ? createLabelApi({ token: environment.READINESS_READ_TOKEN, credentialRole: "readiness-evidence", report }) : api;
     const liveState = environment.READINESS_LIVE_STATE === "true";
     const candidates = await readinessCandidates({ repository, eventName: environment.GITHUB_EVENT_NAME, event, api: readApi, includeChangedHeads: liveState });
     const number = Number(environment.READINESS_PR_NUMBER);
@@ -57,7 +60,7 @@ export async function runLabelAutomation({ environment = process.env, api = labe
     // Context names and API-derived reasons are untrusted data, never new log lines/commands.
     const reason = result.reason && JSON.stringify(result.reason).slice(1, -1).slice(0, 1800);
     report(`Managed readiness PR #${number}: ${result.disposition}${reason ? ` (${reason})` : ""}.`);
-    if (result.disposition === "readiness-unavailable" || result.reason?.startsWith("protection unknown")) {
+    if (result.disposition === "readiness-unavailable" || result.mergeStateUnknown || result.reason?.startsWith("protection unknown")) {
       report(`::notice::Readiness could not be decided for PR #${number}; Ready was not certified. ${reason?.replace(/%/g, "%25") ?? "Evidence unavailable"}. Product CI and delivery gates are independent.`);
     }
     return result;
@@ -101,7 +104,8 @@ export async function automationMain(options = {}) {
     await runLabelAutomation({ ...options, environment, report: message => { messages.push(message); report(message); } });
     return 0;
   } catch (error) {
-    const message = `Delivery label automation failed${error.status ? ` (HTTP ${error.status})` : ""}; check trusted inputs, App secrets, repository Pull requests write access and caller Actions/checks/statuses/protection read access. Promotion/finalization are independent. No fallback credential was used for writes.`;
+    const detail = formatApiError(error);
+    const message = `Delivery label automation failed${error.status ? ` (HTTP ${error.status})` : ""}${detail ? `; ${detail}` : ""}; check trusted inputs, App secrets, repository Pull requests write access and caller Actions/checks/statuses/protection read access. Promotion/finalization are independent. No fallback credential was used for writes.`;
     messages.push(message);
     report(`::warning::${message}`);
     return 1;

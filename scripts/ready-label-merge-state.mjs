@@ -8,7 +8,7 @@ const id = value => Number.isSafeInteger(value) && value > 0;
 function advisoryWorkflow(name, number) {
   const labels = ["Discover readiness candidates (advisory)", "Capture immutable review evidence (advisory)", `Reconcile managed review labels (advisory) (${number})`];
   if (labels.some(suffix => name?.endsWith(` / ${suffix}`))) return "review-labels.yml";
-  if (["Capture delivery push evidence (advisory)", "Recompute merge readiness (advisory)", "Sync the base labels", "Clear the closed pull request's managed review labels"].some(suffix => name?.endsWith(` / ${suffix}`))) return "delivery.yml";
+  if (["Capture delivery push evidence (advisory)", "Recompute merge readiness (advisory)", "Policy and default-branch health (advisory)", "Sync the base labels", "Clear the closed pull request's managed review labels"].some(suffix => name?.endsWith(` / ${suffix}`))) return "delivery.yml";
   return null;
 }
 

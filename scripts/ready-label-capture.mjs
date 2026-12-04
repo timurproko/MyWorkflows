@@ -57,7 +57,13 @@ export async function captureReadyEvidence({ repository, number, event, botLogin
   const existing = records.find(value => value.id === record.id);
   if (existing && JSON.stringify(existing) !== JSON.stringify(record)) throw new Error("immutable evidence key changed");
   if (!existing) {
-    await api("POST", `${prefix}/issues/${number}/comments`, { body: `${marker}${JSON.stringify(record)}\n-->` });
+    await api("POST", `${prefix}/issues/${number}/comments`, { body: `${marker}${JSON.stringify(record)}\n-->` }, {
+      beforeRetry: async () => {
+        const found = evidenceRecords(await pages("comments"), { repository, number, botLogin, marker }).find(value => value.id === record.id);
+        if (found && JSON.stringify(found) !== JSON.stringify(record)) throw new Error("immutable evidence key changed");
+        return found ? { done: true } : true;
+      },
+    });
   }
   return { disposition: "captured", kind: record.kind, head: record.head };
 }

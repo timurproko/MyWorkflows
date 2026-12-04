@@ -1,4 +1,5 @@
 import { validateRepository } from "./repository-labels.mjs";
+import { formatApiError } from "./label-api.mjs";
 
 const pin = value => value == null || value === -1 || Number.isSafeInteger(value) && value > 0;
 function checks(values) {
@@ -17,7 +18,7 @@ function classicChecks(rule, graphql = false) {
   return checks([...entries.map(check => ({ context: check.context, integration_id: graphql ? check.app?.databaseId : check.app_id })),
     ...contexts.filter(context => !entries.some(check => check.context === context)).map(context => ({ context }))]);
 }
-const failure = (source, error) => `${source}: ${error.status ? `HTTP ${error.status}` : "unavailable or malformed evidence"}`;
+const failure = (source, error) => `${source}: ${formatApiError(error) || (error.status ? `HTTP ${error.status}` : "unavailable or malformed evidence")}`;
 
 /** Actual effective requirements, not desired settings or settings-diagnostic uncertainty.
  * REST classic protection needs Administration; Ref reads can prove the same state

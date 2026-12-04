@@ -6,6 +6,7 @@ import replay from "./fixtures/ready-label/xrbuild-34-unprotected.json";
 import private403 from "./fixtures/ready-label/private-readiness-403.json";
 import { automationMain } from "../scripts/run-label-automation.mjs";
 import { captureReadyEvidence, PUSH_RECORD } from "../scripts/ready-label-capture.mjs";
+import { createLabelApi } from "../scripts/label-api.mjs";
 
 const repository = "owner/repo", head = "a".repeat(40), next = "b".repeat(40), botLogin = "delivery[bot]", at = "2026-12-03T09:00:00Z";
 async function fixture(repository = "owner/repo") {
@@ -119,6 +120,29 @@ describe("capture before coalescing and final-state evaluation", () => {
     const sleep = vi.fn(async () => {});
     await expect(f.reconcile({ event: undefined, retryChanged: true, sleep })).rejects.toThrow("retry budget exhausted");
     expect(sleep).toHaveBeenCalledTimes(2); expect(f.labels).not.toContain(f.name("merge-ready"));
+  });
+  it("refused evidence retains credential/rate metadata and cleanup never certifies with the App", async () => {
+    const f = await fixture(); f.labels.push(f.name("merge-ready"));
+    const report = vi.fn();
+    const reader = createLabelApi({ credentialRole: "readiness-evidence", token: "never-log-me", report,
+      request: async () => ({ status: 403, headers: { "x-ratelimit-remaining": "17", "x-ratelimit-resource": "core", "x-github-request-id": "ABC:123" }, body: '{"message":"not logged"}' }) });
+    const result = await f.reconcile({ event: undefined, readApi: reader });
+    expect(result).toMatchObject({ disposition: "readiness-unavailable", reason: expect.stringContaining("credential=readiness-evidence") });
+    expect(result.reason).toContain("x-ratelimit-remaining=17"); expect(result.reason).toContain("x-github-request-id=ABC:123");
+    expect(result.reason).not.toContain("never-log-me"); expect(f.labels).not.toContain(f.name("merge-ready"));
+    expect(f.api.mock.calls.every(([, path]) => path.includes("/labels"))).toBe(true);
+  });
+  it("a secondary-limit pause cannot replay a Ready addition after fresh state becomes draft", async () => {
+    const f = await fixture(); f.events.splice(0); f.labels.splice(0); let additions = 0;
+    const writer = createLabelApi({ credentialRole: "delivery-app", report: vi.fn(), random: () => 0,
+      sleep: async () => { f.pull.draft = true; },
+      request: async ({ method, path, body }) => {
+        if (method === "POST" && path.endsWith("/labels")) { additions++; return { status: 403, body: '{"message":"secondary rate limit"}' }; }
+        return { status: 200, body: await f.api(method, path, body) };
+      },
+    });
+    await expect(f.reconcile({ event: undefined, api: writer, readApi: f.api })).rejects.toMatchObject({ status: 403 });
+    expect(additions).toBe(1); expect(f.labels).not.toContain(f.name("merge-ready"));
   });
   it("UNKNOWN retries shortly, then qualifies without another event", async () => {
     const f = await fixture(); f.events.splice(0); f.labels.splice(0);

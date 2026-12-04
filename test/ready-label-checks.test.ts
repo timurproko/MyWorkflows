@@ -63,6 +63,11 @@ describe("UNSTABLE is ready only for positively proven own non-required advisory
     expect(await f.evaluate()).toMatchObject({ green: true, reason: expect.stringContaining("only proven non-required") });
     expect(f.readApi.mock.calls[1][2].query).toBe(MERGE_CHECKS_QUERY);
   });
+  it.each(["Capture delivery push evidence (advisory)", "Policy and default-branch health (advisory)", "Sync the base labels", "Clear the closed pull request's managed review labels"])("can prove the actual delivery advisory %s without exempting required jobs", async name => {
+    const f = fixture("UNSTABLE"); f.node.name = `delivery / ${name}`; f.job.name = f.node.name;
+    f.run.referenced_workflows[0].path = "timurproko/MyWorkflows/.github/workflows/delivery.yml@main";
+    expect(await f.evaluate()).toMatchObject({ green: true });
+  });
   it.each(["required", "external", "name", "url", "suite", "run-head", "run-attempt", "run-repository", "reference", "job-url", "job-status", "job-attempt", "job-head"])("does not exempt %s", async kind => {
     const f = fixture("UNSTABLE");
     if (kind === "required") f.node.isRequired = true;

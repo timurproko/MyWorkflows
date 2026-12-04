@@ -46,6 +46,13 @@ function fake({ target = repository, states = ["closed"], labels = [name, "keep-
 }
 
 describe("closed-PR advisory review-label cleanup", () => {
+  it("a secondary-limit retry guard cannot delete a reopened PR's fresh assignment", async () => {
+    const states = ["closed"], f = fake({ states });
+    await cleanupReviewLabel({ repository, event: event(), api: f.api });
+    const retry = f.api.mock.calls.find(([method]) => method === "DELETE")![3].beforeRetry;
+    states[0] = "open"; f.applied.push(name);
+    expect(await retry()).toBe(false); expect(f.applied).toContain(name);
+  });
   it.each(["owner/repo.name", "owner/.hidden"])("cleans dotted repositories directly and through the workflow runner: %s", async repository => {
     for (const merged of [true, false]) {
       for (const automated of [false, true]) {
@@ -58,7 +65,7 @@ describe("closed-PR advisory review-label cleanup", () => {
         expect(applied).toEqual(["keep-me"]);
         expect(api.mock.calls.every(([, path]) => path.startsWith(`repos/${repository}/`))).toBe(true);
         expect(api.mock.calls.filter(([method]) => method !== "GET")).toEqual([
-          ["DELETE", `repos/${repository}/issues/14/labels/${encodeURIComponent(name)}`],
+          ["DELETE", `repos/${repository}/issues/14/labels/${encodeURIComponent(name)}`, undefined, { beforeRetry: expect.any(Function) }],
         ]);
       }
     }
@@ -101,7 +108,7 @@ describe("closed-PR advisory review-label cleanup", () => {
           expect(applied).toEqual(retained);
           // Only managed assignments are removed; no additions or definition/unrelated writes.
           expect(api.mock.calls.filter(([method]) => method !== "GET")).toEqual(removed.map(label => [
-            "DELETE", `repos/${repository}/issues/14/labels/${encodeURIComponent(label)}`,
+            "DELETE", `repos/${repository}/issues/14/labels/${encodeURIComponent(label)}`, undefined, { beforeRetry: expect.any(Function) },
           ]));
         }
       }
