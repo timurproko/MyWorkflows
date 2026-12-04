@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { loadBaseLabels } from "../scripts/repository-labels.mjs";
 import { reconcileReadyLabel, readinessProtection } from "../scripts/ready-label.mjs";
-import { coveredApproval, requiredChecksGreen, selectApproval, READY_RECORD } from "../scripts/ready-label-policy.mjs";
+import { coveredApproval, selectApproval, READY_RECORD } from "../scripts/ready-label-policy.mjs";
 import replay from "./fixtures/ready-label/xrbuild-34-unprotected.json";
 import private403 from "./fixtures/ready-label/private-readiness-403.json";
 import { automationMain } from "../scripts/run-label-automation.mjs";
+import { captureReadyEvidence, PUSH_RECORD } from "../scripts/ready-label-capture.mjs";
+import { createLabelApi } from "../scripts/label-api.mjs";
 
 const repository = "owner/repo", head = "a".repeat(40), next = "b".repeat(40), botLogin = "delivery[bot]", at = "2026-12-03T09:00:00Z";
 async function fixture(repository = "owner/repo") {
@@ -18,9 +20,17 @@ async function fixture(repository = "owner/repo") {
   const reviews: any[] = [], comments: any[] = [];
   const runs: any[] = [{ id: 1, name: "CI required", head_sha: head, started_at: at, status: "completed", conclusion: "success", app: { id: 42 } }];
   const statuses: any[] = [];
+  const merge = { value: null as string | null };
   const event: any = { action: "labeled", repository: { full_name: repository }, sender: { login: "owner" }, label: { name: manifest.labels["review-approved"].name }, pull_request: structuredClone(pull) };
   const api = vi.fn(async (method: string, route: string, body?: any): Promise<any> => {
     const path = route.replace(`repos/${repository}`, "");
+    if (method === "POST" && path === "graphql") return { data: { repository: { nameWithOwner: repository, pullRequest: {
+      number: 1, state: pull.state === "open" ? "OPEN" : "CLOSED", isDraft: pull.draft, headRefOid: pull.head.sha, baseRefName: pull.base.ref,
+      mergeable: pull.mergeable === false ? "CONFLICTING" : "MERGEABLE",
+      // Generated GitHub evidence for ordinary lifecycle tests. The #124 fixture
+      // separately fixes CLEAN independently of a later red dispatch attempt.
+      mergeStateStatus: merge.value ?? (runs[0]?.status === "completed" && runs[0]?.conclusion === "success" ? "CLEAN" : "BLOCKED"),
+    } } } };
     if (method === "GET") {
       if (path === "/pulls/1") return structuredClone(pull);
       if (path.startsWith("/labels/")) return Object.values(manifest.labels).find((label: any) => label.name === decodeURIComponent(path.slice("/labels/".length)));
@@ -47,7 +57,7 @@ async function fixture(repository = "owner/repo") {
   const options = { repository, number: 1, api, manifest, event, botLogin, appSlug: "delivery", validateDelivery: vi.fn(async () => true), protection };
   const reconcile = (extra = {}) => reconcileReadyLabel({ ...options, ...extra });
   const name = (key: string) => manifest.labels[key].name;
-  return { pull, labels, events, reviews, comments, runs, statuses, event, api, protection, options, reconcile, name };
+  return { pull, labels, events, reviews, comments, runs, statuses, event, api, protection, options, reconcile, name, merge };
 }
 
 async function unprotectedReplay() {
@@ -67,19 +77,96 @@ async function unprotectedReplay() {
   return f;
 }
 
-describe("required CI policy", () => {
-  const run = (extra = {}) => ({ id: 1, name: "gate", started_at: at, status: "completed", conclusion: "success", app: { id: 42 }, ...extra });
-  it.each(["failure", "cancelled", "skipped", "neutral", "timed_out", "action_required", null])("refuses required %s", conclusion => {
-    expect(requiredChecksGreen([{ context: "gate" }], [run({ conclusion })], [])).toBe(false);
+describe("capture before coalescing and final-state evaluation", () => {
+  it("captures immutable approval once before a later head/pending/closure wake-up", async () => {
+    const f = await fixture();
+    const options = { ...f.options, sourceId: 10 };
+    await captureReadyEvidence(options); await captureReadyEvidence(options);
+    expect(f.comments).toHaveLength(1); expect(f.comments[0].body).toContain(head);
+    f.pull.head.sha = next; f.runs[0].head_sha = next; f.runs[0].status = "queued";
+    expect(await f.reconcile({ event: { action: "completed" }, liveState: true, captureEvidence: false })).toMatchObject({ disposition: "review-changes-needed" });
+    expect(f.comments).toHaveLength(1); expect(f.comments[0].body).not.toContain(next);
+    f.pull.state = "closed";
+    await f.reconcile({ event: { action: "completed" }, liveState: true, captureEvidence: false });
+    expect(f.labels).toEqual(["unrelated"]);
   });
-  it("refuses missing/pending/wrong-app results, and newer reruns supersede old green", () => {
-    expect(requiredChecksGreen([], [run()], [])).toBe(false);
-    expect(requiredChecksGreen([{ context: "missing" }], [run()], [])).toBe(false);
-    expect(requiredChecksGreen([{ context: "gate", integration_id: 99 }], [run()], [])).toBe(false);
-    expect(requiredChecksGreen([{ context: "gate" }], [run(), run({ id: 2, status: "queued" })], [])).toBe(false);
-    expect(requiredChecksGreen([{ context: "gate" }], [run()], [{ id: 2, context: "gate", state: "pending", created_at: at }])).toBe(false);
-    expect(requiredChecksGreen([{ context: "gate", integration_id: 42 }], [run()], [{ id: 2, context: "gate", state: "pending", created_at: at }])).toBe(true);
-    expect(requiredChecksGreen([{ context: "gate" }], [], [{ id: 2, context: "gate", state: "success", created_at: at }])).toBe(true);
+  it("a captured push invalidates older Review even when completion supersedes synchronize", async () => {
+    const f = await fixture(); f.labels.splice(0, f.labels.length, f.name("under-review"));
+    f.events[0].label.name = f.name("under-review"); f.runs[0].status = "queued";
+    const event = { ...f.event, action: "synchronize", pull_request: { ...structuredClone(f.pull), updated_at: "2026-12-03T11:00:00Z" } };
+    await captureReadyEvidence({ ...f.options, event, sourceId: 10 });
+    expect(f.comments[0].body).toContain(PUSH_RECORD);
+    expect(await f.reconcile({ event: undefined, liveState: true, captureEvidence: false })).toMatchObject({ disposition: "review-changes-needed" });
+    expect(f.labels).not.toContain(f.name("under-review"));
+  });
+  it("retries a changed final snapshot with no subsequent event", async () => {
+    const f = await fixture(); f.events.splice(0); f.labels.splice(0);
+    const original = f.api.getMockImplementation()!; let pulls = 0;
+    f.api.mockImplementation(async (method, path, body) => {
+      if (path.endsWith("/pulls/1") && ++pulls === 3) f.pull.body = "new complete body";
+      return original(method, path, body);
+    });
+    const sleep = vi.fn(async () => {});
+    expect(await f.reconcile({ event: undefined, liveState: true, retryChanged: true, sleep })).toMatchObject({ disposition: "merge-ready" });
+    expect(sleep).toHaveBeenCalledOnce(); expect(f.labels).toEqual([f.name("merge-ready")]);
+  });
+  it("persistent churn exhausts bounded retries visibly without Ready", async () => {
+    const f = await fixture(); f.events.splice(0); f.labels.splice(0);
+    const original = f.api.getMockImplementation()!; let pulls = 0;
+    f.api.mockImplementation(async (method, path, body) => {
+      if (path.endsWith("/pulls/1")) f.pull.body = `changed ${++pulls}`;
+      return original(method, path, body);
+    });
+    const sleep = vi.fn(async () => {});
+    await expect(f.reconcile({ event: undefined, retryChanged: true, sleep })).rejects.toThrow("retry budget exhausted");
+    expect(sleep).toHaveBeenCalledTimes(2); expect(f.labels).not.toContain(f.name("merge-ready"));
+  });
+  it("refused evidence retains credential/rate metadata and cleanup never certifies with the App", async () => {
+    const f = await fixture(); f.labels.push(f.name("merge-ready"));
+    const report = vi.fn();
+    const reader = createLabelApi({ credentialRole: "readiness-evidence", token: "never-log-me", report,
+      request: async () => ({ status: 403, headers: { "x-ratelimit-remaining": "17", "x-ratelimit-resource": "core", "x-github-request-id": "ABC:123" }, body: '{"message":"not logged"}' }) });
+    const result = await f.reconcile({ event: undefined, readApi: reader });
+    expect(result).toMatchObject({ disposition: "readiness-unavailable", reason: expect.stringContaining("credential=readiness-evidence") });
+    expect(result.reason).toContain("x-ratelimit-remaining=17"); expect(result.reason).toContain("x-github-request-id=ABC:123");
+    expect(result.reason).not.toContain("never-log-me"); expect(f.labels).not.toContain(f.name("merge-ready"));
+    expect(f.api.mock.calls.every(([, path]) => path.includes("/labels"))).toBe(true);
+  });
+  it("a secondary-limit pause cannot replay a Ready addition after fresh state becomes draft", async () => {
+    const f = await fixture(); f.events.splice(0); f.labels.splice(0); let additions = 0;
+    const writer = createLabelApi({ credentialRole: "delivery-app", report: vi.fn(), random: () => 0,
+      sleep: async () => { f.pull.draft = true; },
+      request: async ({ method, path, body }) => {
+        if (method === "POST" && path.endsWith("/labels")) { additions++; return { status: 403, body: '{"message":"secondary rate limit"}' }; }
+        return { status: 200, body: await f.api(method, path, body) };
+      },
+    });
+    await expect(f.reconcile({ event: undefined, api: writer, readApi: f.api })).rejects.toMatchObject({ status: 403 });
+    expect(additions).toBe(1); expect(f.labels).not.toContain(f.name("merge-ready"));
+  });
+  it("UNKNOWN retries shortly, then qualifies without another event", async () => {
+    const f = await fixture(); f.events.splice(0); f.labels.splice(0);
+    const original = f.api.getMockImplementation()!; let states = 0;
+    f.api.mockImplementation(async (method, path, body) => {
+      const value = await original(method, path, body);
+      if (path === "graphql" && ++states <= 4) value.data.repository.pullRequest.mergeStateStatus = "UNKNOWN";
+      return value;
+    });
+    const sleep = vi.fn(async () => {});
+    expect(await f.reconcile({ event: undefined, retryChanged: true, sleep })).toMatchObject({ disposition: "merge-ready" });
+    expect(sleep).toHaveBeenCalledWith(1000);
+  });
+  it("persistent UNKNOWN exhausts short retries without certifying Ready", async () => {
+    const f = await fixture(); f.events.splice(0); f.labels.splice(0); f.merge.value = "UNKNOWN";
+    const sleep = vi.fn(async () => {});
+    expect(await f.reconcile({ event: undefined, sleep })).toMatchObject({ disposition: "review-changes-needed", mergeStateUnknown: true });
+    expect(sleep).toHaveBeenCalledTimes(2); expect(f.labels).not.toContain(f.name("merge-ready"));
+  });
+  it("a delayed old-head completion does not constrain fresh replacement-head checks", async () => {
+    const f = await fixture(); f.events.splice(0); f.labels.splice(0); f.pull.head.sha = next; f.runs[0].head_sha = next;
+    const original = f.api.getMockImplementation()!;
+    f.api.mockImplementation(async (method, path, body) => path.endsWith("/actions/runs/99") ? { head_sha: head, status: "completed" } : original(method, path, body));
+    expect(await f.reconcile({ event: { action: "completed", workflow_run: { id: 99 } }, liveState: true })).toMatchObject({ disposition: "merge-ready", head: next });
   });
 });
 
@@ -92,7 +179,7 @@ describe("head-bound readiness", () => {
     f.protection.mockResolvedValue(aligned); f.pull.base.ref = "release";
     expect(await f.reconcile({ event: undefined })).toMatchObject({ reason: 'non-default target "release"; default is "main"' });
     f.pull.base.ref = "main"; f.runs[0].status = "queued";
-    expect(await f.reconcile({ event: undefined })).toMatchObject({ reason: 'required context "CI required" (App 42): pending (queued) [check:42]' });
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ reason: 'GitHub merge state BLOCKED' });
   });
   it.each(["edited", "synchronize"])("re-approval after an uncovered push defers an older queued %s despite a prior record", async action => {
     const f = await fixture();
@@ -109,7 +196,7 @@ describe("head-bound readiness", () => {
     expect(await f.reconcile({ event: queued })).toMatchObject({ disposition: "awaiting-approval-capture" });
     expect(f.labels).toEqual([f.name("review-approved")]);
     expect(f.comments).toHaveLength(1); expect(f.comments[0].body).toContain(head);
-    expect(f.api.mock.calls.every(([method]) => method === "GET")).toBe(true);
+    expect(f.api.mock.calls.every(([method, route]) => method === "GET" || route === "graphql")).toBe(true);
     const fresh = { ...f.event, pull_request: { ...structuredClone(f.pull), updated_at: "2026-12-03T12:00:00Z" } };
     expect(await f.reconcile({ event: fresh })).toMatchObject({ disposition: "review-approved" });
     expect(f.comments).toHaveLength(2); expect(f.comments[1].body).toContain(next);
@@ -127,7 +214,7 @@ describe("head-bound readiness", () => {
     f.labels.splice(0, f.labels.length, f.name("review-approved")); f.api.mockClear();
     expect(await f.reconcile({ event: { action: "edited" } })).toMatchObject({ disposition: "review-approved" });
     expect(f.comments).toHaveLength(1);
-    expect(f.api.mock.calls.every(([method]) => method === "GET")).toBe(true);
+    expect(f.api.mock.calls.every(([method, route]) => method === "GET" || route === "graphql")).toBe(true);
   });
   it("zero required contexts still need successful nonempty current-head evidence", async () => {
     const f = await unprotectedReplay();
@@ -184,8 +271,9 @@ describe("head-bound readiness", () => {
     const reader = async () => { throw Object.assign(new Error("evidence denied"), { status: 403 }); };
     await expect(f.reconcile({ event: undefined, readApi: reader })).rejects.toThrow("App label write denied");
   });
-  it("does not classify malformed evidence as an unavailable permission read", async () => {
+  it("does not classify malformed unprotected check evidence as an unavailable permission read", async () => {
     const f = await fixture();
+    f.protection.mockResolvedValue({ status: "aligned", branch: "main", unknown: [], expectedChecks: [], requiredChecks: [] });
     const reader = async (method, route) => route.includes("/check-runs?") ? { check_runs: null } : f.api(method, route);
     await expect(f.reconcile({ event: undefined, readApi: reader })).rejects.toThrow("invalid readiness pagination");
   });
@@ -201,7 +289,7 @@ describe("head-bound readiness", () => {
     const f = await fixture();
     expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "merge-ready" });
     f.runs[0].conclusion = "skipped";
-    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed", reason: expect.stringContaining("skipped") });
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed", reason: expect.stringContaining("GitHub merge state BLOCKED") });
     expect(f.api.mock.calls.some(([, path]) => path.includes("/actions/"))).toBe(false);
   });
   it("cannot certify evaluator-only success and reports a denied CI producer", async () => {
@@ -406,7 +494,7 @@ describe("head-bound readiness", () => {
     f.events.reverse(); f.reviews.reverse();
     expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "merge-ready" });
     f.runs[0].status = "queued";
-    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed", reason: expect.stringContaining("pending (queued)") });
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed", reason: expect.stringContaining("GitHub merge state BLOCKED") });
     f.pull.head.sha = next; f.runs[0].head_sha = next; f.runs[0].status = "completed";
     expect(await f.reconcile({ event: { action: "synchronize" } })).toMatchObject({ disposition: "merge-ready" });
     expect(f.comments).toHaveLength(recordCount); // Never invent a new approval for the rework.
@@ -507,12 +595,14 @@ describe("head-bound readiness", () => {
     f.runs[0].status = "queued";
     expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed" });
   });
-  it("an active workflow rerun drops Ready before its new check attempts become visible", async () => {
-    const f = await fixture(); await f.reconcile(); let status = "in_progress";
-    const api = async (method, path, body?) => path.includes("/actions/runs/99") ? { head_sha: head, status } : f.api(method, path, body);
-    expect(await f.reconcile({ api, event: { workflow_run: { id: 99 }, action: "requested" } })).toMatchObject({ disposition: "review-approved" });
-    status = "completed";
-    expect(await f.reconcile({ api, event: { workflow_run: { id: 99 }, action: "in_progress" } })).toMatchObject({ disposition: "merge-ready" });
+  it("GitHub's computed state, not a stale pending workflow payload, owns protected readiness", async () => {
+    const f = await fixture(); await f.reconcile();
+    expect(await f.reconcile({ event: { workflow_run: { id: 99 }, action: "in_progress" } })).toMatchObject({ disposition: "merge-ready" });
+    f.merge.value = "BLOCKED";
+    expect(await f.reconcile({ event: { workflow_run: { id: 99 }, action: "completed" } })).toMatchObject({ disposition: "review-approved" });
+    f.merge.value = "CLEAN";
+    expect(await f.reconcile({ event: { workflow_run: { id: 99 }, action: "completed" } })).toMatchObject({ disposition: "merge-ready" });
+    expect(f.api.mock.calls.some(([, path]) => path.includes("/actions/runs/99"))).toBe(false);
   });
   it("outstanding native changes and dismissal events revoke Crew approval too", async () => {
     const f = await fixture(); await f.reconcile();

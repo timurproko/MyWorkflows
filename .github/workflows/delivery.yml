@@ -277,22 +277,20 @@ jobs:
         run: node scripts/run-label-automation.mjs
 
   readiness:
-    name: Recompute merge readiness (advisory)
+    name: Capture delivery push evidence (advisory)
     # The evidence token must read PRs; workflow-level Contents-only zeros this
     # scope even when the caller grants it. Keep within existing caller ceilings.
     permissions:
       contents: read
       pull-requests: read
-    # Existing moving-main delivery callers already forward pushes/body/draft events.
-    # Never subscribe label events here: even skipped required jobs are unsafe.
-    if: >-
-      github.event_name == 'pull_request_target' && github.event.action != 'closed'
-      && github.event.action != 'labeled' && github.event.action != 'unlabeled'
+    # Compatibility capture only; the separate label caller is the sole live-state
+    # evaluator. No competing delivery readiness policy or assignment writer.
+    if: github.event_name == 'pull_request_target' && github.event.action == 'synchronize'
     continue-on-error: true
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     concurrency:
-      group: delivery-review-label-reconciliation-${{ github.repository }}-${{ github.event.pull_request.number }}
+      group: delivery-review-evidence-${{ github.repository }}-${{ github.event.pull_request.number }}
       queue: max
       cancel-in-progress: false
     steps:
@@ -306,8 +304,6 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-      - name: Install trusted validation dependencies without hooks
-        run: npm ci --ignore-scripts --omit=dev
       - name: Mint a separate readiness token unless opted out
         id: readiness-app
         if: vars.DELIVERY_LABELS_ENABLED != 'false'
@@ -317,7 +313,7 @@ jobs:
           app-id: ${{ secrets.app_id }}
           private-key: ${{ secrets.app_private_key }}
           permission-pull-requests: write
-      - name: Drop stale readiness and evaluate the current head
+      - name: Persist immutable push facts before coalescing
         env:
           GH_TOKEN: ${{ steps.readiness-app.outputs.token }}
           LABELS_APP_TOKEN: ${{ steps.readiness-app.outputs.token }}
@@ -325,8 +321,7 @@ jobs:
           READINESS_READ_TOKEN: ${{ github.token }}
           DELIVERY_LABELS_ENABLED: ${{ vars.DELIVERY_LABELS_ENABLED }}
           READINESS_PR_NUMBER: ${{ github.event.pull_request.number }}
-          LABELS_OPERATION: ready
-        run: node scripts/run-label-automation.mjs
+        run: node scripts/capture-ready-labels.mjs
 
   review-label-cleanup:
     name: Clear the closed pull request's managed review labels
@@ -336,8 +331,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     concurrency:
-      # Share the label-only reconciler's queue: a late labeled event must also clear closure.
-      group: delivery-review-label-reconciliation-${{ github.repository }}-${{ github.event.pull_request.number }}
+      # Closure recovery never supersedes a differently named open-PR evaluator.
+      group: delivery-review-label-closure-${{ github.repository }}-${{ github.event.pull_request.number }}
       queue: max
       cancel-in-progress: false
     steps:

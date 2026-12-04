@@ -8,37 +8,6 @@ export const order = value => [Date.parse(value.at ?? value.created_at ?? value.
 export const later = (a, b) => order(a)[0] - order(b)[0] || order(a)[1] - order(b)[1];
 export const validOrder = value => Number.isSafeInteger(value.id) && value.id > 0 && Number.isFinite(order(value)[0]);
 
-/** One decision supplies both certification and diagnostics; no display rollup is evidence. */
-export function requiredChecksResult(requirements, runs, statuses) {
-  const blockers = [];
-  for (const { context, integration_id } of requirements) {
-    const pinned = integration_id != null && integration_id !== -1;
-    const label = `required context ${JSON.stringify(context)}${pinned ? ` (App ${integration_id})` : ""}`;
-    const candidates = [
-      ...runs.filter(run => run.name === context && (!pinned || run.app?.id === integration_id))
-        .map(run => ({ source: `check:${run.app?.id ?? "unknown"}`, id: run.id, at: run.started_at ?? run.created_at,
-          ok: run.status === "completed" && run.conclusion === "success",
-          reason: run.status !== "completed" ? `pending (${run.status})` : `non-success (${run.conclusion ?? "unknown"})` })),
-      // Legacy statuses cannot prove an integration pin.
-      ...(!pinned ? statuses.filter(status => status.context === context)
-        .map(status => ({ source: "status", id: status.id, at: status.created_at, ok: status.state === "success",
-          reason: status.state === "pending" ? "pending (status)" : `non-success (${status.state})` })) : []),
-    ];
-    if (!candidates.length) {
-      blockers.push(`${label}: missing${pinned && runs.some(run => run.name === context) ? " (wrong App)" : ""}`);
-    } else if (candidates.some(item => !validOrder(item))) blockers.push(`${label}: invalid attempt identity/order`);
-    else for (const source of [...new Set(candidates.map(item => item.source))].sort()) {
-      const latest = candidates.filter(item => item.source === source).sort(later).at(-1);
-      if (!latest.ok) blockers.push(`${label}: ${latest.reason} [${source}]`);
-    }
-  }
-  if (!requirements.length) blockers.push("no required contexts");
-  return { green: blockers.length === 0, blockers };
-}
-export function requiredChecksGreen(requirements, runs, statuses) {
-  return requiredChecksResult(requirements, runs, statuses).green;
-}
-
 /** Shared fallback attempt selection; null means the evidence is not orderable. */
 export function latestHeadChecks(runs) {
   const latest = new Map();
@@ -70,7 +39,10 @@ export function allHeadChecksResult(runs, statuses, selfCheckId = null, successf
     return reason ? [`head check ${JSON.stringify(run.name)}: ${reason} [check:${run.app.id}]`] : [];
   });
   const contexts = [...new Set(statuses.map(status => status.context))].sort();
-  if (contexts.length) blockers.push(...requiredChecksResult(contexts.map(context => ({ context })), [], statuses).blockers);
+  for (const context of contexts) {
+    const latest = statuses.filter(status => status.context === context).sort(later).at(-1);
+    if (latest.state !== "success") blockers.push(`head status ${JSON.stringify(context)}: ${latest.state === "pending" ? "pending (status)" : `non-success (${latest.state})`}`);
+  }
   if (!checks.some(run => run.id === successfulCiCheckId && run.status === "completed" && run.conclusion === "success")) {
     blockers.push("no verified successful non-evaluator CI workflow check on the latest head attempts");
   }

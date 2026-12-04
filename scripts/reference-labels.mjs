@@ -2,7 +2,8 @@ import { appendFile, readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
-import { labelApi, labelMetadata, listLabels, REFERENCE_REPOSITORY, validateManifest } from "./repository-labels.mjs";
+import { labelApi, createLabelApi, labelMetadata, listLabels, REFERENCE_REPOSITORY, validateManifest } from "./repository-labels.mjs";
+import { formatApiError } from "./label-api.mjs";
 
 const prefix = `repos/${REFERENCE_REPOSITORY}`;
 const path = "labels/base.json";
@@ -191,6 +192,7 @@ export async function referenceAutomationMain({ environment = process.env, api =
     if (apply && (!environment.REFERENCE_APP_TOKEN || environment.GH_TOKEN !== environment.REFERENCE_APP_TOKEN)) throw new Error("separate reference App token required");
     const event = environment.GITHUB_EVENT_NAME === "label" ? JSON.parse(await readFile(environment.GITHUB_EVENT_PATH, "utf8")) : undefined;
     const bootstrapActor = /^[a-zA-Z0-9-]+$/.test(environment.REFERENCE_APP_SLUG ?? "") ? `${environment.REFERENCE_APP_SLUG}[bot]` : undefined;
+    if (api === labelApi) api = createLabelApi({ token: environment.GH_TOKEN, credentialRole: apply ? "delivery-app" : "readiness-evidence", report });
     const result = await reconcileReference({ api, apply, event, bootstrapActor });
     // Only trusted enums/PR numbers are printed; UI strings stay in the JSON manifest diff.
     const message = `Reference labels: ${result.disposition}. UI edits propagate only after the reference PR merges and each consumer's next delivery event.`;
@@ -202,7 +204,7 @@ export async function referenceAutomationMain({ environment = process.env, api =
   } catch (error) {
     const reasons = ["managed reference deleted", "managed reference missing or replaced", "invalid base-label manifest", "reference labels changed during reconciliation", "reference branch changed during reconciliation", "reference branch contains manual or unrelated edits"];
     const reason = reasons.find(value => error.message?.startsWith(value)) ?? "check managed identities, valid metadata/history, live reference access and pending PR edits";
-    const message = `Reference label reconciliation blocked: ${reason}. No consumer label writes or automatic deletion were attempted.`;
+    const message = `Reference label reconciliation blocked: ${reason}${formatApiError(error) ? `; ${formatApiError(error)}` : ""}. No consumer label writes or automatic deletion were attempted.`;
     report(`::warning::${message}`);
     if (environment.GITHUB_STEP_SUMMARY) await appendFile(environment.GITHUB_STEP_SUMMARY, `## Reference labels\n${message}\n`);
     return 1;

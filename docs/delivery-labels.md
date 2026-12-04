@@ -1,7 +1,7 @@
 # Delivery labels
 
 For green Ready, the approval-evidence model, exact caller YAML for every adopter and pre-adoption behavior,
-see [Ready rollout](ready-label-rollout.md). Ready is complete delivery plus successful required CI, with or without review; lime Approved is covered approval while readiness conditions remain unmet. Positively zero required contexts instead require completed success/skipped latest head checks, success-only latest legacy statuses and at least one verified successful non-evaluator GitHub Actions workflow check. Empty, skipped-only, status-only and evaluator-only evidence never qualifies; only the provenance-verified running evaluator check is excluded. Unknown protection or producer evidence never grants Ready, and protected required checks remain success-only. The same guide documents queued approval-capture deferral, Review precedence, exact App restoration coverage and full-run recomputation without a push. This page retains the definition/reference/cleanup contracts.
+see [Ready rollout](ready-label-rollout.md). Ready is complete delivery plus GitHub's protected merge-state decision, with or without review; lime Approved is covered approval while readiness conditions remain unmet. Protected CLEAN/HAS_HOOKS qualifies, advisory-only proven non-required UNSTABLE may qualify, and UNKNOWN retries; no competing protected latest-attempt selection remains. Positively zero required contexts instead require completed success/skipped latest head checks, success-only latest legacy statuses and at least one verified successful non-evaluator GitHub Actions workflow check. Empty, skipped-only, status-only and evaluator-only evidence never qualifies; only the provenance-verified running evaluator check is excluded. Unknown protection or producer evidence never grants Ready; protected required satisfaction is GitHub's decision. The same guide documents queued approval-capture deferral, Review precedence, exact App restoration coverage and full-run recomputation without a push. This page retains the definition/reference/cleanup contracts.
 
 ## Published palette and stable keys
 
@@ -144,7 +144,7 @@ whole-run cancellation remain limits. This is not a guarantee against every poss
 See [GitHub's concurrency semantics](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency).
 
 Review-label **assignments** do not change source, implementation bodies, readiness or label definitions.
-Only advisory discovery/reconciliation jobs in their own reusable `.github/workflows/review-labels.yml`
+Only advisory discovery/capture/reconciliation jobs in their own reusable `.github/workflows/review-labels.yml`
 run on label additions, including closed PRs. Its expanded separate caller also receives review/check/push/body/draft events. Delivery and test
 callers do not subscribe to either assignment action. Job guards in delivery are defensive only: **skipped required
 checks satisfy GitHub protection**, so calling the delivery workflow and skipping its jobs is not isolation.
@@ -241,9 +241,30 @@ supersedes the earlier role-wide rename-history policy. Preserve the winning cur
 every other assigned managed name, including aliases of the winner's own role. Fresh reads before each DELETE allow
 one run to converge to a single survivor; re-runs are idempotent. Never replace the entire label set or change definitions.
 
-The dedicated per-repository/PR `delivery-review-label-reconciliation` concurrency group uses `queue: max` and
-`cancel-in-progress: false`. Jobs serialize, but ordering remains independent of execution order because each
-reads fresh history. The closed-event cleanup shares this exact queue and uses `queue: max` too.
+The dedicated per-repository/PR `delivery-review-label-reconciliation` group now uses the native single pending
+slot and `cancel-in-progress: false`, not a FIFO max queue. Running evaluation finishes; a newer pending wake-up
+replaces an older pending one. Every survivor reads current PR/review/delivery/GitHub state, independently of
+original event or discovery order. Immutable external approval and push facts are captured first in a distinct
+event-preserving lane; unique approval webhooks are not deliberately discarded. Delivery's old readiness job is
+capture-only, and closure recovery has its own closure-only group, so neither cancels differently named open-PR
+advisory checks. The zero-context current-evaluator-only exclusion is unchanged; every other latest advisory
+check still gates that fallback. Changed snapshots get up to three fresh evaluations; lazy GitHub UNKNOWN gets
+short bounded retries, then no Ready certification. Fresh state, not queue arrival, determines the result.
+
+The configured delivery App's own **open-PR** assignment events fail job-level `if` guards before discovery,
+runner allocation or matrix/concurrency admission, even for installed callers lacking the new caller guard.
+App id `4942462` is bound to Bot login `openspec-ci[bot]` using the existing variable; all seven named adopters
+were inspected read-only and use that identity. Unknown/custom identities take the conservative normal path.
+This does not hard-code managed label names. People/other bots remain subscribed, and closed-PR late additions
+still get cleanup. When Ready is added, its own webhook creates no queued/pending PR-head reconciliation check:
+only immediately skipped advisory entries (or a skipped caller). With otherwise-complete CI, the checks list
+stays settled, not “some non-required checks are still in progress” because of the App's own label churn.
+
+Use the minimal caller with workflow-run `[completed]` only, PR lifecycle/body/draft/head, submitted/dismissed
+reviews and human/other-bot label changes. Remove requested/in_progress, check_run/check_suite/status; same-head
+pending reruns alone intentionally do not wake the evaluator. Delivery no longer runs a competing stage writer.
+See [exact seven-consumer changes and before/after lifecycle counts](ready-label-rollout.md#fan-out-own-writes-and-exact-seven-consumer-update).
+No consumer edit, permission increase, App reinstall, settings/declaration change or live policy apply occurs here.
 The workflow must not filter out closed webhook PRs: a late label addition needs cleanup even after the close job.
 Before each individual deletion the script twice reads current assignments, latest history
 and open state, retries changed snapshots within a bound, and rescans after writes. DELETE 404s require confirmed
@@ -252,11 +273,17 @@ churn produce visible advisory warnings/summaries; required delivery jobs are in
 occurs before token minting or label API reads and no fallback credential is used for writes.
 
 Limits: GitHub's timestamps can tie, so the event-id tie-break is deterministic rather than a subsecond wall-clock
-claim. History/webhook visibility delays, failed APIs, explicit cancellations, queue overflow (100 pending jobs)
+claim. History/webhook visibility delays, failed APIs, explicit cancellations, capture/definition queue overflow (100 pending jobs)
 and consumer whole-run cancellation can postpone reconciliation. There is no schedule/backfill, historical sweep,
 lease, timer, crash-expiry guarantee or cross-controller lock. GitHub offers no atomic delete-if-still-open-and-latest
 endpoint; the read/DELETE race remains: independent writers or closure/reopen between the last read and DELETE remain a non-atomic race. The
 closed-event job still owns closures; no stale verdict or review label is automatically restored after reopening.
+
+### Refusals and secondary-rate-limit recovery
+
+API notices and terminal warnings retain sanitized method/path, credential role (`readiness-evidence`, `delivery-app`, `signed-in-cli`) and allowlisted rate-limit/retry/request-id headers. Arbitrary query values and label-name path segments are redacted; tokens, request/response bodies, subprocess exceptions and environments are never printed. Annotation/Markdown/control characters and lengths are bounded. Protection-unknown and readiness-unavailable retain the same context; a successful fallback does not silently erase the original refused-request notice.
+
+Secondary 403/429 limits honor Retry-After seconds/date, otherwise start at 60 seconds with exponential backoff and bounded jitter, at most two retries and bounded elapsed/wait budgets. A delay exceeding budget fails rather than retrying early. Only safe reads/read-only GraphQL and guarded idempotent writes are replayed with the same credential. Ready/assignment retries recheck current snapshots/winners/closure after the delay; capture retries reread the exact durable source key and converge without duplicating comments. Ordinary permission refusals and primary quota exhaustion are reported, not hammered. Refused certification reads remain advisory after guarded stale-Ready cleanup; real App cleanup/write failures still fail. No credential fallback or added grants.
 
 ## Review loop and stage meanings
 

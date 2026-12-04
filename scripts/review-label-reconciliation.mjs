@@ -97,7 +97,14 @@ export async function reconcileReviewLabels({ repository, event, api = labelApi,
     const name = current.assigned.find(name => name !== current.winner.name);
     // No endpoint supports an atomic delete-if-open-and-still-latest operation.
     try {
-      await api("DELETE", `${prefix}/issues/${number}/labels/${encodeURIComponent(name)}`);
+      await api("DELETE", `${prefix}/issues/${number}/labels/${encodeURIComponent(name)}`, undefined, {
+        beforeRetry: async () => {
+          const fresh = await snapshot();
+          if (!fresh) return false;
+          if (!fresh.assigned.includes(name)) return { done: true };
+          return JSON.stringify(fresh) === JSON.stringify(current) && fresh.winner?.name !== name;
+        },
+      });
       removed = true;
     } catch (error) {
       if (error.status !== 404) throw error;

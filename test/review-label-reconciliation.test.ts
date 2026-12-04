@@ -46,6 +46,13 @@ function fake({ labels = [review, rework, "keep"], events = [addition(review, 10
 }
 const reconcile = (options = {}) => reconcileReviewLabels({ repository, event: event(), manifest: structuredClone(definitions), enabled: "true", ...options });
 const writes = api => api.mock.calls.filter(([method]) => method !== "GET");
+
+it("a secondary-limit removal retry rereads the exact-name winner instead of deleting a new verdict", async () => {
+  const f = fake(); await reconcile(f);
+  const retry = writes(f.api)[0][3].beforeRetry;
+  f.assigned.push(review); f.events.push(addition(review, 50, "2026-06-10T14:00:00Z"));
+  expect(await retry()).toBe(false); expect(f.assigned).toContain(review);
+});
 const environment = (extra = {}) => ({ GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: "pull_request_target", GITHUB_REPOSITORY: repository,
   LABELS_APP_TOKEN: "app", GH_TOKEN: "app", LABELS_OPERATION: "reconcile", ...extra });
 const automate = (options = {}) => runLabelAutomation({ environment: environment(), event: event(), manifest: structuredClone(definitions), report: vi.fn(), ...options });
@@ -112,7 +119,7 @@ describe("latest managed review-label reconciliation", () => {
     const source = fake({ events: [addition(rework, 10, "2026-06-10T12:00:20Z"), addition(review, 20)] });
     for (const name of [first, second]) await reconcile({ ...source, event: event(name) });
     expect(source.assigned).toEqual([rework, "keep"]);
-    expect(writes(source.api)).toEqual([["DELETE", `repos/${repository}/issues/61/labels/${encodeURIComponent(review)}`]]);
+    expect(writes(source.api)).toEqual([["DELETE", `repos/${repository}/issues/61/labels/${encodeURIComponent(review)}`, undefined, { beforeRetry: expect.any(Function) }]]);
   });
 
   it.each([[review, rework], [rework, review]])("breaks identical timestamp ties by event id independently of job order %j", async (first, second) => {
@@ -158,7 +165,7 @@ describe("latest managed review-label reconciliation", () => {
       const source = fake({ labels: [assignedName, rework, "keep"], events });
       expect((await reconcile({ ...source, event: event(incoming) })).kept).toBe(rework);
       expect(source.assigned).toEqual([rework, "keep"]);
-      expect(writes(source.api)).toEqual([["DELETE", `repos/${repository}/issues/61/labels/${encodeURIComponent(assignedName)}`]]);
+      expect(writes(source.api)).toEqual([["DELETE", `repos/${repository}/issues/61/labels/${encodeURIComponent(assignedName)}`, undefined, { beforeRetry: expect.any(Function) }]]);
     }
   });
 

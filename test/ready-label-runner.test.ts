@@ -30,6 +30,21 @@ describe("readiness log reasons", () => {
     expect(o.report).toHaveBeenCalledWith(expect.stringContaining("::warning::Delivery label automation failed"));
     expect(o.report.mock.calls.some(([line]) => line.startsWith("::notice::"))).toBe(false);
   });
+  it("retains structured App failure context without printing response bodies or credentials", async () => {
+    result.error = Object.assign(new Error("untrusted server body never echoed"), { status: 403, request: {
+      method: "DELETE", path: "repos/owner/repo/issues/1/labels/REDACTED", credentialRole: "delivery-app", headers: { "retry-after": "60", "x-ratelimit-remaining": "7" }, attempts: 3,
+    } });
+    const o = options(); expect(await automationMain(o)).toBe(1);
+    const warning = o.report.mock.calls.flat().join(" ");
+    expect(warning).toContain("DELETE repos/owner/repo/issues/1/labels/REDACTED");
+    expect(warning).toContain("credential=delivery-app"); expect(warning).toContain("retry-after=60");
+    expect(warning).not.toContain("untrusted server body");
+  });
+  it("UNKNOWN exhaustion is visible advisory success, never certification", async () => {
+    result.value = { disposition: "review-changes-needed", mergeStateUnknown: true, reason: "GitHub merge state UNKNOWN; retry budget exhausted" };
+    const o = options(); expect(await automationMain(o)).toBe(0);
+    expect(o.report).toHaveBeenCalledWith(expect.stringContaining("Ready was not certified"));
+  });
   it("still fails invalid trusted-event inputs", async () => {
     const o = options(); o.environment.GITHUB_ACTIONS = "false";
     expect(await automationMain(o)).toBe(1);

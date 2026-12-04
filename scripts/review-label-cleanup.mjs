@@ -64,7 +64,10 @@ export async function cleanupClosedReviewLabels({ repository, number, api = labe
     for (const name of assigned) {
       if (await currentState() === "open") return { number, disposition: "reopened" };
       try {
-        await api("DELETE", `${prefix}/issues/${number}/labels/${encodeURIComponent(name)}`);
+        await api("DELETE", `${prefix}/issues/${number}/labels/${encodeURIComponent(name)}`, undefined, {
+          beforeRetry: async () => await currentState() === "closed"
+            && ((await assignedReviewNames()).includes(name) ? true : { done: true }),
+        });
         removed = true;
       } catch (error) {
         if (error.status !== 404) throw error;

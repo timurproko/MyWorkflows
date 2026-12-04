@@ -63,6 +63,8 @@ function fake(rulesets: any[] = [], { classic = false, policies = [{ ...buildEve
   return { api, calls, writes: () => calls.filter(([method]) => method !== "GET") };
 }
 const remoteFile = (value: any) => ({ type: "file", encoding: "base64", content: Buffer.from(JSON.stringify(value)).toString("base64") });
+const unauthorizedEvents = (subscribed: Iterable<string>, allowed: readonly string[]) =>
+  [...new Set(subscribed)].filter(event => !allowed.includes(event)).sort();
 
 describe("repository protection configuration", () => {
   it("uses exact built-in defaults for any repository without registration", async () => {
@@ -155,9 +157,24 @@ describe("repository protection configuration", () => {
     ]);
     const callerEvents = new Set((await Promise.all(own[1].workflows.map(async path =>
       Object.keys(parse(await readFile(path, "utf8")).on)))).flat());
-    expect([...callerEvents].sort()).toEqual([...own[1].events].sort());
+    // A narrowed subscription need not remove permissions from the existing
+    // allowlist. Keep the approved settings unchanged, but reject subscriptions
+    // outside that allowlist and any return of redundant check/status triggers.
+    expect([...callerEvents].sort()).toEqual(["pull_request_review", "pull_request_target", "workflow_dispatch", "workflow_run"]);
+    expect(unauthorizedEvents(callerEvents, own[1].events)).toEqual([]);
     expect(buildRuleset(own[0], "main").rules.some(rule => rule.type === "required_linear_history")).toBe(false);
     await expect(readFile("protection/repositories.json", "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+  });
+  it("rejects an undeclared caller event while permitting unused allowlist entries", async () => {
+    const own = validateDeclarations(JSON.parse(await readFile(PROTECTION_FILE, "utf8")), "main");
+    const eventPolicy = own.find(item => item.kind === "workflow-events")!;
+    const callerEvents = new Set((await Promise.all(eventPolicy.workflows.map(async path =>
+      Object.keys(parse(await readFile(path, "utf8")).on)))).flat());
+    expect(unauthorizedEvents(callerEvents, eventPolicy.events)).toEqual([]);
+    expect(eventPolicy.events).toEqual(expect.arrayContaining(["check_run", "check_suite", "status"]));
+    // Model a future caller adding a trigger without policy authorization.
+    callerEvents.add("push");
+    expect(unauthorizedEvents(callerEvents, eventPolicy.events)).toEqual(["push"]);
   });
 });
 

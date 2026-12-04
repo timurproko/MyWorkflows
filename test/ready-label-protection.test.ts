@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 import fixture from "./fixtures/ready-label/xrbuild-117.json";
 import absence from "./fixtures/ready-label/MyConfigs-absence.json";
 import { readinessProtection } from "../scripts/ready-label.mjs";
-import { requiredChecksGreen } from "../scripts/ready-label-policy.mjs";
 
 const denied = (status = 403) => Object.assign(new Error("read refused"), { status });
 function evidence({ rules = fixture.rules as any, classic = 403 as any, graphql = fixture.graphql as any } = {}) {
@@ -23,7 +22,6 @@ describe("effective readiness protection (unmocked diagnostic boundary)", () => 
     const f = evidence({ classic }); const result = await f.discover();
     expect(result).toMatchObject({ status: "aligned", branch: "main", unknown: [] });
     expect(result.requiredChecks).toEqual(fixture.rules.at(-1)!.parameters!.required_status_checks);
-    expect(requiredChecksGreen(result.requiredChecks, fixture.runs, fixture.statuses)).toBe(true);
     expect(f.readApi.mock.calls[0][0]).toBe("POST");
     expect(f.get.mock.calls.some(([path]) => path.includes("/contents/"))).toBe(false);
   });

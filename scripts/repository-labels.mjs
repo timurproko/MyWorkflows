@@ -1,8 +1,7 @@
-import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
-import { promisify, parseArgs } from "node:util";
-
-const run = promisify(execFile);
+import { parseArgs } from "node:util";
+import { createLabelApi } from "./label-api.mjs";
+export { createLabelApi } from "./label-api.mjs";
 export const folded = name => name.normalize("NFC").toLowerCase();
 export const REFERENCE_REPOSITORY = "timurproko/MyWorkflows";
 export const labelNames = label => [label.name, ...(label.previousNames ?? [])];
@@ -66,19 +65,10 @@ export async function loadBaseLabels() {
 }
 
 /** Only these trusted routes are constructed by the caller; credentials come from gh's normal login or GH_TOKEN. */
-export async function labelApi(method, path, body, token) {
-  const child = run("gh", ["api", "-X", method, "-H", "X-GitHub-Api-Version: 2022-11-28", path,
-    ...(body === undefined ? [] : ["--input", "-"])], { windowsHide: true, maxBuffer: 16 * 1024 * 1024, timeout: 30_000,
-      ...(token ? { env: { ...process.env, GH_TOKEN: token } } : {}) });
-  if (body !== undefined) child.child.stdin.end(JSON.stringify(body));
-  try {
-    const { stdout } = await child;
-    return stdout.trim() ? JSON.parse(stdout) : null;
-  } catch (error) {
-    // Do not echo API bodies or credential-bearing subprocess errors into workflow annotations.
-    const status = Number(error.stderr?.match(/\(HTTP (\d{3})\)/)?.[1]) || undefined;
-    throw Object.assign(new Error(status ? `GitHub label API returned HTTP ${status}` : "GitHub label API request failed"), { status });
-  }
+export async function labelApi(method, path, body, tokenOrOptions, credentialRole) {
+  const token = typeof tokenOrOptions === "string" ? tokenOrOptions : undefined;
+  const role = credentialRole ?? (token ? "readiness-evidence" : "signed-in-cli");
+  return createLabelApi({ token, credentialRole: role })(method, path, body, typeof tokenOrOptions === "object" ? tokenOrOptions : undefined);
 }
 
 export async function listLabels(repository, api = labelApi) {

@@ -3,18 +3,13 @@ name: Review labels
 
 on:
   pull_request_target:
-    types: [labeled, unlabeled, synchronize, edited, converted_to_draft, ready_for_review, reopened, closed]
+    types: [opened, labeled, unlabeled, synchronize, edited, converted_to_draft, ready_for_review, reopened, closed]
   pull_request_review:
     types: [submitted, dismissed]
   workflow_run:
     # Use this repository's actual CI/delivery workflow names; NEVER include Review labels.
     workflows: [CI, Delivery]
-    types: [requested, in_progress, completed]
-  check_run:
-    types: [created, completed, rerequested]
-  check_suite:
-    types: [completed, rerequested, requested]
-  status:
+    types: [completed]
 
 permissions:
   contents: read
@@ -25,6 +20,15 @@ permissions:
 
 jobs:
   review-labels:
+    # App 4942462 = openspec-ci. Bind both identities; unknown Apps take the safe path.
+    # Ignore all its open-PR assignment churn, regardless of editable label names.
+    if: >-
+      vars.DELIVERY_LABELS_ENABLED != 'false'
+      && !(github.event_name == 'pull_request_target'
+        && (github.event.action == 'labeled' || github.event.action == 'unlabeled')
+        && github.event.pull_request.state == 'open'
+        && vars.DELIVERY_BOT_APP_ID == '4942462'
+        && github.event.sender.type == 'Bot' && github.event.sender.login == 'openspec-ci[bot]')
     uses: timurproko/MyWorkflows/.github/workflows/review-labels.yml@main
     secrets:
       app_id: ${{ vars.DELIVERY_BOT_APP_ID }}

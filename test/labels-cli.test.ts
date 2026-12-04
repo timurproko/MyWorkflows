@@ -18,7 +18,7 @@ const cli = `
     if (command !== "gh" || args[0] !== "api" || args[args.indexOf("-X") + 1] !== "GET") throw new Error("unexpected subprocess or write");
     const path = args.at(-1);
     console.error("REQUEST " + path);
-    return { stdout: JSON.stringify(path.includes("/issues?") || !process.argv.includes("--prune-unused-defaults") ? [] : [${JSON.stringify(label)}]) };
+    return { stdout: "HTTP/2.0 200 OK\\n\\n" + JSON.stringify(path.includes("/issues?") || !process.argv.includes("--prune-unused-defaults") ? [] : [${JSON.stringify(label)}]) };
   };
   childProcess.execFile = stub;
   // The advisory global-version probe also spawns synchronously. Keep this CLI

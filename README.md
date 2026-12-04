@@ -132,7 +132,7 @@ Build means work/draft/incomplete delivery or no covered approval and non-green 
 Lime Approved is covered review evidence while readiness conditions remain unmet; green Ready is the single completed-delivery/green-CI end state, reviewed or not.
 Outstanding changes requested blocks both Ready and Approved. Active Review takes precedence. Ready becoming pending/red drops to Approved if still covered, otherwise Build.
 A Ready label does not reveal review coverage: inspect the App's head-bound approval comment or native review history, checking that it still covers the head; unreviewed Ready creates no approval record.
-Readiness uses actual effective ruleset/classic contexts and App pins, not desired settings. With proven zero required contexts, latest head checks must be completed success or skipped, legacy statuses must succeed, and at least one latest success must be verified as a non-evaluator GitHub Actions workflow. Other advisory checks still gate it; only the provenance-verified currently executing evaluator check is excluded. Empty, skipped-only, status-only or evaluator-only evidence never qualifies; unavailable producer proof fails closed. Unknown protection never means no requirements. Active Review wins display precedence; delayed immutable approval capture defers conflicting writes, and proven App restore/merge/refinalization preserves coverage. See [policy, diagnostics, adopter evidence and no-push recomputation](docs/ready-label-rollout.md#positively-established-zero-required-contexts).
+**Ready requires an open non-draft same-repository/default-target PR, complete delivery through the existing deliverable validator, and GitHub's exact-head mergeability/state: MERGEABLE plus CLEAN or HAS_HOOKS; UNSTABLE qualifies only when every nonpassing check is non-required and positively proven to be our own advisory check. BLOCKED/BEHIND/DIRTY/DRAFT do not qualify; UNKNOWN gets short bounded retries. Positively proven zero-required-context repositories instead retain #59: every latest head check succeeds or is skipped, legacy statuses succeed, and a real non-evaluator CI success is verified; unknown protection never means zero and only the proven current evaluator is excluded. Review/Approved still come from review events with existing vetoes/coverage; covered Approved or unreviewed Build becomes Ready when the applicable rule and delivery qualify.** See [policy and rollout](docs/ready-label-rollout.md). Protected readiness no longer independently selects the latest same-name check attempt, so a later red dispatch does not override GitHub CLEAN.
 There are exactly four managed labels; GitHub checks also show CI separately.
 All four labels are advisory; absence is not approval, and a retained verdict does not guarantee later commits were reviewed.
 The runner uses its signed-in credential; no heartbeat, lease or timed crash-expiry guarantee is added.
@@ -146,9 +146,13 @@ Delivery callers do not subscribe to label events: even a skipped required job c
 It ranks each currently assigned managed name by its latest exact-name `labeled` event's `created_at` timestamp,
 with event-id ordering for equal timestamps, regardless of bot or person; current/historical aliases participate equally.
 `unlabeled` events never rank survivors. One missing addition is oldest; two or more missing additions warn without writes.
-Closed/merged PRs use the same all-role cleanup, including late additions after close. Per-PR serialization
-shares a multi-pending queue with the closure job, while fresh history
-prevents an older queued event winning. API failures, history delays, queue cancellation and the non-atomic
+Closed/merged PRs use the same all-role cleanup, including late additions after close. The sole live-state
+assignment writer uses native per-PR single-pending concurrency: running work finishes and the newest pending
+wake-up replaces older pending work. Immutable approval/push capture happens first in a separate event-preserving
+lane. Delivery's old readiness job now only captures push evidence, with no competing judgement or stage writes;
+closure recovery has its own closure-only group. Every survivor evaluates current facts, independent of discovery
+order. The zero-context self-check exclusion is unchanged; no differently named canceled auxiliary check is hidden.
+No fixed scheduling SLA is claimed. API failures, history delays, queue cancellation and the non-atomic
 read/DELETE race remain best-effort limits; the exclusivity subroutine adds/restores nothing. The readiness
 subroutine separately captures head-bound approval and computes stages; drafts, open outcomes or non-green required CI never qualify for Ready, but valid approval can show Approved while waiting.
 Add the separate caller from `templates/review-labels-caller.yml` with review/push/body/draft/check subscriptions;
@@ -178,13 +182,22 @@ These are dated observations, not a live inventory.
 Crew/herdr Actions policies had already been repaired; crew still lacked a post-repair run, while herdr
 had successful reconciliation. Crew/MyConfigs' blue Approved definitions awaited ordinary current-main sync,
 not a manual migration. See [the dated adoption table and caller YAML](docs/ready-label-rollout.md#exact-caller-change).
-For any remaining labeled-only caller, a fresh Approved event can show Ready when CI is green; pending CI stays
-lime Approved until another subscribed event. Existing delivery pushes/body edits also reevaluate stored/native
-approval, but cannot approve new human commits. An unreviewed finished head can become Ready once required CI is green.
-Check completion and same-head reruns require the expanded separate caller; keep installed subscriptions intact.
+For a remaining labeled-only caller, fresh review/label events can evaluate Ready, but no CI completion wake-up
+exists until the separate expanded caller is adopted. Delivery now retains push capture and closure recovery only;
+it does not run a competing readiness writer. The seven named adopters already have the separate expanded caller.
+The revised minimal subscriptions are PR lifecycle/body/draft/head, review submitted/dismissed, human/other-bot label
+changes and explicit CI/Delivery `workflow_run: [completed]` only. Remove requested/in_progress, check_run,
+check_suite and status ingress; pending same-head reruns alone intentionally do not wake the evaluator. All seven named adopters now have expanded callers and the same configured App identity; see the
+[exact per-repository edits and run-count model](docs/ready-label-rollout.md#fan-out-own-writes-and-exact-seven-consumer-update).
+Own open-PR assignment events from configured App 4942462 (`openspec-ci[bot]`) fail immediate job-level guards,
+including in the shared graph for installed callers: no runner or per-PR queue admission and no pending check
+from the App adding Ready. Advisory entries are skipped; with all other checks complete the checks list stays
+settled. Human changes, other bots and closed-PR late additions still run. Unknown App identities take the
+conservative normal path; no settings, grants or external repositories are changed.
 Repositories without that caller cannot bind old Crew labels to a head; fresh captured evidence is required to claim approval, not to become Ready.
-The source recolour's historical order was reference PR #55 **before** semantics PR #56, then the lime-observation bot PR. The audit found the source palette/reference snapshots aligned; do not repeat those migration instructions. Consumers still blue or old-green sync in place on ordinary events. See [the historical order and failure modes](docs/ready-label-rollout.md#source-reference-pr-55-maintainer-merge-order).
-The shared delivery readiness job explicitly has PR read on its evidence token, fixing MyConfigs' older Contents-only 403; delivery callers can still lack Checks/Actions/Statuses read. Forbidden evidence reads now yield a successful advisory `readiness-unavailable` notice with the exact request and no Ready certification, after guarded stale-Ready cleanup. Cleanup/write failures still fail. No App reinstall, permission widening or write-token certification fallback is used; see [the private 403 diagnosis](docs/ready-label-rollout.md#private-repository-red-advisory-checks-evidence-access-not-failed-ci).
+The source recolour's historical order was reference PR #55 **before** semantics PR #56, then the lime-observation bot PR. The audit found the source palette/reference snapshots aligned; do not repeat those migration instructions. Consumers still blue or old-green sync in place on ordinary events. See [the historical order and failure modes](docs/ready-label-rollout.md#historical-palette-and-application-follow-ups).
+The separate label caller retains PR/Checks/Actions/Statuses read for GitHub merge state, UNSTABLE proof and the unprotected fallback. Delivery's compatibility capture keeps its existing Contents/PR read ceiling; no caller permission widening is required. Forbidden evidence reads now yield a successful advisory `readiness-unavailable` notice with the exact request and no Ready certification, after guarded stale-Ready cleanup. Cleanup/write failures still fail. No App reinstall, permission widening or write-token certification fallback is used; see [the private 403 diagnosis](docs/ready-label-rollout.md#private-repository-red-advisory-checks-evidence-access-not-failed-ci).
+Refused/rate-limited label requests retain sanitized method/path, credential role and allowlisted rate-limit/retry/request-id headers in notices and summaries. Secondary limits use bounded same-credential backoff; assignment retries recheck fresh state, and comment retries reread the durable source key rather than duplicating approval. Tokens, request/response bodies and subprocess errors are never echoed; ordinary permission refusals and primary exhaustion are not blindly retried.
 No external repository or live policy is changed here. Older public read scopes can leave requirements unknown;
 unknown evidence never grants Ready. The zero-context fallback now satisfies routine skipped maintenance jobs
 alongside verified real CI success, repairing the private-repository blocker observed in the audit; it neither
