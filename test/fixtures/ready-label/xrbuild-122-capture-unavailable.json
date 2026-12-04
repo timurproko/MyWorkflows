@@ -1,0 +1,45 @@
+{
+  "description": "GET-only state replay of PR 122 after run 47329474590. The labeled envelope is reconstructed from the real issue event and PR snapshot, not a recovered webhook. GraphQL UNSTABLE is a generated regression state; run/job provenance and timeline are real GET projections.",
+  "repository": "timurproko/xrbuild",
+  "number": 122,
+  "head": "5d32938ae2eab4b1422951af3a1d9ec9a7f9b5a9",
+  "event": {
+    "action": "labeled",
+    "repository": { "full_name": "timurproko/xrbuild" },
+    "sender": { "login": "timurproko" },
+    "label": { "name": "approved" },
+    "pull_request": {
+      "number": 122,
+      "updated_at": "2026-12-04T11:55:04Z",
+      "head": { "sha": "5d32938ae2eab4b1422951af3a1d9ec9a7f9b5a9" },
+      "base": { "ref": "main", "repo": { "full_name": "timurproko/xrbuild" } }
+    }
+  },
+  "events": [
+    { "id": 38200420646, "event": "labeled", "created_at": "2026-12-04T09:58:27Z", "actor": { "login": "timurproko" }, "label": { "name": "review" } },
+    { "id": 38202122414, "event": "labeled", "created_at": "2026-12-04T10:17:29Z", "actor": { "login": "timurproko" }, "label": { "name": "build" } },
+    { "id": 38210261682, "event": "labeled", "created_at": "2026-12-04T11:48:09Z", "actor": { "login": "timurproko" }, "label": { "name": "review" } },
+    { "id": 38210860155, "event": "labeled", "created_at": "2026-12-04T11:55:03Z", "actor": { "login": "timurproko" }, "label": { "name": "approved" } }
+  ],
+  "run": {
+    "id": 47329474590,
+    "repository": { "full_name": "timurproko/xrbuild" },
+    "head_sha": "5d32938ae2eab4b1422951af3a1d9ec9a7f9b5a9",
+    "run_attempt": 1,
+    "check_suite_id": 127990837558,
+    "referenced_workflows": [
+      { "path": "timurproko/MyWorkflows/.github/workflows/review-labels.yml@main", "sha": "1808e355db70fa0d8686825105e03b3eacaa1012" }
+    ]
+  },
+  "job": {
+    "id": 145029264028,
+    "run_id": 47329474590,
+    "run_attempt": 1,
+    "head_sha": "5d32938ae2eab4b1422951af3a1d9ec9a7f9b5a9",
+    "name": "review-labels / Capture immutable review evidence (advisory)",
+    "status": "completed",
+    "conclusion": "failure",
+    "check_run_url": "https://api.github.com/repos/timurproko/xrbuild/check-runs/145029264028",
+    "html_url": "https://github.com/timurproko/xrbuild/actions/runs/47329474590/job/145029264028"
+  }
+}
