@@ -1,0 +1,32 @@
+{
+  "provenance": {
+    "captured": "2026-12-04",
+    "source": "Read-only GitHub check-runs for timurproko/.xrbuild PR 34, projected by xrbuild-private-review-labels; CI check/run/attempt jobs independently read during ready-unprotected-repos.",
+    "endpoints": ["repos/timurproko/.xrbuild/commits/0e709cb2b94a0c1910bb635df4e7dc9105caca9a/check-runs?filter=all", "repos/timurproko/.xrbuild/check-runs/144894209111", "repos/timurproko/.xrbuild/actions/runs/47287661751", "repos/timurproko/.xrbuild/actions/runs/47287661751/attempts/1/jobs"],
+    "scope": "Only checks started before closure; historical evaluator excluded by explicit id only in policy replay. Actual PR is merged and closure cleanup wins. Evaluator tests generate complete open delivery, no review veto, and synthetic runtime state; these are not captured PR facts. Negative controls mutate copies."
+  },
+  "repository": "timurproko/.xrbuild",
+  "head": "0e709cb2b94a0c1910bb635df4e7dc9105caca9a",
+  "closedAt": "2026-12-04T07:36:04Z",
+  "historicalEvaluatorId": 144888144361,
+  "checks": [
+    {"id":144894209111,"name":"CI required","head_sha":"0e709cb2b94a0c1910bb635df4e7dc9105caca9a","started_at":"2026-12-04T07:28:43Z","status":"completed","conclusion":"success","app":{"id":15368,"slug":"github-actions"},"check_suite":{"id":127880407108},"details_url":"https://github.com/timurproko/.xrbuild/actions/runs/47287661751/job/144894209111"},
+    {"id":144893651847,"name":"CI required","head_sha":"0e709cb2b94a0c1910bb635df4e7dc9105caca9a","started_at":"2026-12-04T07:27:26Z","status":"completed","conclusion":"success","app":{"id":15368}},
+    {"id":144888276856,"name":"Workspace tests","head_sha":"0e709cb2b94a0c1910bb635df4e7dc9105caca9a","started_at":"2026-12-04T07:15:12Z","status":"completed","conclusion":"success","app":{"id":15368}},
+    {"id":144888269665,"name":"delivery / Delivery check","head_sha":"0e709cb2b94a0c1910bb635df4e7dc9105caca9a","started_at":"2026-12-04T07:15:11Z","status":"completed","conclusion":"success","app":{"id":15368}},
+    {"id":144888218811,"name":"delivery / Clear the closed pull request's managed review labels","head_sha":"0e709cb2b94a0c1910bb635df4e7dc9105caca9a","started_at":"2026-12-04T07:15:02Z","status":"completed","conclusion":"skipped","app":{"id":15368}},
+    {"id":144888161365,"name":"Workspace tests","head_sha":"0e709cb2b94a0c1910bb635df4e7dc9105caca9a","started_at":"2026-12-04T07:14:57Z","status":"completed","conclusion":"success","app":{"id":15368}},
+    {"id":144888160630,"name":"Camera-free SOMA contracts","head_sha":"0e709cb2b94a0c1910bb635df4e7dc9105caca9a","started_at":"2026-12-04T07:14:57Z","status":"completed","conclusion":"success","app":{"id":15368}},
+    {"id":144888145835,"name":"delivery / Delete the merged topic branch","head_sha":"0e709cb2b94a0c1910bb635df4e7dc9105caca9a","started_at":"2026-12-04T07:14:52Z","status":"completed","conclusion":"skipped","app":{"id":15368}},
+    {"id":144888145726,"name":"delivery / Refresh stale ready pull requests","head_sha":"0e709cb2b94a0c1910bb635df4e7dc9105caca9a","started_at":"2026-12-04T07:14:52Z","status":"completed","conclusion":"skipped","app":{"id":15368}},
+    {"id":144888144635,"name":"delivery / Promote or finalize the delivery","head_sha":"0e709cb2b94a0c1910bb635df4e7dc9105caca9a","started_at":"2026-12-04T07:14:55Z","status":"completed","conclusion":"success","app":{"id":15368}},
+    {"id":144888144361,"name":"delivery / Recompute merge readiness (advisory)","head_sha":"0e709cb2b94a0c1910bb635df4e7dc9105caca9a","started_at":"2026-12-04T07:14:55Z","status":"completed","conclusion":"success","app":{"id":15368}},
+    {"id":144888144306,"name":"delivery / Sync the base labels","head_sha":"0e709cb2b94a0c1910bb635df4e7dc9105caca9a","started_at":"2026-12-04T07:14:54Z","status":"completed","conclusion":"success","app":{"id":15368}},
+    {"id":144888143801,"name":"delivery / Policy and default-branch health (advisory)","head_sha":"0e709cb2b94a0c1910bb635df4e7dc9105caca9a","started_at":"2026-12-04T07:14:55Z","status":"completed","conclusion":"success","app":{"id":15368}}
+  ],
+  "ciRun": {"id":47287661751,"run_attempt":1,"check_suite_id":127880407108,"head_sha":"0e709cb2b94a0c1910bb635df4e7dc9105caca9a","path":".github/workflows/ci.yml","referenced_workflows":[],"repository":{"full_name":"timurproko/.xrbuild"}},
+  "ciJobs": {"total_count":2,"jobs":[
+    {"id":144888161365,"run_id":47287661751,"run_attempt":1,"name":"Workspace tests","head_sha":"0e709cb2b94a0c1910bb635df4e7dc9105caca9a","status":"completed","conclusion":"success","check_run_url":"https://api.github.com/repos/timurproko/.xrbuild/check-runs/144888161365"},
+    {"id":144894209111,"run_id":47287661751,"run_attempt":1,"name":"CI required","head_sha":"0e709cb2b94a0c1910bb635df4e7dc9105caca9a","status":"completed","conclusion":"success","check_run_url":"https://api.github.com/repos/timurproko/.xrbuild/check-runs/144894209111"}
+  ]}
+}

@@ -20,24 +20,45 @@ function evidence() {
 describe("positively zero required contexts", () => {
   it("needs nonempty successful evidence and excludes only a proven current self check", async () => {
     const f = evidence(); const id = await f.identify(); expect(id).toBe(f.own.id);
-    expect(allHeadChecksResult([check(), f.own], [], id).green).toBe(true);
+    expect(allHeadChecksResult([check(), f.own], [], id, 1).green).toBe(true);
     expect(allHeadChecksResult([f.own], [], id).green).toBe(false);
     expect(allHeadChecksResult([], []).green).toBe(false);
     expect(allHeadChecksResult([check(), f.own], []).green).toBe(false);
   });
-  it.each(["skipped", "neutral", "cancelled", "failure", "timed_out"])("does not waive another advisory %s", conclusion => {
+  it.each(["neutral", "cancelled", "failure", "timed_out", "action_required", null])("does not waive another advisory %s", conclusion => {
     expect(allHeadChecksResult([check({ name: "Other advisory", conclusion })], []).green).toBe(false);
   });
   it("uses latest attempts per App and latest legacy statuses, retaining pending and foreign-App failures", async () => {
     const old = check({ id: 1, conclusion: "failure" }), latest = check({ id: 2 });
-    expect(allHeadChecksResult([old, latest], []).green).toBe(true);
+    expect(allHeadChecksResult([old, latest], [], null, 2).green).toBe(true);
     expect(allHeadChecksResult([old, check({ id: 2, status: "queued" })], []).green).toBe(false);
     expect(allHeadChecksResult([latest, check({ app: { id: 42, slug: "other" }, conclusion: "failure" })], []).green).toBe(false);
     const status = { id: 3, context: "legacy", created_at: at, state: "failure" };
-    expect(allHeadChecksResult([latest], [status, { ...status, id: 4, state: "success" }]).green).toBe(true);
+    expect(allHeadChecksResult([latest], [status, { ...status, id: 4, state: "success" }], null, 2).green).toBe(true);
     expect(allHeadChecksResult([latest], [status, { ...status, id: 4, state: "pending" }]).green).toBe(false);
     const f = evidence(); const id = await f.identify();
-    expect(allHeadChecksResult([latest, { ...f.own, id: f.own.id - 1, status: "completed", conclusion: "failure" }, f.own], [], id).green).toBe(true);
+    expect(allHeadChecksResult([latest, { ...f.own, id: f.own.id - 1, status: "completed", conclusion: "failure" }, f.own], [], id, 2).green).toBe(true);
+  });
+  it("accepts completed skips only beside a verified latest real success", () => {
+    const skipped = check({ id: 2, name: "maintenance", conclusion: "skipped" });
+    expect(allHeadChecksResult([check(), skipped], [], null, 1)).toEqual({ green: true, blockers: [] });
+    expect(allHeadChecksResult([skipped], [], null, 2).green).toBe(false);
+    expect(allHeadChecksResult([check(), skipped], []).blockers).toContain("no verified successful non-evaluator CI workflow check on the latest head attempts");
+    expect(allHeadChecksResult([check(), check({ id: 3, conclusion: "skipped" })], [], null, 1).green).toBe(false);
+    expect(allHeadChecksResult([check(), check({ id: 3, status: "queued" })], [], null, 1).green).toBe(false);
+    expect(allHeadChecksResult([], [{ id: 1, context: "CI", created_at: at, state: "success" }]).green).toBe(false);
+  });
+  it.each(["queued", "in_progress", "waiting", "pending"])("does not accept an unfinished skip: %s", status => {
+    expect(allHeadChecksResult([check(), check({ id: 2, name: "maintenance", status, conclusion: "skipped" })], [], null, 1).green).toBe(false);
+  });
+  it.each(["failure", "error", "pending", "skipped", "neutral"])("keeps legacy status %s strict alongside skips", state => {
+    expect(allHeadChecksResult([check(), check({ id: 2, name: "maintenance", conclusion: "skipped" })],
+      [{ id: 3, context: "legacy", created_at: at, state }], null, 1).green).toBe(false);
+  });
+  it("retains other-App failures and rejects malformed identity/order even with a witness", () => {
+    expect(allHeadChecksResult([check(), check({ id: 2, app: { id: 42 }, conclusion: "failure" })], [], null, 1).green).toBe(false);
+    expect(allHeadChecksResult([check({ started_at: "unknown" })], [], null, 1).green).toBe(false);
+    expect(allHeadChecksResult([check()], [{ id: 2, context: "legacy", created_at: "unknown", state: "success" }], null, 1).green).toBe(false);
   });
   it.each(["workflow", "attempt", "repository", "job-name", "head", "App", "suite", "url", "duplicate"])("cannot exempt a namesake with wrong %s", async variant => {
     const f = evidence();

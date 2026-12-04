@@ -9,6 +9,7 @@ import { readinessProtection } from "./ready-label-protection.mjs";
 export { readinessProtection } from "./ready-label-protection.mjs";
 import { proveCleanMerge } from "./ready-label-git.mjs";
 import { evaluatorCheckId } from "./ready-label-self-check.mjs";
+import { successfulCiCheckId } from "./ready-label-ci-check.mjs";
 import { READY_RECORD, SHA, coveredApproval, later, requiredChecksResult, allHeadChecksResult, roleNames, selectApproval, reviewBlockers, validOrder } from "./ready-label-policy.mjs";
 
 export async function deliverable(reader, pull) {
@@ -31,11 +32,21 @@ export async function reconcileReadyLabel({ repository, number, event, api = lab
   manifest ??= await loadBaseLabels();
   if (!manifest.labels["merge-ready"]) return { disposition: "legacy-palette" };
   const prefix = `repos/${repository}`, issue = `/issues/${number}`;
-  const get = path => readApi("GET", `${prefix}${path}`);
-  async function pages(path, field) {
+  const readGet = async path => {
+    try { return await readApi("GET", path); }
+    catch (error) {
+      if (error.status !== 403) throw error;
+      // A refused evidence read is not failed product CI. Keep its exact trusted
+      // route, never the API body/credential-bearing subprocess error.
+      throw Object.assign(new Error(`readiness evidence unavailable: GET ${path} (HTTP 403); no Ready certification`),
+        { code: "READINESS_READ_UNAVAILABLE", status: 403 });
+    }
+  };
+  const get = path => readGet(`${prefix}${path}`);
+  async function pages(path, field, reader = get) {
     const items = [];
     for (let page = 1; page <= 30; page++) {
-      const value = await get(`${path}${path.includes("?") ? "&" : "?"}per_page=100&page=${page}`);
+      const value = await reader(`${path}${path.includes("?") ? "&" : "?"}per_page=100&page=${page}`);
       const batch = field ? value?.[field] : value;
       if (!Array.isArray(batch) || batch.length > 100) throw new Error("invalid readiness pagination");
       items.push(...batch);
@@ -52,8 +63,8 @@ export async function reconcileReadyLabel({ repository, number, event, api = lab
     return pull;
   }
   const currentPull = async () => identity(await get(`/pulls/${number}`));
-  const assignments = async () => {
-    const values = await pages(`${issue}/labels`);
+  const assignments = async (reader = get) => {
+    const values = await pages(`${issue}/labels`, undefined, reader);
     if (values.some(label => typeof label.name !== "string")) throw new Error("invalid readiness labels");
     return values.map(label => label.name);
   };
@@ -65,8 +76,8 @@ export async function reconcileReadyLabel({ repository, number, event, api = lab
       if ((await assignments()).includes(name)) throw error;
     }
   }
-  async function dropReady() {
-    for (const name of (await assignments()).filter(name => roleNames(manifest, "merge-ready").includes(name))) await remove(name);
+  async function dropReady(reader = get) {
+    for (const name of (await assignments(reader)).filter(name => roleNames(manifest, "merge-ready").includes(name))) await remove(name);
   }
   const permissions = new Map();
   async function authorized(actor) {
@@ -170,11 +181,12 @@ export async function reconcileReadyLabel({ repository, number, event, api = lab
     const statuses = await pages(`/commits/${pull.head.sha}/statuses`);
     if (runs.some(run => run.head_sha !== pull.head.sha)) return approvalOnly("check evidence head differs from current head");
     const ci = requirements.length ? requiredChecksResult(requirements, runs, statuses)
-      : allHeadChecksResult(runs, statuses, await evaluatorCheckId({ repository, number, runs, get, runtime }));
+      : allHeadChecksResult(runs, statuses, await evaluatorCheckId({ repository, number, runs, get, runtime }),
+        await successfulCiCheckId({ repository, head: pull.head.sha, runs, get, runtime }));
     if (!ci.green) return approvalOnly(ci.blockers.join("; "));
-    const reader = archiveReaderFromGet(repository, path => readApi("GET", path.replace(/^\//, "")));
+    const reader = archiveReaderFromGet(repository, path => readGet(path.replace(/^\//, "")));
     if (!await validateDelivery(reader, pull)) return approvalOnly("incomplete delivery");
-    return { pull, stage: "merge-ready", reason: requirements.length ? "complete delivery and required CI green" : "complete delivery and all latest head checks/statuses successful", proof };
+    return { pull, stage: "merge-ready", reason: requirements.length ? "complete delivery and required CI green" : "complete delivery, latest head checks/statuses satisfied and verified non-evaluator CI successful", proof };
   }
   // Ignore timestamps and label arrays changed by our own writes, not head/body/review facts.
   const fingerprint = value => JSON.stringify({ stage: value.stage, reason: value.reason,
@@ -189,9 +201,7 @@ export async function reconcileReadyLabel({ repository, number, event, api = lab
       || event?.workflow_run && event.action !== "completed"
       || event?.check_run && event.check_run.status !== "completed"
       || event?.state && event.state !== "success") await dropReady();
-    let desired;
-    try { desired = await snapshot(true); }
-    catch (error) { await dropReady(); throw error; }
+    const desired = await snapshot(true);
     if (desired.deferred) { await dropReady(); return { disposition: "awaiting-approval-capture", reason: desired.reason }; }
     if (!desired.stage) return cleanupClosedReviewLabels({ repository, number, api, manifest, apply: true });
     // Bound a final coherent read, including all review/check/body facts. No sleep/poll.
@@ -215,6 +225,12 @@ export async function reconcileReadyLabel({ repository, number, event, api = lab
     }
     return { disposition: desired.stage, reason: desired.reason, head: desired.pull.head.sha };
   } catch (error) {
+    if (error.code === "READINESS_READ_UNAVAILABLE") {
+      // Cleanup-only assignment reads with the writer are not certification
+      // evidence. Never retry a forbidden evidence read using write credentials.
+      await dropReady(path => api("GET", `${prefix}${path}`));
+      return { disposition: "readiness-unavailable", reason: error.message };
+    }
     await dropReady();
     throw error;
   }
