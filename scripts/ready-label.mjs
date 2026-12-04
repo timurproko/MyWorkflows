@@ -32,16 +32,17 @@ export async function reconcileReadyLabel({ repository, number, event, api = lab
   manifest ??= await loadBaseLabels();
   if (!manifest.labels["merge-ready"]) return { disposition: "legacy-palette" };
   const prefix = `repos/${repository}`, issue = `/issues/${number}`;
-  const get = async path => {
-    try { return await readApi("GET", `${prefix}${path}`); }
+  const readGet = async path => {
+    try { return await readApi("GET", path); }
     catch (error) {
       if (error.status !== 403) throw error;
       // A refused evidence read is not failed product CI. Keep its exact trusted
       // route, never the API body/credential-bearing subprocess error.
-      throw Object.assign(new Error(`readiness evidence unavailable: GET ${prefix}${path} (HTTP 403); no Ready certification`),
+      throw Object.assign(new Error(`readiness evidence unavailable: GET ${path} (HTTP 403); no Ready certification`),
         { code: "READINESS_READ_UNAVAILABLE", status: 403 });
     }
   };
+  const get = path => readGet(`${prefix}${path}`);
   async function pages(path, field, reader = get) {
     const items = [];
     for (let page = 1; page <= 30; page++) {
@@ -183,7 +184,7 @@ export async function reconcileReadyLabel({ repository, number, event, api = lab
       : allHeadChecksResult(runs, statuses, await evaluatorCheckId({ repository, number, runs, get, runtime }),
         await successfulCiCheckId({ repository, head: pull.head.sha, runs, get, runtime }));
     if (!ci.green) return approvalOnly(ci.blockers.join("; "));
-    const reader = archiveReaderFromGet(repository, path => readApi("GET", path.replace(/^\//, "")));
+    const reader = archiveReaderFromGet(repository, path => readGet(path.replace(/^\//, "")));
     if (!await validateDelivery(reader, pull)) return approvalOnly("incomplete delivery");
     return { pull, stage: "merge-ready", reason: requirements.length ? "complete delivery and required CI green" : "complete delivery, latest head checks/statuses satisfied and verified non-evaluator CI successful", proof };
   }

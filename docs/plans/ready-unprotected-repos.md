@@ -162,6 +162,21 @@ Use `delivery check-body` and `git diff --check` before publication. No full loc
 suite, live Ready demonstration, settings writes, policy/permission changes,
 label migrations, caller edits in other repositories, manual dispatches or reruns.
 
+## Combined review correction
+
+The coordinator requested one combined fix for the blocking delivery-reader bypass
+and the producer-diagnostic follow-up. Delivery validation now uses the same
+classified read GET as other readiness evidence, including the production plain/
+OpenSpec reader. Producer discovery retains the first classified denial until all
+bounded alternatives are exhausted, rethrowing it only when no producer qualifies.
+
+`test/ready-label-permission-boundaries.test.ts` uses the default production
+validator (no successful validation stub) and the committed replay. It covers
+forbidden commit/file/content/tree and producer run/job reads, successful real
+validation, a second qualifying producer, protected contexts, and true cleanup/
+unexpected-error failures. Both fixes ship together without changing scope,
+settings or delivery validation rules.
+
 ## Approval boundary
 
 The initial draft published this plan with two unchecked outcomes. The coordinator

@@ -204,14 +204,15 @@ describe("head-bound readiness", () => {
     expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed", reason: expect.stringContaining("skipped") });
     expect(f.api.mock.calls.some(([, path]) => path.includes("/actions/"))).toBe(false);
   });
-  it("cannot certify evaluator-only success or a denied CI producer", async () => {
+  it("cannot certify evaluator-only success and reports a denied CI producer", async () => {
     // A denied evidence read cannot fall back to the writer credential.
     const g = await unprotectedReplay();
     const reader = async (method, route) => {
-      if (route.includes("/actions/")) throw new Error("HTTP 403");
+      if (route.includes("/actions/")) throw Object.assign(new Error("forbidden producer"), { status: 403 });
       return g.api(method, route);
     };
-    expect(await g.reconcile({ event: undefined, readApi: reader })).toMatchObject({ disposition: "review-changes-needed", reason: expect.stringContaining("no verified successful") });
+    expect(await g.reconcile({ event: undefined, readApi: reader })).toMatchObject({ disposition: "readiness-unavailable",
+      reason: `readiness evidence unavailable: GET repos/${replay.repository}/actions/runs/${replay.ciRun.id} (HTTP 403); no Ready certification` });
     const h = await unprotectedReplay();
     h.runs.splice(0, h.runs.length, ...h.runs.filter(run => run.name.startsWith("delivery /")));
     expect(await h.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed", reason: expect.stringContaining("no verified successful") });

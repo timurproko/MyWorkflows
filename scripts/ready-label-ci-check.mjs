@@ -27,6 +27,7 @@ export async function successfulCiCheckId({ repository, head, runs, get, runtime
   }
   // Bound producer reads even for unusually large check graphs. Exhaustion is
   // unknown, not a reason to waive the real-success requirement.
+  let unavailable;
   for (const [runId, candidates] of [...producers].slice(0, 30)) {
     try {
       const run = await get(`/actions/runs/${runId}`);
@@ -56,7 +57,12 @@ export async function successfulCiCheckId({ repository, head, runs, get, runtime
           && job.check_run_url === `https://api.github.com/repos/${repository}/check-runs/${check.id}`
           && check.check_suite?.id === run.check_suite_id) return check.id;
       }
-    } catch { /* Another independently verified producer may still supply CI. */ }
+    } catch (error) {
+      // A different producer can still prove CI. If none does, preserve the
+      // classified denial (including its exact trusted request) for the caller.
+      if (error.code === "READINESS_READ_UNAVAILABLE") unavailable ??= error;
+    }
   }
+  if (unavailable) throw unavailable;
   return null;
 }

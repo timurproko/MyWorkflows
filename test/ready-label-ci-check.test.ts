@@ -87,10 +87,24 @@ describe("verified real CI success in the unprotected fallback", () => {
     expect(await f.identify()).toBe(null);
     expect(f.get.mock.calls.length).toBeLessThanOrEqual(31);
   });
-  it("can use another positively verified producer after a denied one", async () => {
+  it.each(["run", "jobs"])("preserves the classified %s denial when no other producer qualifies", async boundary => {
+    const f = fixture();
+    const path = boundary === "run" ? `/actions/runs/${f.run.id}` : `/actions/runs/${f.run.id}/attempts/1/jobs?per_page=100&page=1`;
+    const failure = Object.assign(new Error(`readiness evidence unavailable: GET repos/${replay.repository}${path} (HTTP 403); no Ready certification`),
+      { code: "READINESS_READ_UNAVAILABLE", status: 403 });
+    const original = f.get.getMockImplementation()!;
+    f.get.mockImplementation(async route => { if (route === path) throw failure; return original(route); });
+    await expect(f.identify()).rejects.toBe(failure);
+  });
+  it("can use another positively verified producer after a classified denied one", async () => {
     const f = fixture();
     const bad = { ...f.check, id: f.check.id + 10, name: "other", details_url: "https://github.com/timurproko/.xrbuild/actions/runs/99/job/100" };
     f.data.checks.unshift(bad);
+    const original = f.get.getMockImplementation()!;
+    f.get.mockImplementation(async path => {
+      if (path === "/actions/runs/99") throw Object.assign(new Error("denied independent producer"), { code: "READINESS_READ_UNAVAILABLE", status: 403 });
+      return original(path);
+    });
     expect(await f.identify()).toBe(f.check.id);
   });
 });
