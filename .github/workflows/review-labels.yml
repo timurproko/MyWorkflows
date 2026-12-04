@@ -19,6 +19,17 @@ on:
 jobs:
   discover:
     name: Discover readiness candidates (advisory)
+    # Also protects installed callers without the new caller-level guard. Job if
+    # runs before runner allocation, checkout, discovery or concurrency admission.
+    if: >-
+      vars.DELIVERY_LABELS_ENABLED != 'false'
+      && !(github.event_name == 'workflow_run' && github.event.action == 'requested')
+      && github.event_name != 'check_suite'
+      && !(github.event_name == 'pull_request_target'
+        && (github.event.action == 'labeled' || github.event.action == 'unlabeled')
+        && github.event.pull_request.state == 'open'
+        && vars.DELIVERY_BOT_APP_ID == '4942462'
+        && github.event.sender.type == 'Bot' && github.event.sender.login == 'openspec-ci[bot]')
     continue-on-error: true
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -46,7 +57,13 @@ jobs:
   capture:
     name: Capture immutable review evidence (advisory)
     needs: discover
-    if: needs.discover.outputs.capture == 'true'
+    if: >-
+      needs.discover.outputs.capture == 'true'
+      && !(github.event_name == 'pull_request_target'
+        && (github.event.action == 'labeled' || github.event.action == 'unlabeled')
+        && github.event.pull_request.state == 'open'
+        && vars.DELIVERY_BOT_APP_ID == '4942462'
+        && github.event.sender.type == 'Bot' && github.event.sender.login == 'openspec-ci[bot]')
     continue-on-error: true
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -91,6 +108,11 @@ jobs:
       always() && !cancelled() && needs.discover.result == 'success'
       && (needs.capture.outputs.ok == 'true' || needs.capture.result == 'skipped')
       && needs.discover.outputs.numbers != '' && needs.discover.outputs.numbers != '[]'
+      && !(github.event_name == 'pull_request_target'
+        && (github.event.action == 'labeled' || github.event.action == 'unlabeled')
+        && github.event.pull_request.state == 'open'
+        && vars.DELIVERY_BOT_APP_ID == '4942462'
+        && github.event.sender.type == 'Bot' && github.event.sender.login == 'openspec-ci[bot]')
     continue-on-error: true
     strategy:
       fail-fast: false
@@ -116,6 +138,7 @@ jobs:
         id: coalesce
         env:
           GH_TOKEN: ${{ github.token }}
+          DELIVERY_LABELS_ENABLED: ${{ vars.DELIVERY_LABELS_ENABLED }}
           READINESS_PR_NUMBER: ${{ matrix.pr }}
         run: node scripts/coalesce-ready-labels.mjs
       - name: Set up Node

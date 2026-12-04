@@ -144,7 +144,7 @@ whole-run cancellation remain limits. This is not a guarantee against every poss
 See [GitHub's concurrency semantics](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency).
 
 Review-label **assignments** do not change source, implementation bodies, readiness or label definitions.
-Only advisory discovery/reconciliation jobs in their own reusable `.github/workflows/review-labels.yml`
+Only advisory discovery/capture/reconciliation jobs in their own reusable `.github/workflows/review-labels.yml`
 run on label additions, including closed PRs. Its expanded separate caller also receives review/check/push/body/draft events. Delivery and test
 callers do not subscribe to either assignment action. Job guards in delivery are defensive only: **skipped required
 checks satisfy GitHub protection**, so calling the delivery workflow and skipping its jobs is not isolation.
@@ -242,8 +242,29 @@ every other assigned managed name, including aliases of the winner's own role. F
 one run to converge to a single survivor; re-runs are idempotent. Never replace the entire label set or change definitions.
 
 The dedicated per-repository/PR `delivery-review-label-reconciliation` concurrency group uses `queue: max` and
-`cancel-in-progress: false`. Jobs serialize, but ordering remains independent of execution order because each
-reads fresh history. The closed-event cleanup shares this exact queue and uses `queue: max` too.
+`cancel-in-progress: false` as the assignment-write mutex shared with delivery readiness and closed-event cleanup.
+Before expensive setup, obsolete wake-ups retire successfully when a positively proven newer pending same-PR
+writer can evaluate current state; unknown or denied scheduling evidence takes the normal evaluation path.
+Physical lightweight jobs still drain through the queue; this is logical expensive-work coalescing, not native
+one-slot replacement. Successful supersession avoids canceled differently named advisory checks stranding
+zero-context readiness; every other latest advisory check remains a gate. Immutable external approval and push
+facts are captured before coalescing in a distinct event-preserving lane, so a unique approval webhook is never
+intentionally discarded. Changed snapshots get up to three fresh evaluations, then a visible failure rather
+than silent final-event consumption. Fresh history and current state, not queue arrival, determine the result.
+
+The configured delivery App's own **open-PR** assignment events fail job-level `if` guards before discovery,
+runner allocation or matrix/concurrency admission, even for installed callers lacking the new caller guard.
+App id `4942462` is bound to Bot login `openspec-ci[bot]` using the existing variable; all seven named adopters
+were inspected read-only and use that identity. Unknown/custom identities take the conservative normal path.
+This does not hard-code managed label names. People/other bots remain subscribed, and closed-PR late additions
+still get cleanup. When Ready is added, its own webhook creates no queued/pending PR-head reconciliation check:
+only immediately skipped advisory entries (or a skipped caller). With otherwise-complete CI, the checks list
+stays settled, not “some non-required checks are still in progress” because of the App's own label churn.
+
+Use the narrower caller with workflow-run `[in_progress, completed]`, external `check_run` and legacy `status`;
+requested/suite ingress is redundant. Pending reruns still clear Ready; completed-only subscriptions would not.
+See [exact seven-consumer changes and before/after lifecycle counts](ready-label-rollout.md#fan-out-own-writes-and-exact-seven-consumer-update).
+No consumer edit, permission increase, App reinstall, settings/declaration change or live policy apply occurs here.
 The workflow must not filter out closed webhook PRs: a late label addition needs cleanup even after the close job.
 Before each individual deletion the script twice reads current assignments, latest history
 and open state, retries changed snapshots within a bound, and rescans after writes. DELETE 404s require confirmed

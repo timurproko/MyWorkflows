@@ -1,6 +1,6 @@
 # Coalesced review-label evaluation and refused-request telemetry
 
-Status: approved by the coordinator; implementation in progress. Outcome 1 is implemented; outcomes 2–3 remain open.
+Status: approved by the coordinator; implementation in progress. Outcomes 1–2 are implemented; outcome 3 remains open.
 
 ## Problem, evidence and boundary
 
@@ -56,7 +56,7 @@ Expected final-event queue latency is the remainder of one running writer plus n
 
 Read-only default-branch contents were inspected for all seven named repositories during planning; all now have the expanded caller, including a1 and xrbuild.dev. This supersedes older rollout inventory. No external files were edited.
 
-For **each** row, edit only `.github/workflows/review-labels.yml`: change `on.workflow_run.types` from `[requested, in_progress, completed]` to `[in_progress, completed]`; delete the entire `on.check_suite` mapping. Retain all other event families, permissions, secrets, job name, trusted reusable reference and the producer list shown. Do not add a caller concurrency block. These edits are recommendations for separately authorized adopter changes, not prerequisites for shared-workflow compatibility.
+For **each** row, edit only `.github/workflows/review-labels.yml`: change `on.workflow_run.types` from `[requested, in_progress, completed]` to `[in_progress, completed]`; delete the entire `on.check_suite` mapping; add the immediate `jobs.review-labels.if` own-App guard from the template. Retain all other event families, permissions, secrets, job name, trusted reusable reference and the producer list shown. Do not add a caller concurrency block. These edits are recommendations for separately authorized adopter changes, not prerequisites for shared-workflow compatibility.
 
 | Repository | Preserve exact `on.workflow_run.workflows` |
 | --- | --- |
@@ -68,7 +68,7 @@ For **each** row, edit only `.github/workflows/review-labels.yml`: change `on.wo
 | `timurproko/.xrbuild` | `[Workspace CI, Delivery, MANO plugin contracts, SOMA harness contracts]` |
 | `timurproko/xrbuild.dev` | `[CI, Delivery]` |
 
-Update this repository's template and `.github/workflows/self-review-labels.yml` with the same two edits, retaining self producers `[Test, Delivery (this repository)]`. Moving-main callers receive shared changes on their next event with no required new inputs or scopes. Pinned installations must update both reusable `uses` and matching `tools_ref` together to a revision containing the change. Legacy labeled-only callers retain documented partial reevaluation behavior. No settings/declaration/Actions-policy application is included; an existing superset event allowlist need not be reduced.
+Update this repository's template and `.github/workflows/self-review-labels.yml` with the same three edits, retaining self producers `[Test, Delivery (this repository)]`. Moving-main callers receive shared changes on their next event with no required new inputs or scopes. Pinned installations must update both reusable `uses` and matching `tools_ref` together to a revision containing the change. Legacy labeled-only callers retain documented partial reevaluation behavior. No settings/declaration/Actions-policy application is included; an existing superset event allowlist need not be reduced.
 
 ## Implementation outcomes (PR order)
 
@@ -99,6 +99,8 @@ Outcome 1 uses the plan's successful-superseded-ingress alternative, not raw pen
 Immutable external approval and synchronize-head evidence are persisted before coalescing; push records prevent a completion wake-up from retaining Review that predates a current-head push. Stage writers use fresh evidence and retry changing snapshots at most three times. Capture has a distinct event-preserving per-PR lane and failed capture never becomes a successfully superseded source event. Existing exact reconciliation/advisory check names and the current-evaluator-only exclusion are unchanged.
 
 Outcome 1 targeted validation: `npx vitest run test/ready-label-coalescing.test.ts test/ready-label.test.ts test/ready-label-events.test.ts test/ready-label-runner.test.ts test/delivery-workflow-events.test.ts test/review-label-workflow-isolation.test.ts test/review-label-sweep-workflow.test.ts test/ready-label-unprotected.test.ts` — 176 tests passed. No full local suite was run.
+
+Outcome 2 includes the coordinator's additional herdr-app #178 acceptance point: App 4942462 (`openspec-ci[bot]`) open-PR assignment events fail immediate job-level guards on every shared job and the new caller. This identity was verified read-only in all seven repositories. No runner, discovery or per-PR concurrency admission occurs; adding Ready yields only immediately skipped advisory entries, not a pending reconciliation check. Human/other-bot label changes and closed-PR late additions remain admitted. Unknown custom App identities conservatively take the existing downstream guarded path; no new variable/settings change is required. The executable YAML-expression contract exercises each shared job with otherwise successful dependencies, so it checks the sender guard itself rather than relying only on skipped dependencies.
 
 ## Targeted validation after approval
 

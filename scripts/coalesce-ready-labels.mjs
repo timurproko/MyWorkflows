@@ -49,8 +49,11 @@ export async function coalesceReadyLabels({ repository, number, runId, api = lab
 export async function coalescingMain(environment = process.env, { api = labelApi, report = console.log } = {}) {
   let result;
   try {
-    if (environment.GITHUB_ACTIONS !== "true") throw new Error("trusted coalescing required");
-    result = await coalesceReadyLabels({ repository: environment.GITHUB_REPOSITORY, number: Number(environment.READINESS_PR_NUMBER), runId: Number(environment.GITHUB_RUN_ID), api });
+    if (environment.DELIVERY_LABELS_ENABLED?.toLowerCase() === "false") result = { disposition: "disabled" };
+    else {
+      if (environment.GITHUB_ACTIONS !== "true") throw new Error("trusted coalescing required");
+      result = await coalesceReadyLabels({ repository: environment.GITHUB_REPOSITORY, number: Number(environment.READINESS_PR_NUMBER), runId: Number(environment.GITHUB_RUN_ID), api });
+    }
   } catch (error) {
     // Fail open only for this read-only optimization, never certification.
     report(`::notice::Coalescing unavailable${error.status ? ` (HTTP ${error.status})` : ""}; evaluating current state instead.`);

@@ -30,7 +30,7 @@ function enabled(section: string, action: string, eventName = "pull_request_targ
     }
   }
   return Boolean(runInNewContext(expression, {
-    inputs: {}, always: () => true, cancelled: () => isCancelled,
+    inputs: {}, vars: {}, always: () => true, cancelled: () => isCancelled,
     needs: { finalize: { result: dependency }, discover: { result: dependency, outputs: { numbers: dependency === "success" ? "[1]" : "[]" } }, capture: { result: "skipped", outputs: {} } },
     github: {
       event_name: eventName,
@@ -169,7 +169,8 @@ describe("label-only delivery events", () => {
     expect(section).toContain("LABELS_APP_TOKEN: ${{ steps.review-labels-app.outputs.token }}");
     expect(section).toContain("LABELS_OPERATION: ready");
     expect(section).toContain("READINESS_READ_TOKEN: ${{ github.token }}");
-    expect(section).not.toMatch(/head.sha|user.login|sender.login/);
+    expect(section).not.toMatch(/head.sha|user.login/);
+    expect(section).toContain("github.event.sender.login == 'openspec-ci[bot]'");
     for (const name of ["finalize", "check", "refresh", "branch-cleanup", "label-sync", "review-label-cleanup"]) {
       expect(job(workflow, name)).not.toMatch(/^    needs:.*review-label-reconciliation/m);
     }

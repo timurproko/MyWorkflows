@@ -6,7 +6,7 @@ The four permanently stable keys in version-1 `labels/base.json` are `review-cha
 
 Ready is the single merge-ready end state **with or without review**: required CI succeeds on the current head, all Implementation outcomes are ticked, linked OpenSpec tasks/finalization are valid, and the PR is open, non-draft, same-repository, targets the discovered default branch and has no known merge conflict. Approved means approval covers the head while Ready's conditions are unmet; it shows immediately even with pending or failing CI, then becomes Ready once delivery and checks qualify. Review means an active review; Build means work/draft/incomplete delivery or no covering approval and non-green required CI. Outstanding changes requested blocks both Ready and Approved; active Review takes precedence over Ready. The four stages are mutually exclusive and advisory, never merge authority or required checks.
 
-`ready-label.mjs` captures a fresh external Approved **labeled webhook's head SHA**, not the head at job execution. It demands an unambiguous exact name/actor/timestamp issue-event match and current write authority, and saves an immutable App-authored `delivery-review-v1` comment. That record is necessary because Crew reports are local files, not native GitHub reviews. Only that App's records with verified source history/actor are read. Copied user comments, old naked Approved labels, timestamps on commits and green CI cannot create approval. Native authorized approvals use `commit_id`; each reviewer's latest decisive verdict survives comment-only submissions, so comments neither erase approval nor resolve outstanding changes. Dismissals, external Build/Review assignments, external approval removal and reopening invalidate old approval; that alone does not prevent unreviewed Ready. Outstanding native changes-requested verdicts still veto Ready, including across pushes and despite another author's approval. Review followed by external Build is Crew's blocking-verdict sequence until a decisive approval resolves it; starting/abandoning another review does not resolve blocking findings; plain Build after Approved is rework/invalidation, not a permanent negative review. Finding resolution is folded chronologically, separately from current approval coverage: native approval resolves earlier Crew findings, and the same reviewer's Crew approval resolves their earlier native request. Another author's approval cannot clear a native request; comment-only reviews cannot resolve findings. Ordinary later work, an uncovered push or approval removal can revoke coverage but cannot resurrect already-resolved findings. A genuinely newer request still blocks. The workflow cannot read Crew's local report or distinguish every manual imitation of that sequence. Own generated Build/Approved/Ready churn never invents or revokes approval. Historic assignments are not backfilled; fresh approval evidence is necessary only to claim review coverage, not to become Ready.
+`ready-label-capture.mjs` captures a fresh external Approved **labeled webhook's head SHA**, not the head at job execution. It demands an unambiguous exact name/actor/timestamp issue-event match and current write authority, and saves an immutable App-authored `delivery-review-v1` comment. That record is necessary because Crew reports are local files, not native GitHub reviews. Only that App's records with verified source history/actor are read. Copied user comments, old naked Approved labels, timestamps on commits and green CI cannot create approval. Native authorized approvals use `commit_id`; each reviewer's latest decisive verdict survives comment-only submissions, so comments neither erase approval nor resolve outstanding changes. Dismissals, external Build/Review assignments, external approval removal and reopening invalidate old approval; that alone does not prevent unreviewed Ready. Outstanding native changes-requested verdicts still veto Ready, including across pushes and despite another author's approval. Review followed by external Build is Crew's blocking-verdict sequence until a decisive approval resolves it; starting/abandoning another review does not resolve blocking findings; plain Build after Approved is rework/invalidation, not a permanent negative review. Finding resolution is folded chronologically, separately from current approval coverage: native approval resolves earlier Crew findings, and the same reviewer's Crew approval resolves their earlier native request. Another author's approval cannot clear a native request; comment-only reviews cannot resolve findings. Ordinary later work, an uncovered push or approval removal can revoke coverage but cannot resurrect already-resolved findings. A genuinely newer request still blocks. The workflow cannot read Crew's local report or distinguish every manual imitation of that sequence. Own generated Build/Approved/Ready churn never invents or revokes approval. Historic assignments are not backfilled; fresh approval evidence is necessary only to claim review coverage, not to become Ready.
 
 Ready intentionally hides whether review occurred: inspect the immutable App approval comment or native review history/commit id. The retained record can refer to an older head and must still pass invalidation/coverage checks. Unreviewed Ready creates no approval record; no fifth label is added.
 
@@ -60,9 +60,9 @@ Exact Approved lime is `7a9a01`, distinct from ochre `9a6700` and Ready green `1
 
 ## Exact caller change
 
-**Only edit/add the separate advisory `.github/workflows/review-labels.yml`. Do not add these subscriptions to `.github/workflows/delivery.yml`, product CI/test workflows, or jobs calling them.** Even skipped required jobs can overwrite failed gates. The reusable label graph contains only advisory discovery and per-PR reconciliation. It never checks out the triggering PR branch or executes workflow-run artifacts. The self-caller also uses the reviewed `@main` graph, because pull_request_review can resolve local reusable YAML at a PR merge ref. Writes use a separately minted App token with existing Pull requests write; the caller token supplies read-only evidence. Missing read rights warn/drop Ready, never fall back to write credentials for certification. Manual dry runs remain read-only.
+**Only edit/add the separate advisory `.github/workflows/review-labels.yml`. Do not add these subscriptions to `.github/workflows/delivery.yml`, product CI/test workflows, or jobs calling them.** Even skipped required jobs can overwrite failed gates. The reusable label graph contains only advisory discovery, immutable evidence capture and per-PR reconciliation. It never checks out the triggering PR branch or executes workflow-run artifacts. The self-caller also uses the reviewed `@main` graph, because pull_request_review can resolve local reusable YAML at a PR merge ref. Writes use a separately minted App token with existing Pull requests write; the caller token supplies read-only evidence. Missing read rights warn/drop Ready, never fall back to write credentials for certification. Manual dry runs remain read-only.
 
-For herdr-app, crew, xrbuild and MyConfigs, this complete file is equivalent to `templates/review-labels-caller.yml`. The **2026-12-04 read-only consistency audit** confirmed their expanded callers installed on their default branches, not merely in open adoption PRs; herdr-app #163, crew #34, xrbuild #114 and MyConfigs #16 are historical adoption references. **Keep the installed subscriptions unchanged:** readiness depends on CI; the withdrawn CI-independent/review-only-caller proposal does not apply.
+For herdr-app, crew, xrbuild and MyConfigs, this complete file is equivalent to `templates/review-labels-caller.yml`. The **2026-12-04 read-only consistency audit** confirmed their expanded callers installed on their default branches, not merely in open adoption PRs; herdr-app #163, crew #34, xrbuild #114 and MyConfigs #16 are historical adoption references. The newer fan-out change below removes redundant requested/suite ingress, not CI-dependent readiness. The withdrawn CI-independent/review-only-caller proposal does not apply.
 
 <!-- ready-labels-caller:start -->
 ```yaml
@@ -77,11 +77,9 @@ on:
   workflow_run:
     # Use this repository's actual CI/delivery workflow names; NEVER include Review labels.
     workflows: [CI, Delivery]
-    types: [requested, in_progress, completed]
+    types: [in_progress, completed]
   check_run:
     types: [created, completed, rerequested]
-  check_suite:
-    types: [completed, rerequested, requested]
   status:
 
 permissions:
@@ -93,6 +91,15 @@ permissions:
 
 jobs:
   review-labels:
+    # App 4942462 = openspec-ci. Bind both identities; unknown Apps take the safe path.
+    # Ignore all its open-PR assignment churn, regardless of editable label names.
+    if: >-
+      vars.DELIVERY_LABELS_ENABLED != 'false'
+      && !(github.event_name == 'pull_request_target'
+        && (github.event.action == 'labeled' || github.event.action == 'unlabeled')
+        && github.event.pull_request.state == 'open'
+        && vars.DELIVERY_BOT_APP_ID == '4942462'
+        && github.event.sender.type == 'Bot' && github.event.sender.login == 'openspec-ci[bot]')
     uses: timurproko/MyWorkflows/.github/workflows/review-labels.yml@main
     secrets:
       app_id: ${{ vars.DELIVERY_BOT_APP_ID }}
@@ -100,7 +107,29 @@ jobs:
 ```
 <!-- ready-labels-caller:end -->
 
-The `workflow_run` subscription is essential: GitHub does not start check_run/check_suite workflows for Actions-created checks. `requested`, `in_progress` and `completed` handle pending/rerun removal as well as success. Do **not** use `workflows: ['*']` or include Review labels; that would subscribe to the label workflow's own completions. Read-only discovery additionally rejects its own known paths and resolves PRs from paginated commit associations when webhook PR arrays are empty. Old-head completions cannot certify replacement heads. Non-Actions providers use check_run/check_suite/status subscriptions.
+The `workflow_run` subscription is essential: GitHub does not start check_run/check_suite workflows for Actions-created checks. Keep `in_progress` for same-head rerun invalidation (requested is not emitted for reruns) and `completed` for the final state. Drop redundant `requested` and `check_suite`; external providers retain `check_run` and legacy `status`. A completed-only caller would leave stale Ready during same-head reruns. Do **not** use `workflows: ['*']` or include Review labels. Discovery rejects evaluator paths and resolves paginated commit associations even when webhook PR arrays are empty. Old-head events never certify old evidence for replacement heads; an already associated live-state wake-up instead evaluates fresh replacement-head checks.
+
+### Fan-out, own writes and exact seven-consumer update
+
+The later read-only fan-out-task inspection found the expanded caller and `DELIVERY_BOT_APP_ID=4942462` installed in **all seven** named repositories, including a1, .xrbuild and xrbuild.dev. For each, change only `.github/workflows/review-labels.yml`: replace `on.workflow_run.types: [requested, in_progress, completed]` with `[in_progress, completed]`, delete the entire `on.check_suite` mapping, and add the `jobs.review-labels.if` guard shown above. Preserve every other event, permission, secret, reusable reference and exact producer list:
+
+| Repository | Preserve `on.workflow_run.workflows` |
+| --- | --- |
+| `timurproko/xrbuild` | `[CI, Delivery]` |
+| `timurproko/crew` | `[CI, Delivery]` |
+| `timurproko/a1` | `[Development validation, Delivery, Full regression, Complete regression implementation, Stable candidate validation]` |
+| `timurproko/herdr-app` | `[CI, Delivery]` |
+| `timurproko/MyConfigs` | `[CI, Delivery]` |
+| `timurproko/.xrbuild` | `[Workspace CI, Delivery, MANO plugin contracts, SOMA harness contracts]` |
+| `timurproko/xrbuild.dev` | `[CI, Delivery]` |
+
+No external repository is edited here. Moving-main installed callers already benefit from equivalent **job-level** guards on every shared job, before runner allocation, matrix/concurrency admission, discovery or token minting. Adopting the caller guard additionally skips the whole reusable invocation. The identity pair is the existing configured App id plus Bot login, not a generic bot test or editable label name; unknown/custom App ids conservatively retain the normal path and downstream minted-App guard. No new variable, scope or setting is required. Closed/merged late additions still run cleanup; people and other bots still trigger evaluation. Pinned installations align `uses` and `tools_ref` together.
+
+After the App sets Ready, its own add/remove-label events produce only immediately **skipped** advisory entries (or a skipped caller), never a queued/pending reconciliation check behind the PR mutex. With product/delivery checks otherwise complete, the checks list remains fully settled rather than showing “some non-required checks are still in progress” solely because Ready was added. This does not claim that unrelated real CI is complete.
+
+Immutable approval capture and synchronize push evidence finish before coalescing. A distinct event-preserving capture lane stores immutable App-authored source records; a fresh capture completion wakes evaluation even after a competing evaluator deferred. The shared writer mutex remains `queue: max`, `cancel-in-progress: false`: lightweight obsolete ingress exits **successfully** before expensive setup when a proven newer pending same-PR writer exists. Raw native replacement was rejected because canceled differently named advisory jobs would gate zero-context readiness. Physical lightweight jobs still drain; no native one-slot or fixed latency SLA is claimed. Unknown/denied scheduling evidence evaluates normally. No latest advisory check is ignored or accepted merely because it was canceled. Changed snapshots retry fresh reads up to three times, then fail visibly without Ready certification.
+
+Lifecycle count model: `3W + P + L + A + R + C + S + T` old workflow records versus `2W + P + L + A + R + C + T` after caller adoption (requested is absent for reruns). W=producer attempts, P=relevant lifecycle/body events, L=external labels, A=own App labels, R=reviews, C=external check-run events, S=suite events, T=statuses. A records now immediately skip all jobs. For W=2, P=4, L=2, A=4 and no other sources: 16 → 14 records, 16 → 10 expensive requests before coalescing, plus four existing delivery fallback requests and separately counted capture jobs. A burst executes the running evaluation and a surviving current-state evaluation while intermediate wake-ups exit successfully. Legacy callers keep their workflow-record volume until edited, but shared filtering/coalescing already reduces expensive jobs. GitHub startup, bounded search/queue capacity, explicit cancellation, API/history delays and external writer races remain limits.
 
 The **2026-12-04 07:37–07:45 UTC audit snapshot** gives these exact producer lists and adoption states. It is dated evidence, not continuous monitoring; re-read before undertaking a follow-up. Later in this task, `.xrbuild` PR #35 was verified merged at 08:13:32 UTC and its default-branch review caller was verified present; do not duplicate that adoption work.
 

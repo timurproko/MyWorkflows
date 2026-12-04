@@ -122,9 +122,9 @@ describe("label workflow and required-check namespaces", () => {
     const own = await read(".github/workflows/self-review-labels.yml");
     expect(template.on.pull_request_target.types).toEqual(["labeled", "unlabeled", "synchronize", "edited", "converted_to_draft", "ready_for_review", "reopened", "closed"]);
     expect(template.on.pull_request_review.types).toEqual(["submitted", "dismissed"]);
-    expect(template.on.workflow_run).toEqual({ workflows: ["CI", "Delivery"], types: ["requested", "in_progress", "completed"] });
+    expect(template.on.workflow_run).toEqual({ workflows: ["CI", "Delivery"], types: ["in_progress", "completed"] });
     expect(template.on).toHaveProperty("check_run");
-    expect(template.on).toHaveProperty("check_suite");
+    expect(template.on).not.toHaveProperty("check_suite");
     expect(template.on).toHaveProperty("status");
     expect(template.permissions).toEqual({ contents: "read", "pull-requests": "read", actions: "read", checks: "read", statuses: "read" });
     expect(Object.keys(template.jobs)).toEqual(["review-labels"]);

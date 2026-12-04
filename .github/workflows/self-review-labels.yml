@@ -7,11 +7,9 @@ on:
     types: [submitted, dismissed]
   workflow_run:
     workflows: [Test, Delivery (this repository)]
-    types: [requested, in_progress, completed]
+    types: [in_progress, completed]
   check_run:
     types: [created, completed, rerequested]
-  check_suite:
-    types: [completed, rerequested, requested]
   status:
 
 permissions:
@@ -23,6 +21,15 @@ permissions:
 
 jobs:
   review-labels:
+    # App 4942462 = openspec-ci. Bind both identities; unknown Apps take the safe path.
+    # Ignore all its open-PR assignment churn, regardless of editable label names.
+    if: >-
+      vars.DELIVERY_LABELS_ENABLED != 'false'
+      && !(github.event_name == 'pull_request_target'
+        && (github.event.action == 'labeled' || github.event.action == 'unlabeled')
+        && github.event.pull_request.state == 'open'
+        && vars.DELIVERY_BOT_APP_ID == '4942462'
+        && github.event.sender.type == 'Bot' && github.event.sender.login == 'openspec-ci[bot]')
     # pull_request_review can resolve local reusable files at a PR merge ref.
     # Always load the reviewed default-branch reusable graph, not PR YAML.
     uses: timurproko/MyWorkflows/.github/workflows/review-labels.yml@main

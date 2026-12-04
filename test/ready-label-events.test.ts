@@ -10,15 +10,21 @@ const event = (extra = {}) => ({ repository: { full_name: repository }, action: 
 const discover = (eventName, value, api = vi.fn(async () => [pull()]), extra = {}) => readinessCandidates({ repository, eventName, event: value, api, ...extra });
 
 describe("readiness event fan-in", () => {
-  it.each(["requested", "in_progress", "completed"])("maps Actions %s to current heads even with empty webhook PRs", async action => {
+  it.each(["in_progress", "completed"])("maps Actions %s to current heads even with empty webhook PRs", async action => {
     const api = vi.fn(async () => [pull(), pull({ number: 2, state: "closed" }), pull({ number: 3, head: { sha: "b".repeat(40) } })]);
     expect(await discover("workflow_run", event({ action, workflow_run: { head_sha: head, head_repository: { full_name: repository }, path: ".github/workflows/tests.yml", pull_requests: [] } }), api)).toEqual([1]);
     expect(api.mock.calls[0][1]).toContain(`/commits/${head}/pulls`);
   });
-  it.each(["check_run", "check_suite", "status"])("resolves %s through fresh paginated PR associations", async eventName => {
+  it.each(["check_run", "status"])("resolves %s through fresh paginated PR associations", async eventName => {
     const api = vi.fn(async (_, path) => path.endsWith("page=1") ? Array.from({ length: 100 }, (_, i) => pull({ number: i + 1 })) : [pull({ number: 101 })]);
     expect(await discover(eventName, event({ [eventName]: { head_sha: head, pull_requests: [] }, sha: head }), api)).toHaveLength(101);
     expect(api).toHaveBeenCalledTimes(2);
+  });
+  it("legacy requested/suite ingress adds no discovery/API work", async () => {
+    const api = vi.fn();
+    expect(await discover("workflow_run", event({ action: "requested" }), api)).toEqual([]);
+    expect(await discover("check_suite", event({ action: "completed" }), api)).toEqual([]);
+    expect(api).not.toHaveBeenCalled();
   });
   it("ignores own workflow completions, foreign heads and old-head PR associations", async () => {
     const api = vi.fn(async () => [pull({ head: { sha: "b".repeat(40) } })]);

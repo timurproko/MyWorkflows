@@ -147,8 +147,10 @@ It ranks each currently assigned managed name by its latest exact-name `labeled`
 with event-id ordering for equal timestamps, regardless of bot or person; current/historical aliases participate equally.
 `unlabeled` events never rank survivors. One missing addition is oldest; two or more missing additions warn without writes.
 Closed/merged PRs use the same all-role cleanup, including late additions after close. Per-PR serialization
-shares a multi-pending queue with the closure job, while fresh history
-prevents an older queued event winning. API failures, history delays, queue cancellation and the non-atomic
+shares a mutex queue with delivery readiness/closure. Immutable approval/push capture precedes coalescing;
+obsolete wake-ups exit successfully before expensive setup in favor of a proven newer pending same-PR writer.
+Fresh history prevents an older queued event winning. Physical lightweight jobs still drain; no native one-slot
+or fixed scheduling SLA is claimed. Success rather than cancellation preserves other advisory check gates. API failures, history delays, queue cancellation and the non-atomic
 read/DELETE race remain best-effort limits; the exclusivity subroutine adds/restores nothing. The readiness
 subroutine separately captures head-bound approval and computes stages; drafts, open outcomes or non-green required CI never qualify for Ready, but valid approval can show Approved while waiting.
 Add the separate caller from `templates/review-labels-caller.yml` with review/push/body/draft/check subscriptions;
@@ -181,7 +183,15 @@ not a manual migration. See [the dated adoption table and caller YAML](docs/read
 For any remaining labeled-only caller, a fresh Approved event can show Ready when CI is green; pending CI stays
 lime Approved until another subscribed event. Existing delivery pushes/body edits also reevaluate stored/native
 approval, but cannot approve new human commits. An unreviewed finished head can become Ready once required CI is green.
-Check completion and same-head reruns require the expanded separate caller; keep installed subscriptions intact.
+Check completion and same-head reruns require the expanded separate caller. The fan-out revision retains
+`workflow_run: [in_progress, completed]`, external `check_run` and `status`, but drops redundant requested/suite
+subscriptions. All seven named adopters now have expanded callers and the same configured App identity; see the
+[exact per-repository edits and run-count model](docs/ready-label-rollout.md#fan-out-own-writes-and-exact-seven-consumer-update).
+Own open-PR assignment events from configured App 4942462 (`openspec-ci[bot]`) fail immediate job-level guards,
+including in the shared graph for installed callers: no runner or per-PR queue admission and no pending check
+from the App adding Ready. Advisory entries are skipped; with all other checks complete the checks list stays
+settled. Human changes, other bots and closed-PR late additions still run. Unknown App identities take the
+conservative normal path; no settings, grants or external repositories are changed.
 Repositories without that caller cannot bind old Crew labels to a head; fresh captured evidence is required to claim approval, not to become Ready.
 The source recolour's historical order was reference PR #55 **before** semantics PR #56, then the lime-observation bot PR. The audit found the source palette/reference snapshots aligned; do not repeat those migration instructions. Consumers still blue or old-green sync in place on ordinary events. See [the historical order and failure modes](docs/ready-label-rollout.md#source-reference-pr-55-maintainer-merge-order).
 The shared delivery readiness job explicitly has PR read on its evidence token, fixing MyConfigs' older Contents-only 403; delivery callers can still lack Checks/Actions/Statuses read. Forbidden evidence reads now yield a successful advisory `readiness-unavailable` notice with the exact request and no Ready certification, after guarded stale-Ready cleanup. Cleanup/write failures still fail. No App reinstall, permission widening or write-token certification fallback is used; see [the private 403 diagnosis](docs/ready-label-rollout.md#private-repository-red-advisory-checks-evidence-access-not-failed-ci).
