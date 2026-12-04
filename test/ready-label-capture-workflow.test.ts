@@ -54,7 +54,8 @@ async function runWorkflow({ failDelete = false, missingDelete = false, stillAss
   const exitCode = admitted ? await automationMain({ api, manifest, event, report: (message: string) => notices.push(message),
     environment: { ...environment, LABELS_OPERATION: step.env.LABELS_OPERATION, READINESS_LIVE_STATE: step.env.READINESS_LIVE_STATE,
       READINESS_CLEANUP_ONLY: cleanupOnly } }) : undefined;
-  return { result, outputs, admitted, cleanupOnly, exitCode, labels, source, request, notices, job };
+  return { result, outputs, admitted, cleanupOnly, exitCode, labels, source, request, notices, job,
+    readyName: manifest.labels["merge-ready"].name };
 }
 
 describe("unavailable capture through the real workflow/output/runner boundary", () => {
@@ -73,7 +74,7 @@ describe("unavailable capture through the real workflow/output/runner boundary",
     const f = await runWorkflow({ failDelete: true });
     expect(f.admitted).toBe(true); expect(f.exitCode).toBe(1);
     expect(f.request.mock.calls.some(([call]) => call.method === "DELETE")).toBe(true);
-    expect(f.labels).toContain("ready");
+    expect(f.labels).toEqual([f.readyName, "old-ready", "approved", "unrelated"]);
     const notice = f.notices.join("\n");
     expect(notice).toContain("DELETE repos/timurproko/xrbuild/issues/122/labels/REDACTED");
     expect(notice).toContain("credential=delivery-app; HTTP 403");
@@ -84,7 +85,8 @@ describe("unavailable capture through the real workflow/output/runner boundary",
     const absent = await runWorkflow({ missingDelete: true });
     expect(absent.exitCode).toBe(0); expect(absent.labels).toEqual(["approved", "unrelated"]);
     const present = await runWorkflow({ missingDelete: true, stillAssigned: true });
-    expect(present.exitCode).toBe(1); expect(present.labels).toContain("ready");
+    expect(present.exitCode).toBe(1);
+    expect(present.labels).toEqual([present.readyName, "old-ready", "approved", "unrelated"]);
   });
   it("does not write across an unbounded changing-head cleanup snapshot", async () => {
     const f = await runWorkflow({ churn: true });
