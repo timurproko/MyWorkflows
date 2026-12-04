@@ -1,7 +1,7 @@
 # Delivery labels
 
 For green Ready, the approval-evidence model, exact caller YAML for every adopter and pre-adoption behavior,
-see [Ready rollout](ready-label-rollout.md). Ready is complete delivery plus successful required CI, with or without review; lime Approved is covered approval while readiness conditions remain unmet. Positively zero required contexts instead require nonempty successful latest head checks/statuses, excluding only the provenance-verified running evaluator check; unknown is never zero. The same guide documents queued approval-capture deferral, Review precedence, exact App restoration coverage and full-run recomputation without a push. This page retains the definition/reference/cleanup contracts.
+see [Ready rollout](ready-label-rollout.md). Ready is complete delivery plus successful required CI, with or without review; lime Approved is covered approval while readiness conditions remain unmet. Positively zero required contexts instead require completed success/skipped latest head checks, success-only latest legacy statuses and at least one verified successful non-evaluator GitHub Actions workflow check. Empty, skipped-only, status-only and evaluator-only evidence never qualifies; only the provenance-verified running evaluator check is excluded. Unknown protection or producer evidence never grants Ready, and protected required checks remain success-only. The same guide documents queued approval-capture deferral, Review precedence, exact App restoration coverage and full-run recomputation without a push. This page retains the definition/reference/cleanup contracts.
 
 ## Published palette and stable keys
 
@@ -16,7 +16,7 @@ see [Ready rollout](ready-label-rollout.md). Ready is complete delivery plus suc
 
 The table and JSON example are fixed bootstrap examples, not a second current palette: routine UI edits update only the published manifest and do not require guidance edits. Each has an empty description. Current names are lowercase plain text: capitalised names are prepended to `previousNames` ahead of the older names starting with U+1F916 and one ordinary space, without a variation selector, so consumer sync renames definitions in place with their assignments. Valid names **may omit the robot prefix**: never infer a role from spelling, colour or emoji. The reference is the managed labels on the **timurproko/MyWorkflows GitHub Labels page**, not labels with coincidentally matching names elsewhere.
 
-Each entry has this shape (all four keys are present; the new role initially awaits its source identity):
+Each entry has this shape (all four keys are present; during initial rollout the new role awaited its source identity):
 
 ```json
 {
@@ -336,8 +336,8 @@ path separately; do not apply live policy changes without named-repository conse
 **Exactly what consumers need:** moving-main delivery callers already forwarding `closed` need **nothing** for
 all-role close cleanup. Pinned delivery callers update the workflow ref and matching `tools_ref` together.
 Recovery from late managed additions requires the separate `templates/review-labels-caller.yml` label-only caller
-and its existing Actions-policy authorization, if not already adopted (xrbuild's inspected workflow list has no
-such caller). Existing moving-main label callers need no edit; pinned label callers align both refs. Do not add
+and its applicable Actions-policy authorization, if not already adopted. The 2026-12-04 audit confirmed
+expanded callers installed on xrbuild, crew, herdr-app and MyConfigs; see the dated rollout table. Existing moving-main label callers need no edit; pinned label callers align both refs. Do not add
 label actions to delivery or CI. The optional manual sweep requires the new manual caller above, or the updated
 `delivery labels-sweep` CLI instead; no automatic historical backfill occurs. GITHUB_TOKEN-only merging paths
 need an event-producing merge identity or explicit cleanup invocation; the observed xrbuild merge used the
@@ -353,7 +353,7 @@ Pruning additionally needs visibility of both issues and PRs, including closed/m
 
 **Deleting a label deletes its assignments everywhere.** GitHub has no atomic delete-if-unused operation. Obtain separate consent, inspect a fresh report and use a quiet maintenance window. Automatic preservation is the only zero-deletion-risk policy. The historical [base-label audit](plans/base-labels.md) counted 51 unused candidates but authorized none; a1's used bug/enhancement must remain.
 
-For Approved's second recolour, the maintainer merges reference PR #55 **before** semantics PR #56, then the subsequent lime-observation bot PR. Pending/unaccepted blue source drift otherwise blocks source PATCHes even while consumers turn lime; a reference reconciliation can propose blue again while its observation is still unaccepted. See [the precise order and recovery limits](ready-label-rollout.md#source-reference-pr-55-maintainer-merge-order). Do not alter source snapshots to desired values or bypass the identity guards.
+Historically, Approved's second recolour required reference PR #55 **before** semantics PR #56, then the lime-observation bot PR. The 2026-12-04 audit found source palette and reference snapshots aligned; this is not a request to repeat that migration. Pending/unaccepted blue source drift otherwise blocks source PATCHes even while consumers turn lime; a reference reconciliation can propose blue again while its observation is still unaccepted. See [the precise order and recovery limits](ready-label-rollout.md#source-reference-pr-55-maintainer-merge-order). Do not alter source snapshots to desired values or bypass the identity guards.
 
 ## Repository identity validation
 

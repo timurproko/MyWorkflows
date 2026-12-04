@@ -124,6 +124,29 @@ private repositories, and cannot detect CI that never emitted any check.
   Explain the existing private fallback blocker and its replacement on merge;
   do not promise protection parity or caller adoption in other repositories.
 
+### 3. Missing readiness evidence stays advisory without hiding real failures
+
+Coordinator-approved scope extension during implementation: investigate `.xrbuild`
+run `47292979129`, job `144905592735`, and MyConfigs for the red advisory symptom.
+The cited job has only Contents/Metadata/PullRequests read. Protection REST errors
+are already caught and alternative GraphQL absence proof exists; the first
+uncaught CI read is the head check-runs listing, which requires Checks read.
+
+- Capture the private entitlement 403 and independent branch/GraphQL proof in a
+  secret-free regression fixture. Do not equate any 403 with absent protection.
+- Replay the limited-token boundary and report the exact trusted request path;
+  historical logs omit request telemetry, so distinguish reconstruction from
+  direct token replay. Existing expired job credentials cannot be recovered.
+- Preserve the existing permission-safe zero-context proof and unknown handling.
+  No caller permission escalation or write-credential evidence fallback.
+- Classify forbidden check/status/Actions evidence reads as readiness unavailable,
+  remove stale Ready through the existing guarded cleanup, and finish the advisory
+  runner successfully with a clear notice. Unproven evidence never grants Ready.
+- Do not swallow App label-write failures, invalid inputs, malformed evidence or
+  unexpected errors; keep their nonzero result and test those negative controls.
+- Check MyConfigs' recent readiness jobs read-only and report actual evidence,
+  including skipped/older runs rather than claiming current end-to-end recovery.
+
 ## Targeted validation after approval
 
 Run only readiness-focused tests for changed logic, starting with:
@@ -139,6 +162,7 @@ label migrations, caller edits in other repositories, manual dispatches or rerun
 
 ## Approval boundary
 
-This PR publishes only this plan with both outcomes unchecked. After approval,
-implement and push each outcome with its tests before ticking it. Never mark the
+The initial draft published this plan with two unchecked outcomes. The coordinator
+approved implementation, then explicitly added outcome 3 during implementation.
+Implement and push each outcome with its tests before ticking it. Never mark the
 PR ready or merge it. Report immediately after publication; do not wait for CI.

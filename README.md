@@ -132,7 +132,7 @@ Build means work/draft/incomplete delivery or no covered approval and non-green 
 Lime Approved is covered review evidence while readiness conditions remain unmet; green Ready is the single completed-delivery/green-CI end state, reviewed or not.
 Outstanding changes requested blocks both Ready and Approved. Active Review takes precedence. Ready becoming pending/red drops to Approved if still covered, otherwise Build.
 A Ready label does not reveal review coverage: inspect the App's head-bound approval comment or native review history, checking that it still covers the head; unreviewed Ready creates no approval record.
-Readiness uses actual effective ruleset/classic contexts and App pins, not desired settings. With proven zero required contexts, it needs nonempty successful latest head checks/statuses; every other advisory check also gates it, with only the provenance-verified currently executing evaluator check excluded. Unknown protection never means no requirements. Active Review wins display precedence; delayed immutable approval capture defers conflicting writes, and proven App restore/merge/refinalization preserves coverage. See [policy, diagnostics, adopter evidence and no-push recomputation](docs/ready-label-rollout.md#positively-established-zero-required-contexts).
+Readiness uses actual effective ruleset/classic contexts and App pins, not desired settings. With proven zero required contexts, latest head checks must be completed success or skipped, legacy statuses must succeed, and at least one latest success must be verified as a non-evaluator GitHub Actions workflow. Other advisory checks still gate it; only the provenance-verified currently executing evaluator check is excluded. Empty, skipped-only, status-only or evaluator-only evidence never qualifies; unavailable producer proof fails closed. Unknown protection never means no requirements. Active Review wins display precedence; delayed immutable approval capture defers conflicting writes, and proven App restore/merge/refinalization preserves coverage. See [policy, diagnostics, adopter evidence and no-push recomputation](docs/ready-label-rollout.md#positively-established-zero-required-contexts).
 There are exactly four managed labels; GitHub checks also show CI separately.
 All four labels are advisory; absence is not approval, and a retained verdict does not guarantee later commits were reviewed.
 The runner uses its signed-in credential; no heartbeat, lease or timed crash-expiry guarantee is added.
@@ -169,16 +169,25 @@ updates, transition/race limits and the exact runner contract](docs/delivery-lab
 
 ### Ready adoption and existing callers
 
-See [the exact per-repository caller changes and pre-adoption behavior](docs/ready-label-rollout.md).
-Existing labeled-only callers can show Ready on a fresh Approved event when CI is already green; pending CI stays
+The **2026-12-04 read-only audit** found expanded callers installed on herdr-app, crew, xrbuild,
+MyConfigs and MyWorkflows (self variant); the four external adoption PRs are no longer open work.
+At that snapshot a1 and .xrbuild lacked review callers (.xrbuild adoption was in draft PR #35), while
+xrbuild.dev needed full delivery/credential/policy bootstrap. These are dated observations, not a live inventory.
+Crew/herdr Actions policies had already been repaired; crew still lacked a post-repair run, while herdr
+had successful reconciliation. Crew/MyConfigs' blue Approved definitions awaited ordinary current-main sync,
+not a manual migration. See [the dated adoption table and caller YAML](docs/ready-label-rollout.md#exact-caller-change).
+For any remaining labeled-only caller, a fresh Approved event can show Ready when CI is green; pending CI stays
 lime Approved until another subscribed event. Existing delivery pushes/body edits also reevaluate stored/native
 approval, but cannot approve new human commits. An unreviewed finished head can become Ready once required CI is green.
-Check completion and same-head reruns require the expanded separate caller; the four open adoption PRs retain it unchanged.
+Check completion and same-head reruns require the expanded separate caller; keep installed subscriptions intact.
 Repositories without that caller cannot bind old Crew labels to a head; fresh captured evidence is required to claim approval, not to become Ready.
-For the source recolour the maintainer merges reference PR #55 **before** semantics PR #56, then accepts the later lime-observation bot PR; source drift guards otherwise defer recolouring. Consumers already blue or still green both sync Approved to lime in place. See [the precise order and failure modes](docs/ready-label-rollout.md#source-reference-pr-55-maintainer-merge-order).
+The source recolour's historical order was reference PR #55 **before** semantics PR #56, then the lime-observation bot PR. The audit found the source palette/reference snapshots aligned; do not repeat those migration instructions. Consumers still blue or old-green sync in place on ordinary events. See [the historical order and failure modes](docs/ready-label-rollout.md#source-reference-pr-55-maintainer-merge-order).
 The shared delivery readiness job now explicitly has PR read on its evidence token, fixing MyConfigs' Contents-only 403; no App reinstall or secret rotation is needed. Older callers can still lack check/protection evidence.
 No external repository or live policy is changed here. Older public read scopes can leave requirements unknown;
-unknown evidence never grants Ready. Herdr/Crew display and lifecycle recognition are separate follow-ups.
+unknown evidence never grants Ready. The zero-context fallback now satisfies routine skipped maintenance jobs
+alongside verified real CI success, repairing the private-repository blocker observed in the audit; it neither
+installs missing callers nor creates enforced merge protection on a free private plan. Herdr/Crew display and
+lifecycle recognition are separate follow-ups.
 
 ## Local setup, once per machine
 
