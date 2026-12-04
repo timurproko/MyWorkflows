@@ -1,6 +1,6 @@
 # Ready for positively unprotected repositories
 
-Status: proposed; implementation waits for explicit plan approval.
+Status: approved by the coordinator; implementation is in progress.
 
 ## Problem and evidence
 

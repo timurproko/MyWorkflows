@@ -9,6 +9,7 @@ import { readinessProtection } from "./ready-label-protection.mjs";
 export { readinessProtection } from "./ready-label-protection.mjs";
 import { proveCleanMerge } from "./ready-label-git.mjs";
 import { evaluatorCheckId } from "./ready-label-self-check.mjs";
+import { successfulCiCheckId } from "./ready-label-ci-check.mjs";
 import { READY_RECORD, SHA, coveredApproval, later, requiredChecksResult, allHeadChecksResult, roleNames, selectApproval, reviewBlockers, validOrder } from "./ready-label-policy.mjs";
 
 export async function deliverable(reader, pull) {
@@ -170,11 +171,12 @@ export async function reconcileReadyLabel({ repository, number, event, api = lab
     const statuses = await pages(`/commits/${pull.head.sha}/statuses`);
     if (runs.some(run => run.head_sha !== pull.head.sha)) return approvalOnly("check evidence head differs from current head");
     const ci = requirements.length ? requiredChecksResult(requirements, runs, statuses)
-      : allHeadChecksResult(runs, statuses, await evaluatorCheckId({ repository, number, runs, get, runtime }));
+      : allHeadChecksResult(runs, statuses, await evaluatorCheckId({ repository, number, runs, get, runtime }),
+        await successfulCiCheckId({ repository, head: pull.head.sha, runs, get, runtime }));
     if (!ci.green) return approvalOnly(ci.blockers.join("; "));
     const reader = archiveReaderFromGet(repository, path => readApi("GET", path.replace(/^\//, "")));
     if (!await validateDelivery(reader, pull)) return approvalOnly("incomplete delivery");
-    return { pull, stage: "merge-ready", reason: requirements.length ? "complete delivery and required CI green" : "complete delivery and all latest head checks/statuses successful", proof };
+    return { pull, stage: "merge-ready", reason: requirements.length ? "complete delivery and required CI green" : "complete delivery, latest head checks/statuses satisfied and verified non-evaluator CI successful", proof };
   }
   // Ignore timestamps and label arrays changed by our own writes, not head/body/review facts.
   const fingerprint = value => JSON.stringify({ stage: value.stage, reason: value.reason,

@@ -2,9 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import { loadBaseLabels } from "../scripts/repository-labels.mjs";
 import { reconcileReadyLabel } from "../scripts/ready-label.mjs";
 import { coveredApproval, requiredChecksGreen, selectApproval, READY_RECORD } from "../scripts/ready-label-policy.mjs";
+import replay from "./fixtures/ready-label/xrbuild-34-unprotected.json";
 
 const repository = "owner/repo", head = "a".repeat(40), next = "b".repeat(40), botLogin = "delivery[bot]", at = "2026-12-03T09:00:00Z";
-async function fixture() {
+async function fixture(repository = "owner/repo") {
   const manifest = await loadBaseLabels();
   const pull: any = { number: 1, node_id: "PR_ID", state: "open", draft: false, merged: false, mergeable: true,
     updated_at: at, head: { sha: head, ref: "feature/work", repo: { full_name: repository } },
@@ -45,6 +46,23 @@ async function fixture() {
   const reconcile = (extra = {}) => reconcileReadyLabel({ ...options, ...extra });
   const name = (key: string) => manifest.labels[key].name;
   return { pull, labels, events, reviews, comments, runs, statuses, event, api, protection, options, reconcile, name };
+}
+
+async function unprotectedReplay() {
+  const f = await fixture(replay.repository);
+  f.labels.splice(0); f.events.splice(0);
+  f.pull.number = 1; // Generated open/deliverable state, not PR 34's historical review state.
+  f.pull.head.sha = replay.head;
+  f.runs.splice(0, f.runs.length, ...structuredClone(replay.checks));
+  f.protection.mockResolvedValue({ status: "aligned", branch: "main", unknown: [], expectedChecks: [], requiredChecks: [] });
+  const original = f.api.getMockImplementation()!;
+  f.api.mockImplementation(async (method, route, body) => {
+    const path = route.replace(`repos/${replay.repository}`, "");
+    if (method === "GET" && path === `/actions/runs/${replay.ciRun.id}`) return structuredClone(replay.ciRun);
+    if (method === "GET" && path === `/actions/runs/${replay.ciRun.id}/attempts/1/jobs?per_page=100&page=1`) return structuredClone(replay.ciJobs);
+    return original(method, route, body);
+  });
+  return f;
 }
 
 describe("required CI policy", () => {
@@ -110,16 +128,56 @@ describe("head-bound readiness", () => {
     expect(f.api.mock.calls.every(([method]) => method === "GET")).toBe(true);
   });
   it("zero required contexts still need successful nonempty current-head evidence", async () => {
-    const f = await fixture();
-    f.labels.splice(0); f.events.splice(0);
-    f.protection.mockResolvedValue({ status: "aligned", branch: "main", unknown: [], expectedChecks: [], requiredChecks: [] });
-    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "merge-ready" });
+    const f = await unprotectedReplay();
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "merge-ready", reason: expect.stringContaining("satisfied") });
     f.runs[0].status = "queued";
     expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed", reason: expect.stringContaining("pending") });
     f.runs.splice(0);
     expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed", reason: expect.stringContaining("no head check/status evidence") });
     f.protection.mockResolvedValue({ status: "unknown", branch: "main", unknown: ["effective protection: HTTP 403"], expectedChecks: [], requiredChecks: [] });
     expect(await f.reconcile({ event: undefined })).toMatchObject({ reason: expect.stringContaining("protection unknown") });
+  });
+  it("does not read producer evidence or relax skipped checks when actual required contexts exist", async () => {
+    const f = await fixture();
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "merge-ready" });
+    f.runs[0].conclusion = "skipped";
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed", reason: expect.stringContaining("skipped") });
+    expect(f.api.mock.calls.some(([, path]) => path.includes("/actions/"))).toBe(false);
+  });
+  it("cannot certify evaluator-only success or a denied CI producer", async () => {
+    // A denied evidence read cannot fall back to the writer credential.
+    const g = await unprotectedReplay();
+    const reader = async (method, route) => {
+      if (route.includes("/actions/")) throw new Error("HTTP 403");
+      return g.api(method, route);
+    };
+    expect(await g.reconcile({ event: undefined, readApi: reader })).toMatchObject({ disposition: "review-changes-needed", reason: expect.stringContaining("no verified successful") });
+    const h = await unprotectedReplay();
+    h.runs.splice(0, h.runs.length, ...h.runs.filter(run => run.name.startsWith("delivery /")));
+    expect(await h.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed", reason: expect.stringContaining("no verified successful") });
+  });
+  it("drops readiness if producer provenance changes before label assignment", async () => {
+    const f = await unprotectedReplay();
+    let producerReads = 0;
+    const reader = async (method, route) => {
+      const value = await f.api(method, route);
+      if (route.endsWith(`/actions/runs/${replay.ciRun.id}`) && ++producerReads > 1) value.path = ".github/workflows/delivery.yml";
+      return value;
+    };
+    expect(await f.reconcile({ event: undefined, readApi: reader })).toMatchObject({ disposition: "changed-before-label" });
+    expect(f.labels).not.toContain(f.name("merge-ready"));
+  });
+  it("the replay still needs finished delivery and never labels the actual closed PR Ready", async () => {
+    const f = await unprotectedReplay();
+    f.options.validateDelivery.mockResolvedValue(false);
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed", reason: "incomplete delivery" });
+    f.options.validateDelivery.mockResolvedValue(true); f.pull.draft = true;
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ reason: "draft pull request" });
+    f.pull.draft = false;
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "merge-ready" });
+    f.pull.state = "closed"; f.pull.merged = true;
+    await f.reconcile({ event: undefined });
+    expect(f.labels).not.toContain(f.name("merge-ready"));
   });
   it("captures Crew's exact event head, replaces Approved with Ready and retries idempotently", async () => {
     const f = await fixture();

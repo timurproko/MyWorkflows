@@ -39,27 +39,42 @@ export function requiredChecksGreen(requirements, runs, statuses) {
   return requiredChecksResult(requirements, runs, statuses).green;
 }
 
-/** Positively unprotected repositories still need actual successful evidence.
- * Select latest attempts before excluding the proven executing self-check, so
- * superseded failures do not reappear after removing that one latest attempt.
- */
-export function allHeadChecksResult(runs, statuses, selfCheckId = null) {
+/** Shared fallback attempt selection; null means the evidence is not orderable. */
+export function latestHeadChecks(runs) {
   const latest = new Map();
   for (const run of runs) {
     if (typeof run.name !== "string" || !run.name || !Number.isSafeInteger(run.app?.id) || !validOrder({ ...run, at: run.started_at ?? run.created_at })) {
-      return { green: false, blockers: ["head check identity or attempt order unknown"] };
+      return null;
     }
     const key = JSON.stringify([run.name, run.app.id]);
     const candidate = { ...run, at: run.started_at ?? run.created_at };
     if (!latest.has(key) || later(candidate, latest.get(key)) > 0) latest.set(key, candidate);
   }
+  return [...latest.values()];
+}
+
+/** Only proven-zero-context fallback accepts completed skips. A verified real CI
+ * success must still be a latest attempt, beyond the narrowly excluded self job.
+ */
+export function allHeadChecksResult(runs, statuses, selfCheckId = null, successfulCiCheckId = null) {
+  const latest = latestHeadChecks(runs);
+  if (!latest) return { green: false, blockers: ["head check identity or attempt order unknown"] };
   if (statuses.some(status => typeof status.context !== "string" || !status.context || !validOrder(status))) {
     return { green: false, blockers: ["head status identity or attempt order unknown"] };
   }
-  const checks = [...latest.values()].filter(run => run.id !== selfCheckId);
-  const names = [...new Set([...checks.map(run => run.name), ...statuses.map(status => status.context)])].sort();
-  if (!names.length) return { green: false, blockers: ["no head check/status evidence beyond the evaluator itself"] };
-  return requiredChecksResult(names.map(context => ({ context })), checks, statuses);
+  const checks = latest.filter(run => run.id !== selfCheckId);
+  if (!checks.length && !statuses.length) return { green: false, blockers: ["no head check/status evidence beyond the evaluator itself"] };
+  const blockers = checks.slice().sort((a, b) => a.name.localeCompare(b.name) || a.app.id - b.app.id).flatMap(run => {
+    const reason = run.status !== "completed" ? `pending (${run.status})`
+      : !["success", "skipped"].includes(run.conclusion) ? `non-success (${run.conclusion ?? "unknown"})` : null;
+    return reason ? [`head check ${JSON.stringify(run.name)}: ${reason} [check:${run.app.id}]`] : [];
+  });
+  const contexts = [...new Set(statuses.map(status => status.context))].sort();
+  if (contexts.length) blockers.push(...requiredChecksResult(contexts.map(context => ({ context })), [], statuses).blockers);
+  if (!checks.some(run => run.id === successfulCiCheckId && run.status === "completed" && run.conclusion === "success")) {
+    blockers.push("no verified successful non-evaluator CI workflow check on the latest head attempts");
+  }
+  return { green: blockers.length === 0, blockers };
 }
 
 /** Retain the approved first-parent lineage; never exempt human tests/docs. */
