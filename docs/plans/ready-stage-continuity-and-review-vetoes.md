@@ -1,6 +1,6 @@
 # Keep Ready trustworthy without requiring review
 
-Status: approved for implementation by the person through the coordinator. Outcome 1 is implemented; outcomes 2–3 are pending. This supersedes the original ready-requires-approval brief. No approval prerequisite, removal of the unreviewed Build-to-Ready path, or opt-in setting is proposed.
+Status: approved for implementation by the person through the coordinator. Outcomes 1–2 are implemented; outcome 3 is pending. This supersedes the original ready-requires-approval brief. No approval prerequisite, removal of the unreviewed Build-to-Ready path, or opt-in setting is proposed.
 
 This repository has no OpenSpec root. This document and the draft PR carry the plan without an Automation section. Scope is MyWorkflows only: no settings, live label operations, external repository edits, Crew changes, permission changes or required-check changes.
 

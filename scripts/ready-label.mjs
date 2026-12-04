@@ -122,7 +122,9 @@ async function reconcileOnce({ repository, number, event, api = labelApi, manife
     const reopened = events.filter(value => value.event === "reopened");
     const approval = selectApproval({ records: allowedRecords, reviews: allowedReviews, events, manifest, botLogin });
     const { changesRequested } = reviewBlockers({ events, reviews: allowedReviews, manifest, botLogin });
-    return { events, pushes, recordedIds: records.map(record => record.id), changesRequested, approval: approval && !reopened.some(value => !validOrder(value) || Date.parse(value.created_at) >= Date.parse(approval.at)) ? approval : null };
+    const nativeVerdict = allowedReviews.filter(review => ["APPROVED", "CHANGES_REQUESTED"].includes(review.state)
+      && SHA.test(review.commit_id ?? "") && validOrder(review)).sort(later).at(-1);
+    return { events, pushes, recordedIds: records.map(record => record.id), changesRequested, nativeVerdict, approval: approval && !reopened.some(value => !validOrder(value) || Date.parse(value.created_at) >= Date.parse(approval.at)) ? approval : null };
   }
   async function snapshot() {
     const pull = await currentPull();
@@ -130,14 +132,18 @@ async function reconcileOnce({ repository, number, event, api = labelApi, manife
     const assigned = await assignments(), proof = await evidence();
     const latestStage = proof.events.filter(value => value.event === "labeled" && validOrder(value) && value.actor?.login !== botLogin
       && [...roleNames(manifest, "under-review"), ...roleNames(manifest, "review-changes-needed"), ...roleNames(manifest, "review-approved")].includes(value.label?.name)).sort(later).at(-1);
-    // Retire only review history proven older than this current-head push.
-    // A delayed synchronize must not erase a later review at the same/newer head.
+    // Push evidence invalidates an uncaptured approval, not an active review.
+    // A still-assigned Review requires a verdict or explicit abandonment; green
+    // CI and new work cannot silently complete somebody's in-progress review.
     const pushes = [...proof.pushes, ...(!liveState && event?.action === "synchronize" ? [{ head: event.pull_request?.head?.sha, at: event.pull_request?.updated_at }] : [])];
     const pushedAfterReview = latestStage && pushes.some(push => push.head === pull.head.sha
       && Number.isFinite(Date.parse(push.at)) && Date.parse(latestStage.created_at) < Date.parse(push.at));
-    if (!pushedAfterReview && assigned.some(name => roleNames(manifest, "under-review").includes(name))
-      && latestStage && roleNames(manifest, "under-review").includes(latestStage.label.name)
-      && (!proof.approval || later(latestStage, proof.approval) >= 0)) {
+    if (assigned.some(name => roleNames(manifest, "under-review").includes(name))
+      && (!latestStage || roleNames(manifest, "under-review").includes(latestStage.label.name)
+        && (!proof.nativeVerdict || Date.parse(latestStage.created_at) >= Date.parse(proof.nativeVerdict.submitted_at))
+        && (!proof.approval || (proof.approval.kind === "review"
+          ? Date.parse(latestStage.created_at) >= Date.parse(proof.approval.at)
+          : later(latestStage, proof.approval) >= 0)))) {
       return { pull, stage: "under-review", reason: "review in progress", proof };
     }
     if (proof.changesRequested) return { pull, stage: "review-changes-needed", reason: "outstanding changes requested", proof };
@@ -186,7 +192,7 @@ async function reconcileOnce({ repository, number, event, api = labelApi, manife
   }
   // Ignore timestamps and label arrays changed by our own writes, not head/body/review facts.
   const fingerprint = value => JSON.stringify({ stage: value.stage, reason: value.reason,
-    approval: value.proof?.approval, changesRequested: value.proof?.changesRequested, pull: value.pull && {
+    approval: value.proof?.approval, changesRequested: value.proof?.changesRequested, nativeVerdict: value.proof?.nativeVerdict, pull: value.pull && {
       number: value.pull.number, node_id: value.pull.node_id, state: value.pull.state, merged: value.pull.merged,
       draft: value.pull.draft, body: value.pull.body, head: value.pull.head, base: value.pull.base, mergeable: value.pull.mergeable,
     } });
