@@ -1,0 +1,30 @@
+{
+  "description": "GET projections for the reported Herdr PR 181 failure. GitHub reports cancelled before runner allocation, no steps, no job log (404), and a native single-pending replacement annotation. UNSTABLE in the regression is generated, not a claim that pending Windows tests were green.",
+  "repository": "timurproko/herdr-app",
+  "number": 181,
+  "head": "3c00cb9273d3a76b2aacc16d6d16b752b75f888f",
+  "annotation": "Canceling since a higher priority waiting request for delivery-review-label-reconciliation-timurproko/herdr-app-181 exists",
+  "run": {
+    "id": 47328656263,
+    "repository": { "full_name": "timurproko/herdr-app" },
+    "head_sha": "3c00cb9273d3a76b2aacc16d6d16b752b75f888f",
+    "run_attempt": 1,
+    "check_suite_id": 127988645804,
+    "referenced_workflows": [
+      { "path": "timurproko/MyWorkflows/.github/workflows/review-labels.yml@main", "sha": "5284c9deb966877fa47639501d100143358d661d" }
+    ]
+  },
+  "job": {
+    "id": 145029085434,
+    "run_id": 47328656263,
+    "run_attempt": 1,
+    "head_sha": "3c00cb9273d3a76b2aacc16d6d16b752b75f888f",
+    "name": "review-labels / Reconcile managed review labels (advisory) (181)",
+    "status": "completed",
+    "conclusion": "cancelled",
+    "check_run_url": "https://api.github.com/repos/timurproko/herdr-app/check-runs/145029085434",
+    "html_url": "https://github.com/timurproko/herdr-app/actions/runs/47328656263/job/145029085434",
+    "runner_name": "",
+    "steps": []
+  }
+}

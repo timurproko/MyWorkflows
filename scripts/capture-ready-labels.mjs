@@ -1,7 +1,7 @@
-import { readFile } from "node:fs/promises";
+import { appendFile, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { captureReadyEvidence } from "./ready-label-capture.mjs";
+import { captureReadyEvidence, CaptureEvidenceUnavailable } from "./ready-label-capture.mjs";
 import { labelApi, createLabelApi } from "./repository-labels.mjs";
 import { formatApiError } from "./label-api.mjs";
 
@@ -9,7 +9,10 @@ export async function captureMain(environment = process.env, { api = labelApi, e
   if (environment.DELIVERY_LABELS_ENABLED?.toLowerCase() === "false") return { disposition: "disabled" };
   if (environment.GITHUB_ACTIONS !== "true" || environment.GITHUB_EVENT_NAME !== "pull_request_target"
     || !environment.LABELS_APP_TOKEN || environment.GH_TOKEN !== environment.LABELS_APP_TOKEN) throw new Error("trusted App capture required");
-  event ??= JSON.parse(await readFile(environment.GITHUB_EVENT_PATH, "utf8"));
+  if (!event) {
+    try { event = JSON.parse(await readFile(environment.GITHUB_EVENT_PATH, "utf8")); }
+    catch { throw new Error("capture event file unreadable or invalid JSON"); }
+  }
   const defaultApi = api === labelApi;
   if (defaultApi && !environment.READINESS_READ_TOKEN) throw new Error("capture requires its separate evidence credential");
   const readApi = defaultApi ? createLabelApi({ token: environment.READINESS_READ_TOKEN, credentialRole: "readiness-evidence", report }) : api;
@@ -19,7 +22,29 @@ export async function captureMain(environment = process.env, { api = labelApi, e
   report(`Managed readiness source evidence: ${result.disposition}.`);
   return result;
 }
+export async function captureCommand(environment = process.env, { report = console.log,
+  output = async value => { if (environment.GITHUB_OUTPUT) await appendFile(environment.GITHUB_OUTPUT, value); }, ...options } = {}) {
+  try {
+    const result = await captureMain(environment, { ...options, report });
+    // Do not admit this event to the replaceable writer queue when its immutable
+    // source was unavailable. A successful advisory exit is not capture success.
+    await output("ok=true\n");
+    return result;
+  } catch (error) {
+    if (!(error instanceof CaptureEvidenceUnavailable)) throw error;
+    report(`::notice::Readiness evidence capture unavailable; ${error.message}; source evidence was not discarded as superseded.`);
+    return { disposition: "capture-unavailable", reason: error.message };
+  }
+}
+
+export function captureFailureNotice(error) {
+  const known = new Set(["trusted App capture required", "capture requires its separate evidence credential", "invalid capture identity",
+    "capture event file unreadable or invalid JSON", "App evidence write failed"]);
+  const cause = formatApiError(error) || (known.has(error?.message) ? error.message : "unexpected capture failure (untrusted diagnostic withheld)");
+  return `::warning::Readiness evidence capture failed; ${cause}; source evidence was not discarded as superseded.`;
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  try { await captureMain(); }
-  catch (error) { console.error(`::warning::Readiness evidence capture failed${error.status ? ` (HTTP ${error.status})` : ""}${formatApiError(error) ? `; ${formatApiError(error)}` : ""}; source evidence was not discarded as superseded.`); process.exitCode = 1; }
+  try { await captureCommand(); }
+  catch (error) { console.error(captureFailureNotice(error)); process.exitCode = 1; }
 }

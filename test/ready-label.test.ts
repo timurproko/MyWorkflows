@@ -538,10 +538,23 @@ describe("head-bound readiness", () => {
   });
   it("requires exact source matching and write authority before recording approval", async () => {
     const f = await fixture(); f.event.pull_request.updated_at = "2026-12-03T09:00:01Z";
-    await expect(f.reconcile()).rejects.toThrow("unproven"); expect(f.comments).toHaveLength(0);
+    f.labels.push(f.name("merge-ready"));
+    expect(await f.reconcile()).toMatchObject({ disposition: "readiness-unavailable", reason: expect.stringContaining("no unique actor/label event") });
+    expect(f.comments).toHaveLength(0); expect(f.labels).not.toContain(f.name("merge-ready"));
     f.event.pull_request.updated_at = at;
     const api = async (method, path, body?) => path.includes("/permission") ? { permission: "read" } : f.api(method, path, body);
-    await expect(f.reconcile({ api })).rejects.toThrow("unproven"); expect(f.comments).toHaveLength(0);
+    expect(await f.reconcile({ api })).toMatchObject({ disposition: "readiness-unavailable", reason: expect.stringContaining("actor lacks write permission") });
+    expect(f.comments).toHaveLength(0);
+  });
+  it("an unavailable approval still fails when actual stale-Ready cleanup fails", async () => {
+    const f = await fixture(); f.event.pull_request.updated_at = "2026-12-03T09:00:01Z";
+    f.labels.push(f.name("merge-ready"));
+    const api = async (method, path, body?) => {
+      if (method === "DELETE") throw Object.assign(new Error("App cleanup refused"), { status: 403 });
+      return f.api(method, path, body);
+    };
+    await expect(f.reconcile({ api })).rejects.toMatchObject({ status: 403 });
+    expect(f.comments).toHaveLength(0);
   });
   it("rejects copied user records and never captures its own synthetic Approved additions", async () => {
     const f = await fixture();
