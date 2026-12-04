@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { loadBaseLabels } from "../scripts/repository-labels.mjs";
-import { reviewBlockers } from "../scripts/ready-label-policy.mjs";
+import { reviewBlockers, hasUnreconciledReviewAssignment } from "../scripts/ready-label-policy.mjs";
 
 const botLogin = "delivery[bot]", head = "a".repeat(40);
 async function fixture() {
@@ -37,6 +37,21 @@ describe("review and rework obligations, independent of check success", () => {
   it.each([1, 9999])("equal-second native approval cannot resolve rework regardless of endpoint id %s", async id => {
     const f = await fixture();
     expect(f.blocked([f.label(10, "review-approved", 10), f.label(20, "review-changes-needed", 11)], [f.review(id, "APPROVED", 11)])).toBe(true);
+  });
+  it.each([1, 200])("the FIRST native approval plus same-second Build is rework regardless of issue-event id %s", async id => {
+    const f = await fixture();
+    const events = [f.label(id, "review-changes-needed", 11)];
+    const reviews = [f.review(100, "APPROVED", 11)];
+    expect(f.blocked(events, reviews)).toBe(true);
+    expect(f.blocked(events, [...reviews, f.review(101, "COMMENTED", 12)])).toBe(true);
+    expect(f.blocked(events, [...reviews, f.review(102, "APPROVED", 12)])).toBe(false);
+  });
+  it.each(["under-review", "review-changes-needed"])("does not reconcile %s using a different alias's addition", async role => {
+    const f = await fixture(), assigned = [f.manifest.labels[role].name];
+    const event = f.label(1, role, 10); event.label.name = f.manifest.labels[role].previousNames[0];
+    expect(hasUnreconciledReviewAssignment({ assigned, events: [event], manifest: f.manifest })).toBe(true);
+    event.label.name = assigned[0];
+    expect(hasUnreconciledReviewAssignment({ assigned, events: [event], manifest: f.manifest })).toBe(false);
   });
   it("own Approved/Ready writes and a new Review cannot resolve an outstanding rework", async () => {
     const f = await fixture();

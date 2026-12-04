@@ -116,6 +116,19 @@ export function nativeReviewState(reviews) {
   return [...latest.values()];
 }
 
+/** An assignment is not dated by another role's older history (or an alias).
+ * Missing/delayed adds and a last-visible removal are not evidence that a
+ * currently assigned Review/Build is obsolete. Do not remove it or certify Ready
+ * until its exact-name history can be reconciled with current assignments.
+ */
+export function hasUnreconciledReviewAssignment({ assigned, events, manifest }) {
+  const vetoNames = [...roleNames(manifest, "under-review"), ...roleNames(manifest, "review-changes-needed")];
+  return assigned.filter(name => vetoNames.includes(name)).some(name => {
+    const history = events.filter(value => ["labeled", "unlabeled"].includes(value.event) && value.label?.name === name);
+    return !history.length || history.some(value => !validOrder(value)) || history.sort(later).at(-1).event !== "labeled";
+  });
+}
+
 /** Resolve findings chronologically, independently of current approval coverage.
  * Native requests require the same reviewer's decisive resolution (native or Crew).
  * Any authorized native approval can resolve Crew's review -> Build verdict.
@@ -128,7 +141,11 @@ export function reviewBlockers({ events, reviews, manifest, botLogin }) {
   const timeline = [
     ...events.filter(validOrder).map(value => ({ ...value, source: "label" })),
     ...reviews.filter(value => !["PENDING", "COMMENTED"].includes(value.state)).map(value => ({ ...value, source: "review" })),
-  ].sort(later);
+  ].sort((a, b) => order(a)[0] - order(b)[0] || (a.source === b.source ? a.id - b.id : a.source === "review" ? -1 : 1));
+  // Same-second native evidence establishes the possible reviewed lifecycle
+  // BEFORE label events are folded. This is conservative, not an assertion of
+  // cross-endpoint ordering: an ambiguous first approval + Build is rework, and
+  // that same approval cannot resolve it. IDs order only their own endpoint.
   const nativeRequests = new Map();
   let hasReviewOrReady = false, labelRequest;
   for (const value of timeline) {

@@ -4,7 +4,7 @@ import { reconcileReadyLabel, readinessProtection } from "../scripts/ready-label
 import { coveredApproval, selectApproval, READY_RECORD } from "../scripts/ready-label-policy.mjs";
 import replay from "./fixtures/ready-label/xrbuild-34-unprotected.json";
 import private403 from "./fixtures/ready-label/private-readiness-403.json";
-import { automationMain } from "../scripts/run-label-automation.mjs";
+import { automationMain, runLabelAutomation } from "../scripts/run-label-automation.mjs";
 import { captureReadyEvidence, PUSH_RECORD } from "../scripts/ready-label-capture.mjs";
 import { createLabelApi } from "../scripts/label-api.mjs";
 
@@ -558,7 +558,60 @@ describe("head-bound readiness", () => {
   });
   it("an assigned Review with delayed history cannot silently become Ready", async () => {
     const f = await fixture(); f.events.splice(0); f.labels.splice(0, f.labels.length, f.name("under-review"));
-    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "under-review" });
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "awaiting-label-history" });
+    expect(f.labels).toEqual([f.name("under-review")]);
+  });
+  it.each(["under-review", "review-changes-needed"])("nonempty older history cannot erase a delayed %s assignment", async role => {
+    const f = await fixture();
+    // The current add is missing, NOT the entire history. Old Approved/native
+    // approval must not date today's Review; old Ready must not date rework.
+    f.labels.splice(0, f.labels.length, f.name(role), "unrelated");
+    f.events[0].label.name = f.name(role === "under-review" ? "review-approved" : "merge-ready");
+    if (role === "review-changes-needed") f.events[0].actor.login = botLogin;
+    f.reviews.push({ id: 200, state: "APPROVED", submitted_at: "2026-12-03T10:00:00Z", commit_id: head, user: { login: "owner" } });
+    const queued = { event: undefined, captureEvidence: false, liveState: true };
+    f.api.mockClear();
+    expect(await f.reconcile(queued)).toMatchObject({ disposition: "awaiting-label-history" });
+    expect(f.labels).toEqual([f.name(role), "unrelated"]);
+    expect(f.api.mock.calls.every(([method]) => method === "GET")).toBe(true);
+    expect(f.protection).not.toHaveBeenCalled();
+    // Once the NEW source is available its obligation can be evaluated, but
+    // neither the old native approval nor successful CI resolves it.
+    f.events.push({ id: 100, event: "labeled", actor: { login: "owner" }, created_at: "2026-12-03T11:00:00Z", label: { name: f.name(role) } });
+    expect(await f.reconcile(queued)).toMatchObject({ disposition: role });
+    f.reviews.push({ id: 201, state: "APPROVED", submitted_at: "2026-12-03T12:00:00Z", commit_id: head, user: { login: "owner" } });
+    expect(await f.reconcile(queued)).toMatchObject({ disposition: "merge-ready" });
+  });
+  it.each(["under-review", "review-changes-needed"])("a delayed %s re-add cannot borrow the removed old assignment's date", async role => {
+    const f = await fixture(); f.labels.splice(0, f.labels.length, f.name(role));
+    f.events.splice(0, f.events.length,
+      { id: 1, event: "labeled", actor: { login: "owner" }, created_at: at, label: { name: f.name(role) } },
+      { id: 2, event: "unlabeled", actor: { login: botLogin }, created_at: "2026-12-03T10:00:00Z", label: { name: f.name(role) } });
+    f.reviews.push({ id: 200, state: "APPROVED", submitted_at: "2026-12-03T11:00:00Z", commit_id: head, user: { login: "owner" } });
+    expect(await f.reconcile({ event: undefined, captureEvidence: false, liveState: true })).toMatchObject({ disposition: "awaiting-label-history" });
+    expect(f.labels).toEqual([f.name(role)]);
+  });
+  it("an initial Build with delayed history can become review-free Ready after its source appears", async () => {
+    const f = await fixture(); f.labels.splice(0, f.labels.length, f.name("review-changes-needed"));
+    f.events.splice(0, f.events.length, { id: 1, event: "commented", created_at: at });
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "awaiting-label-history" });
+    f.events.push({ id: 2, event: "labeled", actor: { login: "owner" }, created_at: at, label: { name: f.name("review-changes-needed") } });
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "merge-ready" });
+    expect(f.comments).toHaveLength(0);
+  });
+  it("the real ready runner cannot erase a delayed veto in its preliminary exclusivity pass", async () => {
+    const f = await fixture();
+    f.labels.splice(0, f.labels.length, f.name("under-review"), f.name("merge-ready"), "unrelated");
+    f.events[0].label.name = f.name("merge-ready"); f.events[0].actor.login = botLogin;
+    const result = await runLabelAutomation({ api: f.api, manifest: f.options.manifest, report: vi.fn(),
+      event: { ...f.event, number: 1, label: { name: f.name("under-review") } },
+      environment: { GITHUB_ACTIONS: "true", GITHUB_REPOSITORY: repository, GITHUB_EVENT_NAME: "pull_request_target",
+        LABELS_OPERATION: "ready", LABELS_APP_SLUG: "delivery", LABELS_APP_TOKEN: "test-only", GH_TOKEN: "test-only",
+        READINESS_PR_NUMBER: "1", READINESS_LIVE_STATE: "true" } });
+    expect(result).toMatchObject({ disposition: "awaiting-label-history" });
+    expect(f.labels).toEqual([f.name("under-review"), "unrelated"]);
+    expect(f.api.mock.calls.filter(([method]) => method === "DELETE").map(([, route]) => decodeURIComponent(route.split("/labels/")[1]))).toEqual([f.name("merge-ready")]);
+    expect(f.api.mock.calls.some(([, route]) => route === "graphql")).toBe(false);
   });
   it("abandoning an active review does not invent an approval requirement", async () => {
     const f = await fixture(); f.labels.splice(0, f.labels.length, f.name("under-review")); f.events[0].label.name = f.name("under-review");
@@ -585,6 +638,29 @@ describe("head-bound readiness", () => {
     expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-approved" });
     f.runs[0].status = "completed";
     expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "merge-ready" });
+  });
+  it.each([1, 200])("a first native approval and same-second Build cannot become Ready with issue-event id %s", async id => {
+    const f = await fixture(); f.labels.splice(0, f.labels.length, f.name("review-changes-needed"));
+    f.events.splice(0, f.events.length, { id, event: "labeled", actor: { login: "owner" }, created_at: at, label: { name: f.name("review-changes-needed") } });
+    f.reviews.push({ id: 100, state: "APPROVED", submitted_at: at, commit_id: head, user: { login: "owner" } });
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed" });
+    expect(f.labels).not.toContain(f.name("merge-ready"));
+    f.reviews.push({ id: 101, state: "APPROVED", submitted_at: "2026-12-03T11:00:00Z", commit_id: head, user: { login: "owner" } });
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "merge-ready" });
+  });
+  it("a concurrent undated Review cannot be erased during add-before-remove Ready promotion", async () => {
+    const f = await fixture(), original = f.api.getMockImplementation()!;
+    f.api.mockImplementation(async (method, path, body) => {
+      const value = await original(method, path, body);
+      if (method === "POST" && body?.labels?.includes(f.name("merge-ready"))) {
+        f.labels.push(f.name("under-review")); // Its event endpoint is still behind.
+        f.labels.splice(f.labels.indexOf(f.name("review-approved")), 1);
+      }
+      return value;
+    });
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "changed-after-label" });
+    expect(f.labels).toEqual(["unrelated", f.name("under-review")]);
+    expect(f.api.mock.calls.filter(([method]) => method === "DELETE").map(([, route]) => decodeURIComponent(route.split("/labels/")[1]))).toEqual([f.name("merge-ready")]);
   });
   it("a native approval at the same second cannot finish a just-started review", async () => {
     const f = await fixture(); f.labels.splice(0, f.labels.length, f.name("under-review"));

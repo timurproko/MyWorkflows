@@ -279,7 +279,7 @@ The separate reusable `.github/workflows/review-labels.yml` advisory `review-lab
 current/historical name, bot or person. It reads fresh assignments and ranks each exact assigned name by its latest
 `labeled` event's `created_at` timestamp; event-id ordering breaks ties between equal timestamps independently of job execution order.
 Ignore `unlabeled` events entirely when choosing the survivor. One assigned name missing an addition is oldest;
-two or more missing additions fail closed with a warning and no writes. Do not borrow another alias's history.
+two or more missing additions fail closed with a warning and no writes. Do not borrow another alias's history. A separate deletion-safety guard defers when assigned Review/Build lacks a valid exact-name addition or its latest visible action is removal. Readiness also defers without certifying Ready, retaining that veto until assignments/history reconcile; nonempty older history from another role or alias and older native approval cannot date the missing current assignment. Same-second first native approval plus Build fails closed independently of unrelated endpoint IDs.
 Its exclusivity subroutine only removes conflicting managed assignments, never adds/restores labels or changes unrelated labels.
 The separate readiness subroutine keeps App-authored head-bound approval records, verifies actual effective
 required checks with App pins and complete delivery, and selects lime Approved while waiting or green Ready on success, whether reviewed or not. New pushes

@@ -10,7 +10,7 @@ export { readinessProtection } from "./ready-label-protection.mjs";
 import { proveCleanMerge } from "./ready-label-git.mjs";
 import { evaluatorCheckId } from "./ready-label-self-check.mjs";
 import { successfulCiCheckId } from "./ready-label-ci-check.mjs";
-import { SHA, coveredApproval, later, allHeadChecksResult, roleNames, selectApproval, reviewBlockers, validOrder } from "./ready-label-policy.mjs";
+import { SHA, coveredApproval, later, allHeadChecksResult, roleNames, selectApproval, reviewBlockers, validOrder, hasUnreconciledReviewAssignment } from "./ready-label-policy.mjs";
 import { captureReadyEvidence, evidenceRecords, PUSH_RECORD } from "./ready-label-capture.mjs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { githubMergeReadiness } from "./ready-label-merge-state.mjs";
@@ -130,6 +130,9 @@ async function reconcileOnce({ repository, number, event, api = labelApi, manife
     const pull = await currentPull();
     if (pull.state === "closed" || pull.merged === true) return { pull, stage: null, reason: "closed" };
     const assigned = await assignments(), proof = await evidence();
+    if (hasUnreconciledReviewAssignment({ assigned, events: proof.events, manifest })) {
+      return { pull, stage: null, deferred: "label-history", reason: "awaiting consistent current Review/Build assignment history; no resolving verdict inferred", proof };
+    }
     const latestStage = proof.events.filter(value => value.event === "labeled" && validOrder(value) && value.actor?.login !== botLogin
       && [...roleNames(manifest, "under-review"), ...roleNames(manifest, "review-changes-needed"), ...roleNames(manifest, "review-approved")].includes(value.label?.name)).sort(later).at(-1);
     // Push evidence invalidates an uncaptured approval, not an active review.
@@ -205,7 +208,10 @@ async function reconcileOnce({ repository, number, event, api = labelApi, manife
       || event?.state && event.state !== "success") await dropReady();
     if (captureEvidence && event?.action === "labeled") await captureReadyEvidence({ repository, number, event, botLogin, api, readApi, manifest });
     const desired = await snapshot();
-    if (desired.deferred) { await dropReady(); return { disposition: "awaiting-approval-capture", reason: desired.reason }; }
+    if (desired.deferred) {
+      await dropReady();
+      return { disposition: desired.deferred === "label-history" ? "awaiting-label-history" : "awaiting-approval-capture", reason: desired.reason };
+    }
     if (!desired.stage) return cleanupClosedReviewLabels({ repository, number, api, manifest, apply: true });
     // Bound a final coherent read, including all review/check/body facts. No sleep/poll.
     const confirmed = await snapshot();
