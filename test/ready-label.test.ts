@@ -148,6 +148,18 @@ describe("open-PR stage continuity", () => {
     expect(result).toMatchObject({ disposition: "changed-after-label" });
     expect(f.labels).toEqual([f.name("review-approved"), "unrelated"]);
   });
+  it("restores Build before compensating Ready when the head changes after old-stage removal", async () => {
+    const f = await fixture(), original = f.api.getMockImplementation()!;
+    f.api.mockImplementation(async (method, path, body) => {
+      const value = await original(method, path, body);
+      if (method === "DELETE" && path.endsWith(encodeURIComponent(f.name("review-approved")))) f.pull.head.sha = next;
+      return value;
+    });
+    const { result, history } = await observe(f);
+    expect(result).toMatchObject({ disposition: "changed-after-label" });
+    expect(history).toContainEqual(["unrelated", f.name("merge-ready"), f.name("review-changes-needed")]);
+    expect(f.labels).toEqual(["unrelated", f.name("review-changes-needed")]);
+  });
   it("keeps a conservative stage after a denied evidence read when Ready was sole stage", async () => {
     const f = await fixture(); f.labels.splice(0, 1, f.name("merge-ready"));
     const readApi = async () => { throw Object.assign(new Error("denied"), { status: 403 }); };

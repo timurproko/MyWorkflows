@@ -1,5 +1,7 @@
 # Lime Approved; green Ready is the merge-ready end state
 
+Historical plan: [stage continuity and review vetoes](ready-stage-continuity-and-review-vetoes.md) supersedes this plan's remove-before-add sequencing, push-retired active Review and nonblocking explicit rework rules. Ready still permits delivery with or without review; consult the current README/rollout contract.
+
 Status: approved and implemented in PR [#56](https://github.com/timurproko/MyWorkflows/pull/56), with all four outcomes delivered. The coordinator approved implementation; no merge or manual readiness action is authorized. **This is the person's FINAL model relayed by the coordinator.** It supersedes the earlier no-review-only Ready interpretation and the subsequently withdrawn CI-independent Ready instruction. Neither obsolete model is implementation scope. The person's subsequent colour decision also supersedes equal-green labels: Approved is lime `7a9a01`, not blue or Ready green.
 
 This supersedes the stage/colour decisions in `docs/plans/ready-label.md` (PR #53, `69c070d`), not its strict required-check, approval-evidence, identity or workflow-isolation safeguards. There is no `openspec/` directory; this document and the draft PR carry the plan without Automation. The initial commits were plan-only; subsequent outcome commits implement the evaluator, palette/migration tests, read-permission correction and documentation. No external consumer caller or live setting was changed.
