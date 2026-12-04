@@ -10,11 +10,12 @@ export { readinessProtection } from "./ready-label-protection.mjs";
 import { proveCleanMerge } from "./ready-label-git.mjs";
 import { evaluatorCheckId } from "./ready-label-self-check.mjs";
 import { successfulCiCheckId } from "./ready-label-ci-check.mjs";
-import { SHA, coveredApproval, later, allHeadChecksResult, roleNames, selectApproval, reviewBlockers, validOrder } from "./ready-label-policy.mjs";
+import { SHA, coveredApproval, later, allHeadChecksResult, roleNames, selectApproval, reviewBlockers, validOrder, hasUnreconciledReviewAssignment } from "./ready-label-policy.mjs";
 import { captureReadyEvidence, evidenceRecords, PUSH_RECORD } from "./ready-label-capture.mjs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { githubMergeReadiness } from "./ready-label-merge-state.mjs";
 import { formatApiError } from "./label-api.mjs";
+import { cleanupUnavailableReady } from "./ready-label-cleanup.mjs";
 
 export async function deliverable(reader, pull) {
   const progress = parseImplementationProgress(pull.body ?? "");
@@ -98,11 +99,7 @@ async function reconcileOnce({ repository, number, event, api = labelApi, manife
       if ((await assignments()).includes(name)) throw error;
     }
   }
-  async function dropReady(reader = get) {
-    for (const name of (await assignments(reader)).filter(name => roleNames(manifest, "merge-ready").includes(name))) {
-      await remove(name, async () => (await assignments(reader)).includes(name) ? true : { done: true });
-    }
-  }
+  const dropReady = (reader = readEvidence) => cleanupUnavailableReady({ repository, number, api, readApi: reader, manifest });
   const permissions = new Map();
   async function authorized(actor) {
     if (permissions.has(actor)) return permissions.get(actor);
@@ -125,22 +122,31 @@ async function reconcileOnce({ repository, number, event, api = labelApi, manife
     const reopened = events.filter(value => value.event === "reopened");
     const approval = selectApproval({ records: allowedRecords, reviews: allowedReviews, events, manifest, botLogin });
     const { changesRequested } = reviewBlockers({ events, reviews: allowedReviews, manifest, botLogin });
-    return { events, pushes, recordedIds: records.map(record => record.id), changesRequested, approval: approval && !reopened.some(value => !validOrder(value) || Date.parse(value.created_at) >= Date.parse(approval.at)) ? approval : null };
+    const nativeVerdict = allowedReviews.filter(review => ["APPROVED", "CHANGES_REQUESTED"].includes(review.state)
+      && SHA.test(review.commit_id ?? "") && validOrder(review)).sort(later).at(-1);
+    return { events, pushes, recordedIds: records.map(record => record.id), changesRequested, nativeVerdict, approval: approval && !reopened.some(value => !validOrder(value) || Date.parse(value.created_at) >= Date.parse(approval.at)) ? approval : null };
   }
   async function snapshot() {
     const pull = await currentPull();
     if (pull.state === "closed" || pull.merged === true) return { pull, stage: null, reason: "closed" };
     const assigned = await assignments(), proof = await evidence();
+    if (hasUnreconciledReviewAssignment({ assigned, events: proof.events, manifest })) {
+      return { pull, stage: null, deferred: "label-history", reason: "awaiting consistent current Review/Build assignment history; no resolving verdict inferred", proof };
+    }
     const latestStage = proof.events.filter(value => value.event === "labeled" && validOrder(value) && value.actor?.login !== botLogin
       && [...roleNames(manifest, "under-review"), ...roleNames(manifest, "review-changes-needed"), ...roleNames(manifest, "review-approved")].includes(value.label?.name)).sort(later).at(-1);
-    // Retire only review history proven older than this current-head push.
-    // A delayed synchronize must not erase a later review at the same/newer head.
+    // Push evidence invalidates an uncaptured approval, not an active review.
+    // A still-assigned Review requires a verdict or explicit abandonment; green
+    // CI and new work cannot silently complete somebody's in-progress review.
     const pushes = [...proof.pushes, ...(!liveState && event?.action === "synchronize" ? [{ head: event.pull_request?.head?.sha, at: event.pull_request?.updated_at }] : [])];
     const pushedAfterReview = latestStage && pushes.some(push => push.head === pull.head.sha
       && Number.isFinite(Date.parse(push.at)) && Date.parse(latestStage.created_at) < Date.parse(push.at));
-    if (!pushedAfterReview && assigned.some(name => roleNames(manifest, "under-review").includes(name))
-      && latestStage && roleNames(manifest, "under-review").includes(latestStage.label.name)
-      && (!proof.approval || later(latestStage, proof.approval) >= 0)) {
+    if (assigned.some(name => roleNames(manifest, "under-review").includes(name))
+      && (!latestStage || roleNames(manifest, "under-review").includes(latestStage.label.name)
+        && (!proof.nativeVerdict || Date.parse(latestStage.created_at) >= Date.parse(proof.nativeVerdict.submitted_at))
+        && (!proof.approval || (proof.approval.kind === "review"
+          ? Date.parse(latestStage.created_at) >= Date.parse(proof.approval.at)
+          : later(latestStage, proof.approval) >= 0)))) {
       return { pull, stage: "under-review", reason: "review in progress", proof };
     }
     if (proof.changesRequested) return { pull, stage: "review-changes-needed", reason: "outstanding changes requested", proof };
@@ -189,7 +195,7 @@ async function reconcileOnce({ repository, number, event, api = labelApi, manife
   }
   // Ignore timestamps and label arrays changed by our own writes, not head/body/review facts.
   const fingerprint = value => JSON.stringify({ stage: value.stage, reason: value.reason,
-    approval: value.proof?.approval, changesRequested: value.proof?.changesRequested, pull: value.pull && {
+    approval: value.proof?.approval, changesRequested: value.proof?.changesRequested, nativeVerdict: value.proof?.nativeVerdict, pull: value.pull && {
       number: value.pull.number, node_id: value.pull.node_id, state: value.pull.state, merged: value.pull.merged,
       draft: value.pull.draft, body: value.pull.body, head: value.pull.head, base: value.pull.base, mergeable: value.pull.mergeable,
     } });
@@ -202,7 +208,10 @@ async function reconcileOnce({ repository, number, event, api = labelApi, manife
       || event?.state && event.state !== "success") await dropReady();
     if (captureEvidence && event?.action === "labeled") await captureReadyEvidence({ repository, number, event, botLogin, api, readApi, manifest });
     const desired = await snapshot();
-    if (desired.deferred) { await dropReady(); return { disposition: "awaiting-approval-capture", reason: desired.reason }; }
+    if (desired.deferred) {
+      await dropReady();
+      return { disposition: desired.deferred === "label-history" ? "awaiting-label-history" : "awaiting-approval-capture", reason: desired.reason };
+    }
     if (!desired.stage) return cleanupClosedReviewLabels({ repository, number, api, manifest, apply: true });
     // Bound a final coherent read, including all review/check/body facts. No sleep/poll.
     const confirmed = await snapshot();
@@ -214,15 +223,19 @@ async function reconcileOnce({ repository, number, event, api = labelApi, manife
     if (definition?.name !== name || definition.color?.toLowerCase() !== wanted.color.toLowerCase()) {
       throw new Error("managed definition awaits base-label synchronization");
     }
-    for (const assigned of (await assignments()).filter(value => managedReviewNames(manifest).includes(value) && value !== name)) {
-      await remove(assigned, async () => fingerprint(await snapshot()) === fingerprint(confirmed));
-    }
-    const final = await snapshot();
-    // Assignment removals are not evidence changes (own Approved cleanup is ignored).
-    if (fingerprint(final) !== fingerprint(confirmed)) { await dropReady(); return { disposition: "changed-before-label" }; }
+    // A replacement must exist before any old stage is removed. Own App writes
+    // do not change review evidence; temporary overlap is safer than no stage.
     if (!(await assignments()).includes(name)) await api("POST", `${prefix}${issue}/labels`, { labels: [name] }, {
-      beforeRetry: async () => fingerprint(await snapshot()) === fingerprint(final),
+      beforeRetry: async () => fingerprint(await snapshot()) === fingerprint(confirmed),
     });
+    const final = await snapshot();
+    if (fingerprint(final) !== fingerprint(confirmed)) { await dropReady(); return { disposition: "changed-after-label" }; }
+    for (const assigned of (await assignments()).filter(value => managedReviewNames(manifest).includes(value) && value !== name)) {
+      if (!(await assignments()).includes(name) || fingerprint(await snapshot()) !== fingerprint(final)) {
+        await dropReady(); return { disposition: "changed-before-label" };
+      }
+      await remove(assigned, async () => (await assignments()).includes(name) && fingerprint(await snapshot()) === fingerprint(final));
+    }
     const after = await snapshot();
     if (after.stage !== final.stage || final.stage === "merge-ready" && fingerprint(after) !== fingerprint(final)) {
       await dropReady(); return { disposition: "changed-after-label" };
@@ -232,7 +245,7 @@ async function reconcileOnce({ repository, number, event, api = labelApi, manife
     if (error.code === "READINESS_READ_UNAVAILABLE") {
       // Cleanup-only assignment reads with the writer are not certification
       // evidence. Never retry a forbidden evidence read using write credentials.
-      await dropReady(path => api("GET", `${prefix}${path}`));
+      await dropReady(api);
       return { disposition: "readiness-unavailable", reason: error.message };
     }
     await dropReady();

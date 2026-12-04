@@ -4,7 +4,7 @@ import { reconcileReadyLabel, readinessProtection } from "../scripts/ready-label
 import { coveredApproval, selectApproval, READY_RECORD } from "../scripts/ready-label-policy.mjs";
 import replay from "./fixtures/ready-label/xrbuild-34-unprotected.json";
 import private403 from "./fixtures/ready-label/private-readiness-403.json";
-import { automationMain } from "../scripts/run-label-automation.mjs";
+import { automationMain, runLabelAutomation } from "../scripts/run-label-automation.mjs";
 import { captureReadyEvidence, PUSH_RECORD } from "../scripts/ready-label-capture.mjs";
 import { createLabelApi } from "../scripts/label-api.mjs";
 
@@ -77,6 +77,109 @@ async function unprotectedReplay() {
   return f;
 }
 
+describe("open-PR stage continuity", () => {
+  async function observe(f: Awaited<ReturnType<typeof fixture>>, extra: any = {}) {
+    const original = f.api.getMockImplementation()!;
+    const history: string[][] = [];
+    f.api.mockClear();
+    f.api.mockImplementation(async (method, path, body) => {
+      const value = await original(method, path, body);
+      if (["POST", "DELETE"].includes(method) && path.includes("/issues/1/labels")) {
+        history.push([...f.labels]);
+        if (f.pull.state === "open") expect(f.labels.some(label => Object.values(f.options.manifest.labels)
+          .some((role: any) => [role.name, ...role.previousNames].includes(label)))).toBe(true);
+      }
+      return value;
+    });
+    const result = await f.reconcile({ event: undefined, ...extra });
+    return { result, history };
+  }
+  it("adds Ready before removing Approved and preserves unrelated labels", async () => {
+    const f = await fixture();
+    const { history } = await observe(f);
+    expect(history[0]).toEqual([f.name("review-approved"), "unrelated", f.name("merge-ready")]);
+    expect(history.at(-1)).toEqual(["unrelated", f.name("merge-ready")]);
+  });
+  it.each(["review-approved", "under-review", "review-changes-needed"])("adds %s before withdrawing sole Ready", async stage => {
+    const f = await fixture(); await f.reconcile();
+    if (stage === "review-approved") f.runs[0].status = "queued";
+    if (stage === "review-changes-needed") { f.pull.head.sha = next; f.runs[0].status = "queued"; }
+    if (stage === "under-review") {
+      f.labels.push(f.name(stage));
+      f.events.push({ id: 100, event: "labeled", actor: { login: "owner" }, created_at: "2026-12-03T11:00:00Z", label: { name: f.name(stage) } });
+    }
+    await observe(f);
+    expect(f.labels).toEqual(["unrelated", f.name(stage)]);
+  });
+  it.each(["synchronize", "converted_to_draft", "dismissed"])("keeps a stage during early %s withdrawal", async action => {
+    const f = await fixture(); await f.reconcile();
+    await observe(f, { event: { action } });
+    const calls = f.api.mock.calls.filter(([method, path]) => method !== "GET" && path.includes("/issues/1/labels"));
+    const deletion = calls.findIndex(([method]) => method === "DELETE");
+    expect(calls.slice(0, deletion).some(([method, , body]) => method === "POST" && body.labels?.includes(f.name("review-changes-needed")))).toBe(true);
+  });
+  it("keeps Approved if the replacement Ready addition fails", async () => {
+    const f = await fixture(), original = f.api.getMockImplementation()!;
+    f.api.mockImplementation(async (method, path, body) => {
+      if (method === "POST" && body?.labels) throw new Error("addition refused");
+      return original(method, path, body);
+    });
+    await expect(f.reconcile({ event: undefined })).rejects.toThrow("addition refused");
+    expect(f.labels).toEqual([f.name("review-approved"), "unrelated"]);
+    expect(f.api.mock.calls.some(([method]) => method === "DELETE")).toBe(false);
+  });
+  it("retains the replacement when old-stage removal fails", async () => {
+    const f = await fixture(), original = f.api.getMockImplementation()!;
+    f.api.mockImplementation(async (method, path, body) => {
+      if (method === "DELETE") throw new Error("removal refused");
+      return original(method, path, body);
+    });
+    await expect(f.reconcile({ event: undefined })).rejects.toThrow("removal refused");
+    expect(f.labels).toContain(f.name("review-approved"));
+  });
+  it("compensates a changed head after Ready addition without an empty stage", async () => {
+    const f = await fixture(), original = f.api.getMockImplementation()!;
+    f.api.mockImplementation(async (method, path, body) => {
+      const value = await original(method, path, body);
+      if (method === "POST" && body?.labels?.includes(f.name("merge-ready"))) f.pull.head.sha = next;
+      return value;
+    });
+    const { result } = await observe(f);
+    expect(result).toMatchObject({ disposition: "changed-after-label" });
+    expect(f.labels).toEqual([f.name("review-approved"), "unrelated"]);
+  });
+  it("restores Build before compensating Ready when the head changes after old-stage removal", async () => {
+    const f = await fixture(), original = f.api.getMockImplementation()!;
+    f.api.mockImplementation(async (method, path, body) => {
+      const value = await original(method, path, body);
+      if (method === "DELETE" && path.endsWith(encodeURIComponent(f.name("review-approved")))) f.pull.head.sha = next;
+      return value;
+    });
+    const { result, history } = await observe(f);
+    expect(result).toMatchObject({ disposition: "changed-after-label" });
+    expect(history).toContainEqual(["unrelated", f.name("merge-ready"), f.name("review-changes-needed")]);
+    expect(f.labels).toEqual(["unrelated", f.name("review-changes-needed")]);
+  });
+  it("keeps a conservative stage after a denied evidence read when Ready was sole stage", async () => {
+    const f = await fixture(); f.labels.splice(0, 1, f.name("merge-ready"));
+    const readApi = async () => { throw Object.assign(new Error("denied"), { status: 403 }); };
+    const { result } = await observe(f, { readApi });
+    expect(result.disposition).toBe("readiness-unavailable");
+    expect(f.labels).toEqual(["unrelated", f.name("review-changes-needed")]);
+  });
+  it("moves a historic alias to the current stage without dropping all roles", async () => {
+    const f = await fixture();
+    f.labels.splice(0, 1, f.options.manifest.labels["review-approved"].previousNames[0]);
+    await observe(f);
+    expect(f.labels).toEqual(["unrelated", f.name("merge-ready")]);
+  });
+  it("closed PR cleanup intentionally leaves no stage", async () => {
+    const f = await fixture(); f.pull.state = "closed";
+    await observe(f);
+    expect(f.labels).toEqual(["unrelated"]);
+  });
+});
+
 describe("capture before coalescing and final-state evaluation", () => {
   it("captures immutable approval once before a later head/pending/closure wake-up", async () => {
     const f = await fixture();
@@ -90,14 +193,18 @@ describe("capture before coalescing and final-state evaluation", () => {
     await f.reconcile({ event: { action: "completed" }, liveState: true, captureEvidence: false });
     expect(f.labels).toEqual(["unrelated"]);
   });
-  it("a captured push invalidates older Review even when completion supersedes synchronize", async () => {
+  it("a captured push cannot finish an active Review when completion supersedes synchronize", async () => {
     const f = await fixture(); f.labels.splice(0, f.labels.length, f.name("under-review"));
     f.events[0].label.name = f.name("under-review"); f.runs[0].status = "queued";
     const event = { ...f.event, action: "synchronize", pull_request: { ...structuredClone(f.pull), updated_at: "2026-12-03T11:00:00Z" } };
     await captureReadyEvidence({ ...f.options, event, sourceId: 10 });
     expect(f.comments[0].body).toContain(PUSH_RECORD);
-    expect(await f.reconcile({ event: undefined, liveState: true, captureEvidence: false })).toMatchObject({ disposition: "review-changes-needed" });
-    expect(f.labels).not.toContain(f.name("under-review"));
+    expect(await f.reconcile({ event: undefined, liveState: true, captureEvidence: false })).toMatchObject({ disposition: "under-review" });
+    f.runs[0].status = "completed";
+    expect(await f.reconcile({ event: undefined, liveState: true, captureEvidence: false })).toMatchObject({ disposition: "under-review" });
+    expect(f.labels).toContain(f.name("under-review"));
+    f.reviews.push({ id: 200, state: "APPROVED", submitted_at: "2026-12-03T12:00:00Z", commit_id: head, user: { login: "owner" } });
+    expect(await f.reconcile({ event: undefined, liveState: true, captureEvidence: false })).toMatchObject({ disposition: "merge-ready" });
   });
   it("retries a changed final snapshot with no subsequent event", async () => {
     const f = await fixture(); f.events.splice(0); f.labels.splice(0);
@@ -130,7 +237,7 @@ describe("capture before coalescing and final-state evaluation", () => {
     expect(result).toMatchObject({ disposition: "readiness-unavailable", reason: expect.stringContaining("credential=readiness-evidence") });
     expect(result.reason).toContain("x-ratelimit-remaining=17"); expect(result.reason).toContain("x-github-request-id=ABC:123");
     expect(result.reason).not.toContain("never-log-me"); expect(f.labels).not.toContain(f.name("merge-ready"));
-    expect(f.api.mock.calls.every(([, path]) => path.includes("/labels"))).toBe(true);
+    expect(f.api.mock.calls.every(([, path]) => path.includes("/labels") || path.endsWith("/pulls/1"))).toBe(true);
   });
   it("a secondary-limit pause cannot replay a Ready addition after fresh state becomes draft", async () => {
     const f = await fixture(); f.events.splice(0); f.labels.splice(0); let additions = 0;
@@ -242,7 +349,7 @@ describe("head-bound readiness", () => {
     const result = await f.reconcile({ event: undefined, readApi: reader, protection: readinessProtection });
     expect(result).toEqual({ disposition: "readiness-unavailable", reason: `readiness evidence unavailable: GET ${private403.reconstructedXrbuildUncaughtRequest} (HTTP 403); no Ready certification` });
     expect(reader.mock.calls.some(([, route]) => route === "graphql")).toBe(true);
-    expect(f.labels).toEqual(["unrelated"]);
+    expect(f.labels).toEqual(["unrelated", f.name("review-changes-needed")]);
     expect(f.api.mock.calls.some(([, route]) => route.includes("/check-runs"))).toBe(false); // No writer certification fallback.
     const report = vi.fn();
     expect(await automationMain({ api: reader, manifest: f.options.manifest, report,
@@ -259,7 +366,7 @@ describe("head-bound readiness", () => {
     const result = await f.reconcile({ event: undefined, readApi: reader });
     expect(result).toMatchObject({ disposition: "readiness-unavailable", reason: expect.stringContaining("GET repos/owner/repo/pulls/1 (HTTP 403)") });
     expect(f.labels).not.toContain(f.name("merge-ready"));
-    expect(f.api.mock.calls.every(([, route]) => route.includes("/labels"))).toBe(true);
+    expect(f.api.mock.calls.every(([, route]) => route.includes("/labels") || route.endsWith("/pulls/1"))).toBe(true);
   });
   it("does not hide a cleanup write refusal behind evidence unavailability", async () => {
     const f = await fixture(); f.labels.push(f.name("merge-ready"));
@@ -431,14 +538,148 @@ describe("head-bound readiness", () => {
     else await f.reconcile({ event: undefined });
     expect(f.labels).not.toContain(f.name("merge-ready"));
   });
-  it("a current Review supersedes approval, but a push retires obsolete review history", async () => {
+  it("a current Review supersedes approval and remains active across pushes", async () => {
     const f = await fixture(); await f.reconcile();
     f.events.push({ id: 100, event: "labeled", actor: { login: "owner" }, created_at: "2026-12-03T11:00:00Z", label: { name: f.name("under-review") } });
     f.labels.push(f.name("under-review"));
     expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "under-review" });
     const push = { action: "synchronize", pull_request: { head: { sha: head }, updated_at: "2026-12-03T12:00:00Z" } };
-    expect(await f.reconcile({ event: push })).toMatchObject({ disposition: "merge-ready" });
+    expect(await f.reconcile({ event: push })).toMatchObject({ disposition: "under-review" });
+    f.pull.head.sha = next; f.runs[0].head_sha = next;
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "under-review" });
+    f.reviews.push({ id: 200, state: "APPROVED", submitted_at: "2026-12-03T13:00:00Z", commit_id: next, user: { login: "owner" } });
     expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "merge-ready" });
+  });
+  it.each(["under-review", "review-changes-needed"])("initial %s cannot be confused with approval-free readiness", async role => {
+    const f = await fixture(); f.labels.splice(0, f.labels.length, f.name(role));
+    f.events.splice(0, f.events.length, { id: 100, event: "labeled", actor: { login: "owner" }, created_at: at, label: { name: f.name(role) } });
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: role === "under-review" ? "under-review" : "merge-ready" });
+    expect(f.comments).toHaveLength(0);
+  });
+  it("an assigned Review with delayed history cannot silently become Ready", async () => {
+    const f = await fixture(); f.events.splice(0); f.labels.splice(0, f.labels.length, f.name("under-review"));
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "awaiting-label-history" });
+    expect(f.labels).toEqual([f.name("under-review")]);
+  });
+  it.each(["under-review", "review-changes-needed"])("nonempty older history cannot erase a delayed %s assignment", async role => {
+    const f = await fixture();
+    // The current add is missing, NOT the entire history. Old Approved/native
+    // approval must not date today's Review; old Ready must not date rework.
+    f.labels.splice(0, f.labels.length, f.name(role), "unrelated");
+    f.events[0].label.name = f.name(role === "under-review" ? "review-approved" : "merge-ready");
+    if (role === "review-changes-needed") f.events[0].actor.login = botLogin;
+    f.reviews.push({ id: 200, state: "APPROVED", submitted_at: "2026-12-03T10:00:00Z", commit_id: head, user: { login: "owner" } });
+    const queued = { event: undefined, captureEvidence: false, liveState: true };
+    f.api.mockClear();
+    expect(await f.reconcile(queued)).toMatchObject({ disposition: "awaiting-label-history" });
+    expect(f.labels).toEqual([f.name(role), "unrelated"]);
+    expect(f.api.mock.calls.every(([method]) => method === "GET")).toBe(true);
+    expect(f.protection).not.toHaveBeenCalled();
+    // Once the NEW source is available its obligation can be evaluated, but
+    // neither the old native approval nor successful CI resolves it.
+    f.events.push({ id: 100, event: "labeled", actor: { login: "owner" }, created_at: "2026-12-03T11:00:00Z", label: { name: f.name(role) } });
+    expect(await f.reconcile(queued)).toMatchObject({ disposition: role });
+    f.reviews.push({ id: 201, state: "APPROVED", submitted_at: "2026-12-03T12:00:00Z", commit_id: head, user: { login: "owner" } });
+    expect(await f.reconcile(queued)).toMatchObject({ disposition: "merge-ready" });
+  });
+  it.each(["under-review", "review-changes-needed"])("a delayed %s re-add cannot borrow the removed old assignment's date", async role => {
+    const f = await fixture(); f.labels.splice(0, f.labels.length, f.name(role));
+    f.events.splice(0, f.events.length,
+      { id: 1, event: "labeled", actor: { login: "owner" }, created_at: at, label: { name: f.name(role) } },
+      { id: 2, event: "unlabeled", actor: { login: botLogin }, created_at: "2026-12-03T10:00:00Z", label: { name: f.name(role) } });
+    f.reviews.push({ id: 200, state: "APPROVED", submitted_at: "2026-12-03T11:00:00Z", commit_id: head, user: { login: "owner" } });
+    expect(await f.reconcile({ event: undefined, captureEvidence: false, liveState: true })).toMatchObject({ disposition: "awaiting-label-history" });
+    expect(f.labels).toEqual([f.name(role)]);
+  });
+  it("an initial Build with delayed history can become review-free Ready after its source appears", async () => {
+    const f = await fixture(); f.labels.splice(0, f.labels.length, f.name("review-changes-needed"));
+    f.events.splice(0, f.events.length, { id: 1, event: "commented", created_at: at });
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "awaiting-label-history" });
+    f.events.push({ id: 2, event: "labeled", actor: { login: "owner" }, created_at: at, label: { name: f.name("review-changes-needed") } });
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "merge-ready" });
+    expect(f.comments).toHaveLength(0);
+  });
+  it("the real ready runner cannot erase a delayed veto in its preliminary exclusivity pass", async () => {
+    const f = await fixture();
+    f.labels.splice(0, f.labels.length, f.name("under-review"), f.name("merge-ready"), "unrelated");
+    f.events[0].label.name = f.name("merge-ready"); f.events[0].actor.login = botLogin;
+    const result = await runLabelAutomation({ api: f.api, manifest: f.options.manifest, report: vi.fn(),
+      event: { ...f.event, number: 1, label: { name: f.name("under-review") } },
+      environment: { GITHUB_ACTIONS: "true", GITHUB_REPOSITORY: repository, GITHUB_EVENT_NAME: "pull_request_target",
+        LABELS_OPERATION: "ready", LABELS_APP_SLUG: "delivery", LABELS_APP_TOKEN: "test-only", GH_TOKEN: "test-only",
+        READINESS_PR_NUMBER: "1", READINESS_LIVE_STATE: "true" } });
+    expect(result).toMatchObject({ disposition: "awaiting-label-history" });
+    expect(f.labels).toEqual([f.name("under-review"), "unrelated"]);
+    expect(f.api.mock.calls.filter(([method]) => method === "DELETE").map(([, route]) => decodeURIComponent(route.split("/labels/")[1]))).toEqual([f.name("merge-ready")]);
+    expect(f.api.mock.calls.some(([, route]) => route === "graphql")).toBe(false);
+  });
+  it("abandoning an active review does not invent an approval requirement", async () => {
+    const f = await fixture(); f.labels.splice(0, f.labels.length, f.name("under-review")); f.events[0].label.name = f.name("under-review");
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "under-review" });
+    f.labels.splice(0);
+    f.events.push({ id: 100, event: "unlabeled", actor: { login: "owner" }, created_at: "2026-12-03T11:00:00Z", label: { name: f.name("under-review") } });
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "merge-ready" });
+    expect(f.comments).toHaveLength(0);
+  });
+  it.each([false, true])("rework after unreviewed Ready needs a new approval, alias=%s", async alias => {
+    const f = await fixture(); f.labels.splice(0); f.events.splice(0);
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "merge-ready" });
+    expect(f.comments).toHaveLength(0);
+    const build = alias ? f.options.manifest.labels["review-changes-needed"].previousNames[0] : f.name("review-changes-needed");
+    f.events.push({ id: 100, event: "labeled", actor: { login: "owner" }, created_at: "2026-12-03T11:00:00Z", label: { name: build } });
+    f.labels.push(build);
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed" });
+    f.pull.head.sha = next; f.runs[0].head_sha = next;
+    expect(await f.reconcile({ event: { action: "synchronize" } })).toMatchObject({ disposition: "review-changes-needed" });
+    f.reviews.push({ id: 200, state: "COMMENTED", submitted_at: "2026-12-03T12:00:00Z", commit_id: next, user: { login: "owner" } });
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed" });
+    f.reviews.push({ id: 201, state: "APPROVED", submitted_at: "2026-12-03T13:00:00Z", commit_id: next, user: { login: "owner" } });
+    f.runs[0].status = "queued";
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-approved" });
+    f.runs[0].status = "completed";
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "merge-ready" });
+  });
+  it.each([1, 200])("a first native approval and same-second Build cannot become Ready with issue-event id %s", async id => {
+    const f = await fixture(); f.labels.splice(0, f.labels.length, f.name("review-changes-needed"));
+    f.events.splice(0, f.events.length, { id, event: "labeled", actor: { login: "owner" }, created_at: at, label: { name: f.name("review-changes-needed") } });
+    f.reviews.push({ id: 100, state: "APPROVED", submitted_at: at, commit_id: head, user: { login: "owner" } });
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed" });
+    expect(f.labels).not.toContain(f.name("merge-ready"));
+    f.reviews.push({ id: 101, state: "APPROVED", submitted_at: "2026-12-03T11:00:00Z", commit_id: head, user: { login: "owner" } });
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "merge-ready" });
+  });
+  it("a concurrent undated Review cannot be erased during add-before-remove Ready promotion", async () => {
+    const f = await fixture(), original = f.api.getMockImplementation()!;
+    f.api.mockImplementation(async (method, path, body) => {
+      const value = await original(method, path, body);
+      if (method === "POST" && body?.labels?.includes(f.name("merge-ready"))) {
+        f.labels.push(f.name("under-review")); // Its event endpoint is still behind.
+        f.labels.splice(f.labels.indexOf(f.name("review-approved")), 1);
+      }
+      return value;
+    });
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "changed-after-label" });
+    expect(f.labels).toEqual(["unrelated", f.name("under-review")]);
+    expect(f.api.mock.calls.filter(([method]) => method === "DELETE").map(([, route]) => decodeURIComponent(route.split("/labels/")[1]))).toEqual([f.name("merge-ready")]);
+  });
+  it("a native approval at the same second cannot finish a just-started review", async () => {
+    const f = await fixture(); f.labels.splice(0, f.labels.length, f.name("under-review"));
+    f.events[0].label.name = f.name("under-review"); f.events[0].id = 1;
+    f.reviews.push({ id: 9999, state: "APPROVED", submitted_at: at, commit_id: head, user: { login: "owner" } });
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "under-review" });
+  });
+  it("a later native changes-needed verdict ends the active Review display but keeps its veto", async () => {
+    const f = await fixture(); f.labels.splice(0, f.labels.length, f.name("under-review")); f.events[0].label.name = f.name("under-review");
+    f.reviews.push({ id: 200, state: "CHANGES_REQUESTED", submitted_at: "2026-12-03T11:00:00Z", commit_id: head, user: { login: "owner" } });
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed" });
+    expect(f.labels).toEqual([f.name("review-changes-needed")]);
+  });
+  it("approval ends an active Review even while another reviewer's older request still vetoes Ready", async () => {
+    const f = await fixture(); f.labels.splice(0, f.labels.length, f.name("under-review")); f.events[0].label.name = f.name("under-review");
+    f.reviews.push({ id: 200, state: "CHANGES_REQUESTED", submitted_at: "2026-12-03T08:00:00Z", commit_id: head, user: { login: "another" } });
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "under-review" });
+    f.reviews.push({ id: 201, state: "APPROVED", submitted_at: "2026-12-03T11:00:00Z", commit_id: head, user: { login: "owner" } });
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed" });
   });
   it("a delayed synchronize cannot erase a later active review", async () => {
     const f = await fixture(); f.events.splice(0); f.labels.splice(0, 1, f.name("under-review"));
@@ -447,12 +688,14 @@ describe("head-bound readiness", () => {
     expect(await f.reconcile({ event: push })).toMatchObject({ disposition: "under-review" });
     expect(await f.reconcile({ event: { ...push, pull_request: { head: { sha: next }, updated_at: "2026-12-03T13:00:00Z" } } })).toMatchObject({ disposition: "under-review" });
   });
-  it("a plain rework Build invalidates approval, but cannot permanently block finished unreviewed Ready", async () => {
+  it("explicit rework Build after approval vetoes green Ready until a new approval", async () => {
     const f = await fixture(); await f.reconcile();
     f.events.push({ id: 100, event: "labeled", actor: { login: "owner" }, created_at: "2026-12-03T11:00:00Z", label: { name: f.name("review-changes-needed") } });
     f.runs[0].status = "queued";
     expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed" });
     f.runs[0].status = "completed";
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed", reason: "outstanding changes requested" });
+    f.reviews.push({ id: 200, state: "APPROVED", submitted_at: "2026-12-03T12:00:00Z", commit_id: head, user: { login: "owner" } });
     expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "merge-ready" });
   });
   it("Crew review-to-Build is blocking across pushes, while later native approval resolves it", async () => {
@@ -469,7 +712,7 @@ describe("head-bound readiness", () => {
     f.reviews.push({ id: 200, state: "APPROVED", submitted_at: "2026-12-03T12:00:00Z", commit_id: next, user: { login: "owner" } });
     expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "merge-ready" });
   });
-  it.each(["native", "crew"])("%s resolution remains resolved after ordinary rework invalidates approval coverage", async source => {
+  it.each(["native", "crew"])("%s resolution does not resolve a later explicit rework obligation", async source => {
     const f = await fixture(); f.events.splice(0); f.labels.splice(0);
     const label = (id, name, hour, actor = "owner") => f.events.push({ id, event: "labeled", actor: { login: actor }, created_at: `2026-12-03T${hour}:00:00Z`, label: { name: f.name(name) } });
     if (source === "native") {
@@ -488,16 +731,18 @@ describe("head-bound readiness", () => {
     const recordCount = f.comments.length;
     label(103, "review-changes-needed", "13");
     f.options.validateDelivery.mockResolvedValue(false);
-    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed", reason: "incomplete delivery" });
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed", reason: "outstanding changes requested" });
     f.options.validateDelivery.mockResolvedValue(true);
-    // Same head, green CI, no covering approval: historical resolution survives rework.
+    // Same head, green CI: only a NEW approval resolves the new rework.
     f.events.reverse(); f.reviews.reverse();
-    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "merge-ready" });
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed", reason: "outstanding changes requested" });
     f.runs[0].status = "queued";
-    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed", reason: expect.stringContaining("GitHub merge state BLOCKED") });
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed" });
     f.pull.head.sha = next; f.runs[0].head_sha = next; f.runs[0].status = "completed";
-    expect(await f.reconcile({ event: { action: "synchronize" } })).toMatchObject({ disposition: "merge-ready" });
+    expect(await f.reconcile({ event: { action: "synchronize" } })).toMatchObject({ disposition: "review-changes-needed" });
     expect(f.comments).toHaveLength(recordCount); // Never invent a new approval for the rework.
+    f.reviews.push({ id: 210, state: "APPROVED", submitted_at: "2026-12-03T13:30:00Z", commit_id: next, user: { login: "owner" } });
+    expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "merge-ready" });
     // A genuinely new request is not hidden by the historical resolution.
     f.reviews.push({ id: 202, state: "CHANGES_REQUESTED", submitted_at: "2026-12-03T14:00:00Z", commit_id: next, user: { login: "owner" } });
     expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed", reason: "outstanding changes requested" });

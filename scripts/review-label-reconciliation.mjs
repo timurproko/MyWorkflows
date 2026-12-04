@@ -1,5 +1,6 @@
 import { labelApi, loadBaseLabels, validateRepository } from "./repository-labels.mjs";
 import { cleanupClosedReviewLabels, managedReviewNames } from "./review-label-cleanup.mjs";
+import { hasUnreconciledReviewAssignment } from "./ready-label-policy.mjs";
 
 const later = (a, b) => a.time - b.time || a.id - b.id;
 
@@ -80,9 +81,13 @@ export async function reconcileReviewLabels({ repository, event, api = labelApi,
   async function snapshot() {
     if (!await open()) return null;
     const assigned = await assignments();
-    const winner = assigned.length > 1 ? latestReviewAssignment(assigned, await pages("events"), manifest) : undefined;
+    const events = assigned.length > 1 ? await pages("events") : [];
+    const winner = assigned.length > 1 ? latestReviewAssignment(assigned, events, manifest) : undefined;
+    // Ranking alone cannot prove an undated veto obsolete. Defer before any
+    // exclusivity deletion, including legacy callers preceding readiness.
+    const deferred = assigned.length > 1 && hasUnreconciledReviewAssignment({ assigned, events, manifest });
     if (!await open()) return null;
-    return { assigned, winner };
+    return { assigned, winner, deferred };
   }
   let removed = false;
   // One deletion per fresh, twice-checked snapshot. External writers cannot be locked by
@@ -90,9 +95,11 @@ export async function reconcileReviewLabels({ repository, event, api = labelApi,
   for (let pass = 0; pass < names.length * 3 + 3; pass++) {
     const before = await snapshot();
     if (!before) return closed();
+    if (before.deferred) return { number, disposition: "awaiting-label-history" };
     if (before.assigned.length < 2) return { number, disposition: removed ? "reconciled" : "unchanged", kept: before.assigned[0] ?? null };
     const current = await snapshot();
     if (!current) return closed();
+    if (current.deferred) return { number, disposition: "awaiting-label-history" };
     if (JSON.stringify(before) !== JSON.stringify(current)) continue;
     const name = current.assigned.find(name => name !== current.winner.name);
     // No endpoint supports an atomic delete-if-open-and-still-latest operation.

@@ -138,6 +138,22 @@ describe("stable reference-driven label and runner contract", () => {
       expect(docs.toLowerCase()).toContain(term.toLowerCase());
     }
   });
+  it("publishes the same Ready guarantees without implying mandatory review or invisible local-work evidence", async () => {
+    const readme = await file("README.md"), rollout = await file("docs/ready-label-rollout.md");
+    const table = (text: string) => text.match(/\| At the evaluated snapshot \| Ready guarantees \| Ready does not guarantee \|\n(?:\|.*\n)+/)?.[0];
+    expect(table(readme)).toBeTruthy(); expect(table(readme)).toBe(table(rollout));
+    for (const text of [readme, rollout]) {
+      for (const term of ["unpushed local work", "GitHub cannot see", "skipped non-required job counts as passed for GitHub", "must-run package tests required", "Ready alone implies none", "later commits may invalidate", "merge permission"]) expect(text).toContain(term);
+    }
+    for (const path of [...guidance, "docs/ready-label-rollout.md"]) {
+      const text = (await file(path)).replace(/\s+/g, " ");
+      expect(text).toMatch(/with or without (?:review|approval)/);
+      expect(text).toContain("explicit rework");
+      expect(text).toMatch(/[Aa]ctive Review[^.]*survives pushes/);
+      expect(text).toMatch(/(?:before removing old|before deleting old)/);
+      expect(text).not.toMatch(/unlike plain (?:work|rework) Build|push retires obsolete active-review|older Review cannot survive|removal-only operation/);
+    }
+  });
   it("keeps display-name literals out of runtime scripts and default pruning separate", async () => {
     for (const path of ["scripts/repository-labels.mjs", "scripts/review-label-cleanup.mjs", "scripts/review-label-reconciliation.mjs", "scripts/review-label-sweep.mjs", "scripts/run-label-automation.mjs", "scripts/reference-labels.mjs", ".github/workflows/delivery.yml", ".github/workflows/review-labels.yml", ".github/workflows/reference-labels.yml"]) {
       const source = await file(path);

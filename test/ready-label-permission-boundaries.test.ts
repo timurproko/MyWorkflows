@@ -34,6 +34,9 @@ async function fixture(boundary?: keyof typeof boundaries, { protectedRepository
   const manifest = await loadBaseLabels();
   const ready = manifest.labels["merge-ready"].name;
   const labels = [ready, "unrelated"];
+  const events: any[] = [];
+  let serial = 100;
+  const record = (event: string, name: string) => events.push({ id: ++serial, event, created_at: "2026-12-03T10:00:00Z", actor: { login: "delivery[bot]" }, label: { name } });
   const pull = { number: 1, node_id: "PR_ID", state: "open", draft: false, merged: false, mergeable: true, changed_files: 1,
     head: { sha: replay.head, ref: "feature/work", repo: { full_name: repository } },
     base: { sha: "b".repeat(40), ref: "main", repo: { full_name: repository } }, body };
@@ -49,7 +52,8 @@ async function fixture(boundary?: keyof typeof boundaries, { protectedRepository
     if (path === "/pulls/1") return structuredClone(pull);
     if (path.includes("/labels?")) return labels.map(name => ({ name }));
     if (path.startsWith("/labels/")) return Object.values(manifest.labels).find(value => value.name === decodeURIComponent(path.slice("/labels/".length)));
-    if (["/events?", "/reviews?", "/comments?", "/statuses?"].some(part => path.includes(part))) return [];
+    if (path.includes("/events?")) return structuredClone(events);
+    if (["/reviews?", "/comments?", "/statuses?"].some(part => path.includes(part))) return [];
     if (path.includes("/check-runs?")) return { check_runs: structuredClone(checks) };
     if (path === `/actions/runs/${replay.ciRun.id}`) return structuredClone(replay.ciRun);
     if (path === `/actions/runs/${replay.ciRun.id}/attempts/1/jobs?per_page=100&page=1`) return structuredClone(replay.ciJobs);
@@ -72,14 +76,20 @@ async function fixture(boundary?: keyof typeof boundaries, { protectedRepository
     return response(route);
   });
   const writer = vi.fn(async (method: string, route: string, payload?: any) => {
+    // Cleanup-only PR identity/definition/assignment reads cannot certify Ready.
+    if (method === "GET" && route === `${prefix}/pulls/1`) return structuredClone(pull);
+    if (method === "GET" && route.startsWith(`${prefix}/labels/`)) return response(route);
     if (method === "GET" && route.startsWith(`${prefix}/issues/1/labels?`)) return labels.map(name => ({ name }));
     if (method === "DELETE" && route.startsWith(`${prefix}/issues/1/labels/`)) {
       if (cleanupDenied) throw Object.assign(new Error("App cleanup write denied"), { status: 403 });
       const name = decodeURIComponent(route.split("/labels/")[1]);
-      const index = labels.indexOf(name); if (index >= 0) labels.splice(index, 1);
+      const index = labels.indexOf(name); if (index >= 0) { labels.splice(index, 1); record("unlabeled", name); }
       return {};
     }
-    if (method === "POST" && route === `${prefix}/issues/1/labels`) { labels.push(...payload.labels); return {}; }
+    if (method === "POST" && route === `${prefix}/issues/1/labels`) {
+      for (const name of payload.labels) if (!labels.includes(name)) { labels.push(name); record("labeled", name); }
+      return {};
+    }
     throw new Error(`writer must not provide certification evidence: ${method} ${route}`);
   });
   const reconcile = () => reconcileReadyLabel({ repository, number: 1, manifest, api: writer, readApi: reader, botLogin: "delivery[bot]", appSlug: "delivery" });
@@ -102,11 +112,13 @@ describe("permission boundaries through the default delivery validator", () => {
   it.each(Object.keys(boundaries) as (keyof typeof boundaries)[])("keeps a denied %s read advisory with its exact request, not a red check", async boundary => {
     const f = await fixture(boundary), request = `${prefix}${boundaries[boundary]}`;
     expect(await f.reconcile()).toEqual({ disposition: "readiness-unavailable", reason: `readiness evidence unavailable: GET ${request} (HTTP 403); no Ready certification` });
-    expect(f.labels).toEqual(["unrelated"]);
-    expect(f.writer.mock.calls.every(([method, route]) => method !== "GET" || route.includes("/issues/1/labels?"))).toBe(true);
+    const manifest = await loadBaseLabels();
+    expect(f.labels).toEqual(["unrelated", manifest.labels["review-changes-needed"].name]);
+    expect(f.writer.mock.calls.every(([method, route]) => method !== "GET" || route.includes("/labels") || route.endsWith("/pulls/1"))).toBe(true);
+    expect(f.writer.mock.calls.some(([, route]) => /check-runs|actions\/runs|\/commits|\/files|\/trees/.test(route))).toBe(false);
     f.labels.push(f.ready);
     expect(await f.run()).toBe(0);
-    expect(f.labels).toEqual(["unrelated"]);
+    expect(f.labels).toEqual(["unrelated", manifest.labels["review-changes-needed"].name]);
     expect(f.report).toHaveBeenCalledWith(expect.stringContaining(`::notice::Readiness could not be decided`));
     expect(f.report).toHaveBeenCalledWith(expect.stringContaining(`GET ${request} (HTTP 403)`));
     expect(f.report.mock.calls.some(([line]) => line.includes("automation failed"))).toBe(false);

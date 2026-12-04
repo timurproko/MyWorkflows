@@ -116,47 +116,70 @@ export function nativeReviewState(reviews) {
   return [...latest.values()];
 }
 
+/** An assignment is not dated by another role's older history (or an alias).
+ * Missing/delayed adds and a last-visible removal are not evidence that a
+ * currently assigned Review/Build is obsolete. Do not remove it or certify Ready
+ * until its exact-name history can be reconciled with current assignments.
+ */
+export function hasUnreconciledReviewAssignment({ assigned, events, manifest }) {
+  const vetoNames = [...roleNames(manifest, "under-review"), ...roleNames(manifest, "review-changes-needed")];
+  return assigned.filter(name => vetoNames.includes(name)).some(name => {
+    const history = events.filter(value => ["labeled", "unlabeled"].includes(value.event) && value.label?.name === name);
+    return !history.length || history.some(value => !validOrder(value)) || history.sort(later).at(-1).event !== "labeled";
+  });
+}
+
 /** Resolve findings chronologically, independently of current approval coverage.
  * Native requests require the same reviewer's decisive resolution (native or Crew).
  * Any authorized native approval can resolve Crew's review -> Build verdict.
- * A later work push/Build/removal can revoke coverage, but cannot undo resolution.
+ * Pushes/removals can revoke coverage without resurrecting resolved findings.
+ * External rework Build after review/approval/Ready starts a NEW obligation;
+ * an initial Build or our own generated stage churn never creates one.
  */
 export function reviewBlockers({ events, reviews, manifest, botLogin }) {
   nativeReviewState(reviews); // Validate decisive native evidence before folding it.
   const timeline = [
     ...events.filter(validOrder).map(value => ({ ...value, source: "label" })),
     ...reviews.filter(value => !["PENDING", "COMMENTED"].includes(value.state)).map(value => ({ ...value, source: "review" })),
-  ].sort(later);
+  ].sort((a, b) => order(a)[0] - order(b)[0] || (a.source === b.source ? a.id - b.id : a.source === "review" ? -1 : 1));
+  // Same-second native evidence establishes the possible reviewed lifecycle
+  // BEFORE label events are folded. This is conservative, not an assertion of
+  // cross-endpoint ordering: an ambiguous first approval + Build is rework, and
+  // that same approval cannot resolve it. IDs order only their own endpoint.
   const nativeRequests = new Map();
-  let previous, previousAt, labelRequest, nativeApprovalAt;
+  let hasReviewOrReady = false, labelRequest;
   for (const value of timeline) {
     const at = order(value)[0];
     if (value.source === "review") {
       const actor = value.user.login;
-      if (value.state === "CHANGES_REQUESTED") nativeRequests.set(actor, value);
+      if (value.state === "CHANGES_REQUESTED") { nativeRequests.set(actor, value); hasReviewOrReady = true; }
       else if (value.state === "DISMISSED" || SHA.test(value.commit_id ?? "")) nativeRequests.delete(actor); // That reviewer's decisive resolution, never a comment.
       if (value.state === "APPROVED" && SHA.test(value.commit_id ?? "")) {
         // Unlike ids from one endpoint, review and issue-event ids cannot order
         // equal-second evidence safely: an ambiguous resolution fails closed.
         if (labelRequest && at > order(labelRequest)[0]) labelRequest = undefined;
-        nativeApprovalAt = at;
+        hasReviewOrReady = true;
       }
       continue;
     }
     if (value.event === "reopened") {
-      previous = previousAt = labelRequest = nativeApprovalAt = undefined;
+      hasReviewOrReady = false; labelRequest = undefined;
       continue;
     }
-    if (value.event !== "labeled" || value.actor?.login === botLogin) continue;
+    if (value.event !== "labeled") continue;
+    // Even unreviewed Ready establishes a lifecycle: an external Build after it
+    // is explicit rework, not the initial Build of a fresh delivery. Own Build
+    // compensation, however, cannot create a review requirement.
+    if (roleNames(manifest, "merge-ready").includes(value.label?.name)) { hasReviewOrReady = true; continue; }
+    if (value.actor?.login === botLogin) continue;
     const role = ["under-review", "review-approved", "review-changes-needed"].find(key => roleNames(manifest, key).includes(value.label?.name));
     if (!role) continue;
     if (role === "review-approved") {
       labelRequest = undefined;
       const request = nativeRequests.get(value.actor?.login);
       if (request && at > order(request)[0]) nativeRequests.delete(value.actor.login);
-    } else if (role === "review-changes-needed" && previous === "under-review"
-      && !(nativeApprovalAt > previousAt && nativeApprovalAt < at)) labelRequest = value;
-    previous = role; previousAt = at;
+    } else if (role === "review-changes-needed" && hasReviewOrReady) labelRequest = value;
+    if (role !== "review-changes-needed") hasReviewOrReady = true;
   }
   return { changesRequested: Boolean(labelRequest) || nativeRequests.size > 0 };
 }

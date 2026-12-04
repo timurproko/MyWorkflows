@@ -135,6 +135,14 @@ describe("latest managed review-label reconciliation", () => {
     expect(writes(source.api)).toHaveLength(3);
   });
 
+  it.each([review, rework])("readiness preliminary exclusivity preserves %s when nonempty history lacks its current add", async veto => {
+    const source = fake({ labels: [veto, approved, "keep"], events: [addition(approved, 1)] });
+    expect(await reconcile(source)).toMatchObject({ disposition: "awaiting-label-history" });
+    expect(source.assigned).toEqual([veto, approved, "keep"]); expect(writes(source.api)).toEqual([]);
+    source.events.push(addition(veto, 2));
+    expect(await reconcile(source)).toMatchObject({ kept: veto });
+    expect(source.assigned).toEqual([veto, "keep"]);
+  });
   it("uses stable manifest roles with arbitrary future names and ignores unrelated roles", async () => {
     const manifest = structuredClone(definitions);
     manifest.labels["under-review"].name = "Reading";
@@ -144,10 +152,11 @@ describe("latest managed review-label reconciliation", () => {
     expect(latestReviewAssignment(["Reading", "Revise"], [addition("Reading", 10), addition("Revise", 20), addition("Custom", 30)], manifest).name).toBe("Revise");
   });
 
-  it("treats a renamed assignment with no exact-name addition as oldest, without borrowing alias history", async () => {
+  it("does not borrow alias history to erase a renamed but undated Review veto", async () => {
     const source = fake({ events: [addition(previous, 30), addition(rework, 20)] });
-    expect((await reconcile(source)).kept).toBe(rework);
-    expect(source.assigned).toEqual([rework, "keep"]);
+    expect((await reconcile(source)).disposition).toBe("awaiting-label-history");
+    expect(source.assigned).toEqual([review, rework, "keep"]);
+    expect(writes(source.api)).toEqual([]);
   });
 
   it.each([review, previous])("ranks only the assigned spelling's labeled events after a rename cycle to %s", async assignedName => {
@@ -173,8 +182,10 @@ describe("latest managed review-label reconciliation", () => {
     const events = [addition(review, 5), addition(rework, 8), addition(review, 10), addition(review, 11, undefined, "unlabeled"),
       addition(previous, 12, undefined, "unlabeled"), { event: "unlabeled", label: null, id: null, created_at: "invalid" }];
     const source = fake({ events });
-    expect((await reconcile(source)).kept).toBe(review);
-    expect(source.assigned).toEqual([review, "keep"]);
+    expect(latestReviewAssignment([review, rework], events, definitions).name).toBe(review); // Removals do not rank survivors.
+    expect((await reconcile(source)).disposition).toBe("awaiting-label-history"); // But a removed-yet-assigned veto is inconsistent.
+    expect(source.assigned).toEqual([review, rework, "keep"]);
+    expect(writes(source.api)).toEqual([]);
   });
 
   it("fails closed with no writes and a warning when two assigned names lack labeled history", async () => {
@@ -221,13 +232,13 @@ describe("latest managed review-label reconciliation", () => {
     expect(writes(source.api)).toHaveLength(2);
   });
 
-  it.each([{ missing: review, known: rework }, { missing: rework, known: review }])("treats one missing addition as oldest: $missing", async ({ missing, known }) => {
+  it.each([{ missing: review, known: rework }, { missing: rework, known: review }])("ranks one missing addition oldest but defers deleting an undated veto: $missing", async ({ missing, known }) => {
     const source = fake({ labels: [missing, known, "keep"], events: [addition(known, 1), addition(missing, 20, undefined, "unlabeled")] });
     expect(latestReviewAssignment([missing, known], source.events, definitions)).toMatchObject({ name: known, id: 1 });
-    expect((await reconcile(source)).kept).toBe(known);
-    expect(source.assigned).toEqual([known, "keep"]);
-    expect((await reconcile(source)).disposition).toBe("unchanged");
-    expect(writes(source.api)).toHaveLength(1);
+    expect((await reconcile(source)).disposition).toBe("awaiting-label-history");
+    expect(source.assigned).toEqual([missing, known, "keep"]);
+    expect((await reconcile(source)).disposition).toBe("awaiting-label-history");
+    expect(writes(source.api)).toHaveLength(0);
   });
 
   it("converges and stays idempotent for every subset and possible winner of eight managed names", async () => {

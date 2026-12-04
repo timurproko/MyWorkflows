@@ -58,7 +58,8 @@ export async function runLabelAutomation({ environment = process.env, api = labe
     const candidates = await readinessCandidates({ repository, eventName: environment.GITHUB_EVENT_NAME, event, api: readApi, includeChangedHeads: liveState });
     const number = Number(environment.READINESS_PR_NUMBER);
     if (!candidates.includes(number)) throw new Error("readiness PR is not associated with this trusted event head");
-    // Existing exclusivity remains the first operation on an external addition.
+    // Do not let preliminary exclusivity erase a veto whose add is still
+    // missing from history before readiness gets the chance to defer it.
     if (event.action === "labeled") await reconcileReviewLabels({ repository, event, api, manifest });
     const result = await reconcileReadyLabel({ repository, number, event, api, readApi, manifest,
       botLogin, appSlug: environment.LABELS_APP_SLUG, enabled: environment.DELIVERY_LABELS_ENABLED,

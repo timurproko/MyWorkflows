@@ -36,6 +36,8 @@ async function snapshot(source: typeof timelines.xrbuild | typeof timelines.herd
   const name = (raw: string) => manifest.labels[roles[raw]].name;
   const events = source.events.filter(event => event.created_at <= cutoff).map(event => ({ ...event, label: { name: name(event.label.name) } }));
   const labels = initial.map(name), comments: any[] = [];
+  let serial = Math.max(...events.map(value => value.id)) + 100;
+  const record = (event: string, label: string) => events.push({ id: ++serial, event, created_at: cutoff, actor: { login: "openspec-ci[bot]" }, label: { name: label } });
   const pull = { number: source.number, node_id: "PR_FIXTURE", state: "open", draft: false, merged: false, mergeable: true,
     updated_at: cutoff, head: { sha: source.approvedHead, repo: { full_name: source.repository } },
     base: { ref: "main", sha: lineage.base, repo: { full_name: source.repository } }, body: `\`\`\`openspec-implementation\n${JSON.stringify({ version: 3, change: lineage.change, archive: lineage.archive })}\n\`\`\`` };
@@ -61,8 +63,11 @@ async function snapshot(source: typeof timelines.xrbuild | typeof timelines.herd
       return ancestry.get(path);
     }
     if (method === "POST" && path.endsWith("/comments")) { comments.push({ user: { type: "Bot", login: "openspec-ci[bot]" }, ...body }); return {}; }
-    if (method === "DELETE") { const label = decodeURIComponent(path.split("/labels/")[1]); labels.splice(labels.indexOf(label), 1); return {}; }
-    if (method === "POST" && path.endsWith("/labels")) { labels.push(...body.labels); return {}; }
+    if (method === "DELETE") { const label = decodeURIComponent(path.split("/labels/")[1]); labels.splice(labels.indexOf(label), 1); record("unlabeled", label); return {}; }
+    if (method === "POST" && path.endsWith("/labels")) {
+      for (const label of body.labels) if (!labels.includes(label)) { labels.push(label); record("labeled", label); }
+      return {};
+    }
     throw new Error(`unexpected ${method} ${path}`);
   });
   const options = { repository: source.repository, number: source.number, api, manifest, botLogin: "openspec-ci[bot]", appSlug: "openspec-ci", cleanMerge: ancestry.cleanMerge,
