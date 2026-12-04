@@ -1,7 +1,7 @@
 # Delivery labels
 
 For green Ready, the approval-evidence model, exact caller YAML for every adopter and pre-adoption behavior,
-see [Ready rollout](ready-label-rollout.md). Ready is complete delivery plus successful required CI, with or without review; lime Approved is covered approval while readiness conditions remain unmet. Positively zero required contexts instead require completed success/skipped latest head checks, success-only latest legacy statuses and at least one verified successful non-evaluator GitHub Actions workflow check. Empty, skipped-only, status-only and evaluator-only evidence never qualifies; only the provenance-verified running evaluator check is excluded. Unknown protection or producer evidence never grants Ready, and protected required checks remain success-only. The same guide documents queued approval-capture deferral, Review precedence, exact App restoration coverage and full-run recomputation without a push. This page retains the definition/reference/cleanup contracts.
+see [Ready rollout](ready-label-rollout.md). Ready is complete delivery plus GitHub's protected merge-state decision, with or without review; lime Approved is covered approval while readiness conditions remain unmet. Protected CLEAN/HAS_HOOKS qualifies, advisory-only proven non-required UNSTABLE may qualify, and UNKNOWN retries; no competing protected latest-attempt selection remains. Positively zero required contexts instead require completed success/skipped latest head checks, success-only latest legacy statuses and at least one verified successful non-evaluator GitHub Actions workflow check. Empty, skipped-only, status-only and evaluator-only evidence never qualifies; only the provenance-verified running evaluator check is excluded. Unknown protection or producer evidence never grants Ready; protected required satisfaction is GitHub's decision. The same guide documents queued approval-capture deferral, Review precedence, exact App restoration coverage and full-run recomputation without a push. This page retains the definition/reference/cleanup contracts.
 
 ## Published palette and stable keys
 
@@ -241,16 +241,15 @@ supersedes the earlier role-wide rename-history policy. Preserve the winning cur
 every other assigned managed name, including aliases of the winner's own role. Fresh reads before each DELETE allow
 one run to converge to a single survivor; re-runs are idempotent. Never replace the entire label set or change definitions.
 
-The dedicated per-repository/PR `delivery-review-label-reconciliation` concurrency group uses `queue: max` and
-`cancel-in-progress: false` as the assignment-write mutex shared with delivery readiness and closed-event cleanup.
-Before expensive setup, obsolete wake-ups retire successfully when a positively proven newer pending same-PR
-writer can evaluate current state; unknown or denied scheduling evidence takes the normal evaluation path.
-Physical lightweight jobs still drain through the queue; this is logical expensive-work coalescing, not native
-one-slot replacement. Successful supersession avoids canceled differently named advisory checks stranding
-zero-context readiness; every other latest advisory check remains a gate. Immutable external approval and push
-facts are captured before coalescing in a distinct event-preserving lane, so a unique approval webhook is never
-intentionally discarded. Changed snapshots get up to three fresh evaluations, then a visible failure rather
-than silent final-event consumption. Fresh history and current state, not queue arrival, determine the result.
+The dedicated per-repository/PR `delivery-review-label-reconciliation` group now uses the native single pending
+slot and `cancel-in-progress: false`, not a FIFO max queue. Running evaluation finishes; a newer pending wake-up
+replaces an older pending one. Every survivor reads current PR/review/delivery/GitHub state, independently of
+original event or discovery order. Immutable external approval and push facts are captured first in a distinct
+event-preserving lane; unique approval webhooks are not deliberately discarded. Delivery's old readiness job is
+capture-only, and closure recovery has its own closure-only group, so neither cancels differently named open-PR
+advisory checks. The zero-context current-evaluator-only exclusion is unchanged; every other latest advisory
+check still gates that fallback. Changed snapshots get up to three fresh evaluations; lazy GitHub UNKNOWN gets
+short bounded retries, then no Ready certification. Fresh state, not queue arrival, determines the result.
 
 The configured delivery App's own **open-PR** assignment events fail job-level `if` guards before discovery,
 runner allocation or matrix/concurrency admission, even for installed callers lacking the new caller guard.
@@ -261,8 +260,9 @@ still get cleanup. When Ready is added, its own webhook creates no queued/pendin
 only immediately skipped advisory entries (or a skipped caller). With otherwise-complete CI, the checks list
 stays settled, not “some non-required checks are still in progress” because of the App's own label churn.
 
-Use the narrower caller with workflow-run `[in_progress, completed]`, external `check_run` and legacy `status`;
-requested/suite ingress is redundant. Pending reruns still clear Ready; completed-only subscriptions would not.
+Use the minimal caller with workflow-run `[completed]` only, PR lifecycle/body/draft/head, submitted/dismissed
+reviews and human/other-bot label changes. Remove requested/in_progress, check_run/check_suite/status; same-head
+pending reruns alone intentionally do not wake the evaluator. Delivery no longer runs a competing stage writer.
 See [exact seven-consumer changes and before/after lifecycle counts](ready-label-rollout.md#fan-out-own-writes-and-exact-seven-consumer-update).
 No consumer edit, permission increase, App reinstall, settings/declaration change or live policy apply occurs here.
 The workflow must not filter out closed webhook PRs: a late label addition needs cleanup even after the close job.

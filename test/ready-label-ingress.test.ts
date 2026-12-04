@@ -55,7 +55,9 @@ describe("own-label events never allocate a runner or queue a PR-head check", ()
     expect(enabled(discover, context("requested", { event_name: "workflow_run" }))).toBe(false);
     expect(enabled(discover, context("completed", { event_name: "check_suite" }))).toBe(false);
     expect(enabled(discover, context("completed", { event_name: "workflow_run" }))).toBe(true);
-    expect(enabled(discover, context("in_progress", { event_name: "workflow_run" }))).toBe(true);
+    expect(enabled(discover, context("in_progress", { event_name: "workflow_run" }))).toBe(false);
+    expect(enabled(discover, context("completed", { event_name: "check_run" }))).toBe(false);
+    expect(enabled(discover, context("success", { event_name: "status" }))).toBe(false);
     for (const value of ["false", "FALSE"]) {
       // GitHub string comparisons are case-insensitive; model that here.
       expect(enabled(discover, context("edited", { vars: { DELIVERY_LABELS_ENABLED: value.toLowerCase() } }))).toBe(false);

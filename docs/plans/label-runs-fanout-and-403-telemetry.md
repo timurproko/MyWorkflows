@@ -34,7 +34,7 @@ Ready requires an open non-draft same-repository/default-target PR, complete del
 
 ### Exact caller updates (recommendations; no external edits)
 
-For each row, edit only `.github/workflows/review-labels.yml`: set `on.workflow_run.types: [completed]`; delete `on.check_run`, `on.check_suite` and `on.status`; add the `jobs.review-labels.if` own-App guard from the template. Preserve all remaining PR/review events, read permissions, secrets and the exact producer list below. Do not add caller-level concurrency. Moving-main installed callers remain valid and shared guards filter their redundant ingress immediately. Pinned installations align reusable `uses` and `tools_ref` together.
+For each row, edit only `.github/workflows/review-labels.yml`: set `on.workflow_run.types: [completed]`; delete `on.check_run`, `on.check_suite` and `on.status`; add `opened` to PR types if absent; add the `jobs.review-labels.if` own-App guard from the template. Preserve all remaining PR/review events, read permissions, secrets and the exact producer list below. Do not add caller-level concurrency. Moving-main installed callers remain valid and shared guards filter their redundant ingress immediately. Pinned installations align reusable `uses` and `tools_ref` together.
 
 | Repository | Preserve `on.workflow_run.workflows` |
 | --- | --- |

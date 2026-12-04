@@ -23,8 +23,8 @@ jobs:
     # runs before runner allocation, checkout, discovery or concurrency admission.
     if: >-
       vars.DELIVERY_LABELS_ENABLED != 'false'
-      && !(github.event_name == 'workflow_run' && github.event.action == 'requested')
-      && github.event_name != 'check_suite'
+      && !(github.event_name == 'workflow_run' && github.event.action != 'completed')
+      && github.event_name != 'check_suite' && github.event_name != 'check_run' && github.event_name != 'status'
       && !(github.event_name == 'pull_request_target'
         && (github.event.action == 'labeled' || github.event.action == 'unlabeled')
         && github.event.pull_request.state == 'open'

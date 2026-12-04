@@ -9,9 +9,9 @@ export async function readinessCandidates({ repository, eventName, event, api = 
   if (enabled?.toLowerCase() === "false") return [];
   validateRepository(repository);
   if (!READY_EVENTS.includes(eventName) || event.repository?.full_name !== repository) throw new Error("untrusted readiness event");
-  // Legacy expanded callers remain accepted, but these transitions add no new
-  // decision input beyond check_run/status and workflow in_progress/completed.
-  if (eventName === "check_suite" || eventName === "workflow_run" && event.action === "requested") return [];
+  // Legacy expanded callers remain accepted. The revised GitHub-owned policy
+  // wakes only on subscribed workflow completion, not individual check/pending churn.
+  if (["check_run", "check_suite", "status"].includes(eventName) || eventName === "workflow_run" && event.action !== "completed") return [];
   if (["pull_request_target", "pull_request_review"].includes(eventName)) {
     if (eventName === "pull_request_target" && !READY_PR_ACTIONS.includes(event.action)
       || eventName === "pull_request_review" && !["submitted", "dismissed"].includes(event.action)) return [];
@@ -20,16 +20,11 @@ export async function readinessCandidates({ repository, eventName, event, api = 
       || !SHA.test(pull.head?.sha ?? "")) throw new Error("invalid readiness event PR");
     return [pull.number];
   }
-  let sha;
-  if (eventName === "workflow_run") {
-    const run = event.workflow_run;
-    // Explicit caller workflow names exclude our own completions at subscription
-    // time. Defence in depth for a caller that accidentally subscribes too broadly.
-    if (/\/(?:self-)?review-labels\.ya?ml(?:@|$)/.test(run?.path ?? "")) return [];
-    if (!["in_progress", "completed"].includes(event.action) || run?.head_repository?.full_name !== repository) return [];
-    sha = run.head_sha;
-  } else if (eventName === "status") sha = event.sha;
-  else sha = event[eventName]?.head_sha;
+  const run = event.workflow_run;
+  // Defence in depth for a caller that accidentally subscribes too broadly.
+  if (/\/(?:self-)?review-labels\.ya?ml(?:@|$)/.test(run?.path ?? "")) return [];
+  if (run?.head_repository?.full_name !== repository) return [];
+  const sha = run.head_sha;
   if (!SHA.test(sha ?? "")) throw new Error("invalid readiness check head");
   const numbers = new Set();
   for (let page = 1; page <= 30; page++) {

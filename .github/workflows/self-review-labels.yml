@@ -2,15 +2,12 @@ name: Review labels (this repository)
 
 on:
   pull_request_target:
-    types: [labeled, unlabeled, synchronize, edited, converted_to_draft, ready_for_review, reopened, closed]
+    types: [opened, labeled, unlabeled, synchronize, edited, converted_to_draft, ready_for_review, reopened, closed]
   pull_request_review:
     types: [submitted, dismissed]
   workflow_run:
     workflows: [Test, Delivery (this repository)]
-    types: [in_progress, completed]
-  check_run:
-    types: [created, completed, rerequested]
-  status:
+    types: [completed]
 
 permissions:
   contents: read

@@ -120,12 +120,12 @@ describe("label workflow and required-check namespaces", () => {
   it("ships an expanded advisory caller and trusted local self-caller without completion recursion", async () => {
     const template = await read("templates/review-labels-caller.yml");
     const own = await read(".github/workflows/self-review-labels.yml");
-    expect(template.on.pull_request_target.types).toEqual(["labeled", "unlabeled", "synchronize", "edited", "converted_to_draft", "ready_for_review", "reopened", "closed"]);
+    expect(template.on.pull_request_target.types).toEqual(["opened", "labeled", "unlabeled", "synchronize", "edited", "converted_to_draft", "ready_for_review", "reopened", "closed"]);
     expect(template.on.pull_request_review.types).toEqual(["submitted", "dismissed"]);
-    expect(template.on.workflow_run).toEqual({ workflows: ["CI", "Delivery"], types: ["in_progress", "completed"] });
-    expect(template.on).toHaveProperty("check_run");
+    expect(template.on.workflow_run).toEqual({ workflows: ["CI", "Delivery"], types: ["completed"] });
+    expect(template.on).not.toHaveProperty("check_run");
     expect(template.on).not.toHaveProperty("check_suite");
-    expect(template.on).toHaveProperty("status");
+    expect(template.on).not.toHaveProperty("status");
     expect(template.permissions).toEqual({ contents: "read", "pull-requests": "read", actions: "read", checks: "read", statuses: "read" });
     expect(Object.keys(template.jobs)).toEqual(["review-labels"]);
     expect(template.jobs["review-labels"].uses).toBe("timurproko/MyWorkflows/.github/workflows/review-labels.yml@main");
