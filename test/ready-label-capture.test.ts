@@ -34,7 +34,7 @@ describe("immutable capture unavailable is advisory, not a failed App write", ()
     expect(await f.command()).toMatchObject({ disposition: "capture-unavailable" });
     expect(f.report.mock.calls.flat().join("\n")).toContain("::notice::Readiness evidence capture unavailable");
     expect(f.report.mock.calls.flat().join("\n")).toContain("no unique actor/label event at pull_request.updated_at");
-    expect(f.output).not.toHaveBeenCalled(); // no admission to the coalescing writer queue
+    expect(f.output).toHaveBeenCalledWith("cleanup=true\n"); // never normal writer admission
     expect(f.api.mock.calls.every(([method]) => method === "GET")).toBe(true);
     expect(f.comments).toEqual([]);
     const manifest = await loadBaseLabels();
@@ -55,7 +55,7 @@ describe("immutable capture unavailable is advisory, not a failed App write", ()
     if (status) expect(notice).toContain(`HTTP ${status}`);
     expect(notice).toContain("x-github-request-id=ABC:123");
     expect(notice).not.toMatch(/never-log-me|secret API body|::warning::/);
-    expect(f.output).not.toHaveBeenCalled();
+    expect(f.output).toHaveBeenCalledWith("cleanup=true\n");
   });
   it("reports malformed successful read responses by their trusted route, not their body", async () => {
     const f = fixture();
@@ -68,7 +68,7 @@ describe("immutable capture unavailable is advisory, not a failed App write", ()
     const f = fixture();
     const result = await captureCommand(environment, { api: async () => page, event: f.event, output: f.output, report: f.report });
     expect(result).toMatchObject({ disposition: "capture-unavailable", reason: expect.stringContaining("invalid capture events pagination") });
-    expect(f.output).not.toHaveBeenCalled();
+    expect(f.output).toHaveBeenCalledWith("cleanup=true\n");
   });
   it("an exact immutable match still captures once and admits the writer", async () => {
     const f = fixture(); f.event.pull_request.updated_at = replay.events.at(-1)!.created_at;

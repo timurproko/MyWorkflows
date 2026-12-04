@@ -26,13 +26,15 @@ export async function captureCommand(environment = process.env, { report = conso
   output = async value => { if (environment.GITHUB_OUTPUT) await appendFile(environment.GITHUB_OUTPUT, value); }, ...options } = {}) {
   try {
     const result = await captureMain(environment, { ...options, report });
-    // Do not admit this event to the replaceable writer queue when its immutable
-    // source was unavailable. A successful advisory exit is not capture success.
+    // Only successful source capture permits normal readiness evaluation.
     await output("ok=true\n");
     return result;
   } catch (error) {
     if (!(error instanceof CaptureEvidenceUnavailable)) throw error;
     report(`::notice::Readiness evidence capture unavailable; ${error.message}; source evidence was not discarded as superseded.`);
+    // Route only cleanup through the existing serialized writer. Never emit ok:
+    // unavailable source facts cannot authorize normal readiness evaluation.
+    await output("cleanup=true\n");
     return { disposition: "capture-unavailable", reason: error.message };
   }
 }

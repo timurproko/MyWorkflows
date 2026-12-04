@@ -69,6 +69,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       ok: ${{ steps.persist.outputs.ok }}
+      cleanup: ${{ steps.persist.outputs.cleanup }}
     concurrency:
       group: delivery-review-evidence-${{ github.repository }}-${{ github.event.pull_request.number }}
       queue: max
@@ -97,7 +98,7 @@ jobs:
           READINESS_READ_TOKEN: ${{ github.token }}
           READINESS_PR_NUMBER: ${{ github.event.pull_request.number }}
           DELIVERY_LABELS_ENABLED: ${{ vars.DELIVERY_LABELS_ENABLED }}
-        # The CLI emits ok only after capture, never on an unavailable advisory read.
+        # Unavailable capture emits cleanup, never ok; the writer may only remove Ready.
         run: node scripts/capture-ready-labels.mjs
 
   review-label-reconciliation:
@@ -105,7 +106,7 @@ jobs:
     needs: [discover, capture]
     if: >-
       always() && !cancelled() && needs.discover.result == 'success'
-      && (needs.capture.outputs.ok == 'true' || needs.capture.result == 'skipped')
+      && (needs.capture.outputs.ok == 'true' || needs.capture.outputs.cleanup == 'true' || needs.capture.result == 'skipped')
       && needs.discover.outputs.numbers != '' && needs.discover.outputs.numbers != '[]'
       && !(github.event_name == 'pull_request_target'
         && (github.event.action == 'labeled' || github.event.action == 'unlabeled')
@@ -156,5 +157,6 @@ jobs:
           DELIVERY_LABELS_ENABLED: ${{ vars.DELIVERY_LABELS_ENABLED }}
           READINESS_PR_NUMBER: ${{ matrix.pr }}
           READINESS_LIVE_STATE: 'true'
+          READINESS_CLEANUP_ONLY: ${{ needs.capture.outputs.cleanup == 'true' }}
           LABELS_OPERATION: ready
         run: node scripts/run-label-automation.mjs
