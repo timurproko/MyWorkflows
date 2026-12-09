@@ -163,22 +163,26 @@ function purposeSection(text) {
 }
 
 // The pinned archive writes this Purpose into a new main spec whose delta has none (strict validation rejects it).
-const PLACEHOLDER_PURPOSE = /^TBD - created by archiving change .*\. Update Purpose after archive\.$/s;
+// A test compares it with the pinned tool's own skeleton, so a wording change in an OpenSpec update fails loudly.
+const PLACEHOLDER_PREFIX = "TBD - created by archiving change ";
+const PLACEHOLDER_SUFFIX = ". Update Purpose after archive.";
+export const placeholderPurpose = change => `${PLACEHOLDER_PREFIX}${change}${PLACEHOLDER_SUFFIX}`;
+const anyPlaceholder = body => body.startsWith(PLACEHOLDER_PREFIX) && body.endsWith(PLACEHOLDER_SUFFIX);
 
 /**
  * Re-finalization rebuilds a new capability's main spec from its delta. When the delta has no `## Purpose`, the
  * archive writes the placeholder; keep the Purpose the author already wrote in the head's main spec instead.
  */
-async function keepAuthoredPurposes(sandbox, before, targetSpecs, capabilities) {
+async function keepAuthoredPurposes(sandbox, change, before, targetSpecs, capabilities) {
   for (const capability of capabilities) {
     const path = `${CANONICAL_SPECS}${capability}/spec.md`;
     const previous = before.get(path)?.toString();
     if (targetSpecs.has(path) || previous === undefined) continue;
     const authored = purposeSection(previous);
-    if (!authored?.body || PLACEHOLDER_PURPOSE.test(authored.body)) continue;
+    if (!authored?.body || anyPlaceholder(authored.body)) continue;
     const generated = await readFile(join(sandbox, path), "utf8").catch(error => { if (error.code === "ENOENT") return null; throw error; });
     const placeholder = generated === null ? null : purposeSection(generated);
-    if (!placeholder || !PLACEHOLDER_PURPOSE.test(placeholder.body)) continue;
+    if (placeholder?.body !== placeholderPurpose(change)) continue;
     await writeFile(join(sandbox, path), `${generated.slice(0, placeholder.start)}\n\n${authored.body}\n\n${generated.slice(placeholder.end)}`);
   }
 }
@@ -244,7 +248,7 @@ export async function prepareSinglePrDelivery({ root, change, repository, source
     if (created.length !== 1) throw archiveFailure("archive-move");
     const actual = `openspec/changes/archive/${created[0]}/`;
     if (actual !== paths.archive) await rename(join(sandbox, actual), join(sandbox, paths.archive));
-    if (refinalize) await keepAuthoredPurposes(sandbox, before, targetSpecs, capabilities);
+    if (refinalize) await keepAuthoredPurposes(sandbox, change, before, targetSpecs, capabilities);
     const staged = await collect(sandbox);
     const archiveEntries = artifactEntries(staged, paths.archive);
     const tasksBytes = staged.get(`${paths.archive}tasks.md`);

@@ -3,7 +3,9 @@ import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { prepareSinglePrDelivery, replaceImplementationMetadata } from "../scripts/openspec-delivery-finalization.mjs";
+import { placeholderPurpose, prepareSinglePrDelivery, replaceImplementationMetadata } from "../scripts/openspec-delivery-finalization.mjs";
+// The pinned tool's own skeleton builder (not a package export); used only to pin the placeholder wording.
+import { buildSpecSkeleton } from "../node_modules/@fission-ai/openspec/dist/core/specs-apply.js";
 import { parseConditionalAcceptance } from "../scripts/openspec-delivery-policy.mjs";
 import { inspectVersion3DeliverySnapshot, validateVersion3Candidate } from "../scripts/openspec-archive-github.mjs";
 import { parseImplementation } from "../scripts/openspec-archive-policy.mjs";
@@ -177,7 +179,9 @@ describe("in-branch OpenSpec delivery finalization", () => {
     await prepareSinglePrDelivery({ ...options, write: true });
     const finalBody = await readFile(bodyPath, "utf8");
     const main = join(root, "openspec/specs/accounts/spec.md");
-    const placeholder = "TBD - created by archiving change example. Update Purpose after archive.";
+    const placeholder = placeholderPurpose("example");
+    // Guard against a silent wording change in a later OpenSpec pin: the keep step matches the tool's exact text.
+    expect(buildSpecSkeleton("accounts", "example")).toContain(`## Purpose\n\n${placeholder}\n\n## Requirements`);
     expect(await readFile(main, "utf8")).toContain(placeholder);
 
     // Without an authored Purpose a re-finalization keeps the archive's own output.
