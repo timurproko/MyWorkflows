@@ -48,6 +48,7 @@ describe("OpenSpec skills", () => {
     expect(normalized).toContain('including dotfiles');
     expect(normalized).toContain('rejects missing files, ignored artifacts and a partially staged plan');
     expect(normalized).toContain('500 characters');
+    expect(normalized).toContain("A new capability's `## Purpose` belongs in its delta spec, `openspec/changes/<change>/specs/<capability>/spec.md`");
     expect(normalized).toContain('Never use the bare global command for validation');
     expect(normalized).not.toMatch(/(?<!delivery )openspec (?:validate|status)\b/);
   });
@@ -63,6 +64,9 @@ describe("OpenSpec skills", () => {
       expect(text).toContain('delivery check-body');
       expect(text).toMatch(/(?:Never|never)[\s\S]{0,100}global/);
     }
+    const skill = await readFile('skills/change-delivery/SKILL.md', 'utf8');
+    expect(skill).toContain("A new capability's `## Purpose` belongs in its delta spec, `openspec/changes/<change>/specs/<capability>/spec.md`");
+    expect(skill).toContain('Re-finalization keeps a Purpose already written in that new main spec.');
   });
 
   it("refreshes old generated skills at the unchanged manifest pin and updates their installed links", async () => {
@@ -79,7 +83,7 @@ describe("OpenSpec skills", () => {
     await writeFile(join(root, '.generated', 'openspec-version'), `${pinned}\ndelivery-guidance-v1\n`);
     expect(await installOpenspecSkills({ home, root, generate })).toContain(`generated 1 OpenSpec ${pinned} skills`);
     expect(await readFile(linked, 'utf8')).toContain('delivery openspec validate example --strict');
-    expect(await readFile(join(root, '.generated', 'openspec-version'), 'utf8')).toContain('delivery-guidance-v2');
+    expect(await readFile(join(root, '.generated', 'openspec-version'), 'utf8')).toContain('delivery-guidance-v3');
   });
 
   it("generates the pinned version once, withholds the skills the bot owns, and links the rest for every agent", async () => {

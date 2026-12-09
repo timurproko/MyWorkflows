@@ -3,7 +3,9 @@ import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { prepareSinglePrDelivery, replaceImplementationMetadata } from "../scripts/openspec-delivery-finalization.mjs";
+import { placeholderPurpose, prepareSinglePrDelivery, replaceImplementationMetadata } from "../scripts/openspec-delivery-finalization.mjs";
+// The pinned tool's own skeleton builder (not a package export); used only to pin the placeholder wording.
+import { buildSpecSkeleton } from "../node_modules/@fission-ai/openspec/dist/core/specs-apply.js";
 import { parseConditionalAcceptance } from "../scripts/openspec-delivery-policy.mjs";
 import { inspectVersion3DeliverySnapshot, validateVersion3Candidate } from "../scripts/openspec-archive-github.mjs";
 import { parseImplementation } from "../scripts/openspec-archive-policy.mjs";
@@ -162,6 +164,45 @@ describe("in-branch OpenSpec delivery finalization", () => {
     expect(parseConditionalAcceptance(await readFile(join(root, archive, "acceptance.md"), "utf8")).specBaseSha).toBe("b".repeat(40));
     expect(await prepareSinglePrDelivery({ ...options, body: finalBody, specBaseSha: "b".repeat(40), targetSpecs: advanced }))
       .toMatchObject({ disposition: "already-finalized" });
+  }, 60_000);
+
+  it("keeps a new capability's authored main-spec Purpose when re-finalizing a delta without one (xrbuild #152)", async () => {
+    const root = await fixture();
+    const delta = `## ADDED Requirements\n\n${requirement("publish accounts").replace("Example behavior", "Account publishing")}`;
+    await mkdir(join(root, "openspec/changes/example/specs/accounts"), { recursive: true });
+    await writeFile(join(root, "openspec/changes/example/specs/accounts/spec.md"), delta);
+    const bodyPath = join(root, "body.md");
+    await writeFile(bodyPath, body());
+    const options = { root, change: "example", repository: "owner/repo", sourcePr: 42, body: body(), specBaseSha: "a".repeat(40),
+      date: "2026-09-15", bodyPath, toolRoot: resolve("node_modules/@fission-ai/openspec"),
+      targetSpecs: new Map([["openspec/specs/example/spec.md", Buffer.from(spec(requirement("preserve existing behavior")))]]) };
+    await prepareSinglePrDelivery({ ...options, write: true });
+    const finalBody = await readFile(bodyPath, "utf8");
+    const main = join(root, "openspec/specs/accounts/spec.md");
+    const placeholder = placeholderPurpose("example");
+    // Guard against a silent wording change in a later OpenSpec pin: the keep step matches the tool's exact text.
+    expect(buildSpecSkeleton("accounts", "example")).toContain(`## Purpose\n\n${placeholder}\n\n## Requirements`);
+    expect(await readFile(main, "utf8")).toContain(placeholder);
+
+    // Without an authored Purpose a re-finalization keeps the archive's own output.
+    const archive = "openspec/changes/archive/2026-09-15-example/";
+    const tasksPath = join(root, archive, "tasks.md");
+    await writeFile(tasksPath, `${await readFile(tasksPath, "utf8")}- [x] 1.2 Repair the example after validation.\n`);
+    const untouched = await prepareSinglePrDelivery({ ...options, body: finalBody, write: true });
+    expect(untouched.disposition).toBe("refinalized");
+    expect(await readFile(main, "utf8")).toContain(placeholder);
+
+    // The author writes the Purpose into the synced main spec, which invalidates the recorded spec digest.
+    const purpose = "Accounts that publish as the signed-in person, with sign-in and sign-out in the panel.";
+    await writeFile(main, (await readFile(main, "utf8")).replace(placeholder, purpose));
+    const authored = await readFile(main);
+    await expect(prepareSinglePrDelivery({ ...options, body: finalBody, targetSpecs: null })).rejects.toHaveProperty("archiveCode");
+    const repaired = await prepareSinglePrDelivery({ ...options, body: finalBody, write: true });
+    expect(repaired.disposition).toBe("refinalized");
+    expect(repaired.changes.map(change => change.filename)).toEqual([`${archive}acceptance.md`]);
+    expect(await readFile(main)).toEqual(authored);
+    expect(await readFile(join(root, archive, "specs/accounts/spec.md"), "utf8")).toBe(delta);
+    expect(await prepareSinglePrDelivery({ ...options, body: finalBody })).toMatchObject({ disposition: "already-finalized", changes: [] });
   }, 60_000);
 
   it("finalizes a change that retires a capability and verifies it again without that spec", async () => {
