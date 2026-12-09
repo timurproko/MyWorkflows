@@ -122,7 +122,9 @@ jobs:
     timeout-minutes: 10
     concurrency:
       group: delivery-review-label-reconciliation-${{ github.repository }}-${{ matrix.pr }}
-      # One running writer finishes; only the newest pending wake-up survives.
+      # One running writer finishes; wake-ups queue instead of being cancelled (a red check),
+      # and a queued wake-up yields successfully while a newer one for the same PR waits.
+      queue: max
       cancel-in-progress: false
     env:
       DELIVERY_BASE_BRANCH: ${{ github.event.repository.default_branch }}
@@ -137,11 +139,19 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
+      - name: Yield to a newer queued wake-up for this PR
+        id: yield
+        env:
+          GH_TOKEN: ${{ github.token }}
+          READINESS_PR_NUMBER: ${{ matrix.pr }}
+          DELIVERY_LABELS_ENABLED: ${{ vars.DELIVERY_LABELS_ENABLED }}
+        run: node scripts/review-label-supersession.mjs
       - name: Install trusted validation dependencies without hooks
+        if: steps.yield.outputs.superseded != 'true'
         run: npm ci --ignore-scripts --omit=dev
       - name: Mint a separate reconciliation App token unless opted out
         id: review-labels-app
-        if: vars.DELIVERY_LABELS_ENABLED != 'false'
+        if: vars.DELIVERY_LABELS_ENABLED != 'false' && steps.yield.outputs.superseded != 'true'
         continue-on-error: true
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -149,6 +159,7 @@ jobs:
           private-key: ${{ secrets.app_private_key }}
           permission-pull-requests: write
       - name: Reconcile review evidence and readiness or report opt-out
+        if: steps.yield.outputs.superseded != 'true'
         env:
           GH_TOKEN: ${{ steps.review-labels-app.outputs.token }}
           LABELS_APP_TOKEN: ${{ steps.review-labels-app.outputs.token }}

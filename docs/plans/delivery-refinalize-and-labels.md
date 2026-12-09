@@ -1,6 +1,6 @@
 # Keep authored Purpose on refinalize and stop red superseded label checks
 
-Status: scope pre-approved by the maintainer through the coordinator (plan as draft PR, then implementation without
+Status: all three outcomes implemented in draft PR #64; scope pre-approved by the maintainer through the coordinator (plan as draft PR, then implementation without
 waiting). No merge or manual PR-ready action is authorized.
 
 This repository has no OpenSpec root. This document and the draft PR carry the plan without an Automation section.

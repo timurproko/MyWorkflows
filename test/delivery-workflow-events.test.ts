@@ -157,7 +157,8 @@ describe("label-only delivery events", () => {
     expect(section).toContain("    continue-on-error: true");
     expect(section).toContain("    needs: [discover, capture]");
     expect(section).toContain("group: delivery-review-label-reconciliation-${{ github.repository }}-${{ matrix.pr }}");
-    expect(section).not.toContain("queue: max");
+    // Queued, not replaced: a replaced pending wake-up concluded as a red cancelled check (xrbuild #152).
+    expect(section).toContain("queue: max");
     expect(section).toContain("cancel-in-progress: false");
     expect(section).toContain("repository: timurproko/MyWorkflows");
     expect(section).toContain("ref: ${{ inputs.tools_ref }}");

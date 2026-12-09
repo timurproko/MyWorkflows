@@ -158,8 +158,8 @@ It ranks each currently assigned managed name by its latest exact-name `labeled`
 with event-id ordering for equal timestamps, regardless of bot or person; current/historical aliases participate equally.
 `unlabeled` events never rank survivors. One missing addition is oldest; two or more missing additions warn without writes. Before any deletion, a separate safety guard defers if a currently assigned Review/Build lacks a valid exact-name addition or its latest visible action is removal. Nonempty older history for another role or alias cannot date that assignment, so readiness also defers without certifying Ready; the veto label is retained until history reconciles.
 Closed/merged PRs use the same all-role cleanup, including late additions after close. The sole live-state
-assignment writer uses native per-PR single-pending concurrency: running work finishes and the newest pending
-wake-up replaces older pending work. Immutable approval/push capture happens first in a separate event-preserving
+assignment writer uses a per-PR queue (`queue: max`, cancel-in-progress false): running work finishes, and a queued
+wake-up that sees a newer queued one for the same PR ends successfully as superseded instead of as a cancelled check. Immutable approval/push capture happens first in a separate event-preserving
 lane. Delivery's old readiness job now only captures push evidence, with no competing judgement or stage writes;
 closure recovery has its own closure-only group. Every survivor evaluates current facts, independent of discovery
 order. The zero-context self-check exclusion is unchanged; no differently named canceled auxiliary check is hidden.
