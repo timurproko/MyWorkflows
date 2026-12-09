@@ -152,6 +152,37 @@ function canonicalSpecsMatch(entries, targetSpecs) {
   return current.length === targetSpecs.size && current.every(([path, bytes]) => targetSpecs.get(path)?.equals(bytes));
 }
 
+/** The `## Purpose` section of a spec: offsets of its body and the trimmed body, or null. */
+function purposeSection(text) {
+  const heading = /^##[ \t]+Purpose[ \t]*\r?$/m.exec(text);
+  if (!heading) return null;
+  const start = heading.index + heading[0].length;
+  const next = /^##[ \t]/m.exec(text.slice(start));
+  const end = next ? start + next.index : text.length;
+  return { start, end, body: text.slice(start, end).trim() };
+}
+
+// The pinned archive writes this Purpose into a new main spec whose delta has none (strict validation rejects it).
+const PLACEHOLDER_PURPOSE = /^TBD - created by archiving change .*\. Update Purpose after archive\.$/s;
+
+/**
+ * Re-finalization rebuilds a new capability's main spec from its delta. When the delta has no `## Purpose`, the
+ * archive writes the placeholder; keep the Purpose the author already wrote in the head's main spec instead.
+ */
+async function keepAuthoredPurposes(sandbox, before, targetSpecs, capabilities) {
+  for (const capability of capabilities) {
+    const path = `${CANONICAL_SPECS}${capability}/spec.md`;
+    const previous = before.get(path)?.toString();
+    if (targetSpecs.has(path) || previous === undefined) continue;
+    const authored = purposeSection(previous);
+    if (!authored?.body || PLACEHOLDER_PURPOSE.test(authored.body)) continue;
+    const generated = await readFile(join(sandbox, path), "utf8").catch(error => { if (error.code === "ENOENT") return null; throw error; });
+    const placeholder = generated === null ? null : purposeSection(generated);
+    if (!placeholder || !PLACEHOLDER_PURPOSE.test(placeholder.body)) continue;
+    await writeFile(join(sandbox, path), `${generated.slice(0, placeholder.start)}\n\n${authored.body}\n\n${generated.slice(placeholder.end)}`);
+  }
+}
+
 /**
  * Prepare, verify, or repeat the single-PR finalization of one change. With `targetSpecs` (the target's complete
  * `openspec/specs/**` bytes) a finalized head whose record no longer verifies is re-finalized from its archived form
@@ -213,6 +244,7 @@ export async function prepareSinglePrDelivery({ root, change, repository, source
     if (created.length !== 1) throw archiveFailure("archive-move");
     const actual = `openspec/changes/archive/${created[0]}/`;
     if (actual !== paths.archive) await rename(join(sandbox, actual), join(sandbox, paths.archive));
+    if (refinalize) await keepAuthoredPurposes(sandbox, before, targetSpecs, capabilities);
     const staged = await collect(sandbox);
     const archiveEntries = artifactEntries(staged, paths.archive);
     const tasksBytes = staged.get(`${paths.archive}tasks.md`);
