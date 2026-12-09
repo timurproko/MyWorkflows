@@ -1,7 +1,7 @@
-# Keep authored Purpose on refinalize and stop red superseded label checks
+# Keep authored Purpose of a new capability on refinalize
 
-Status: all three outcomes implemented in draft PR #64; scope pre-approved by the maintainer through the coordinator (plan as draft PR, then implementation without
-waiting). No merge or manual PR-ready action is authorized.
+Status: implemented in draft PR #64. Scope pre-approved by the maintainer through the coordinator; after review the
+maintainer narrowed it to the Purpose fix only. No merge or manual PR-ready action is authorized.
 
 This repository has no OpenSpec root. This document and the draft PR carry the plan without an Automation section.
 Scope is MyWorkflows only: no consumer rollout, repository variables, permissions or live label changes.
@@ -31,25 +31,16 @@ unchanged (its canonical specs must equal the target's, so no main spec can carr
 in the change-delivery skill and in the delivery addendum of the generated OpenSpec skills says the Purpose of a new
 capability belongs in its delta spec, `openspec/changes/<change>/specs/<capability>/spec.md`.
 
-## Defect 2: "Reconcile managed review labels (advisory)" ends cancelled
+## Not changed: cancelled "Reconcile managed review labels (advisory)" checks
 
-Evidence: jobs 147855649710 (#152), 147845896493 (#154) and 148000614939 (#157) all completed with conclusion
-`cancelled` about 15 s after creation, with no runner steps and no log. Each check-run carries one annotation:
-`Canceling since a higher priority waiting request for delivery-review-label-reconciliation-timurproko/xrbuild-<pr> exists`.
-The discover/capture jobs of the same runs succeeded.
-
-Root cause (`.github/workflows/review-labels.yml`): the reconciliation job uses GitHub's native single-pending
-concurrency (`cancel-in-progress: false`, no `queue`). When a newer wake-up for the same PR arrives while one is
-pending, GitHub replaces the pending one and concludes it `cancelled`. That coalescing is intended, but every
-replaced wake-up becomes a red cancelled check on the PR head. It is not a race, API error, label state or permission.
-
-Fix: keep one running writer per PR, but queue wake-ups (`queue: max`, `cancel-in-progress: false`) so GitHub no
-longer cancels them, and let each queued evaluator yield cheaply: before installing tooling or minting a token it reads
-the caller workflow's unfinished runs (existing `actions: read`) and, when another unfinished reconciliation job for the
-same PR exists, ends successfully as superseded. Because the group admits one running job, every other unfinished
-same-PR job runs after the current one and reads fresh state, so skipping preserves the single-survivor semantics.
-Any read failure or missing permission falls back to a full evaluation. Platform limits (more than 100 pending,
-manual cancellation) remain.
+xrbuild PRs 152, 154 and 157 showed this advisory check as cancelled (jobs 147855649710, 147845896493, 148000614939:
+no steps, no log, annotation `Canceling since a higher priority waiting request for
+delivery-review-label-reconciliation-timurproko/xrbuild-<pr> exists`). This is GitHub's display of a pending job replaced
+in the per-PR native single pending slot that PR #60 chose on purpose (one running plus one replaceable pending
+evaluator, no FIFO backlog). It is not a script, API, label-state or permission failure, and readiness already accepts
+our own cancelled advisory check. A queue with an Actions-run scanner was implemented and then dropped after review: it
+reversed #60's design and spent the shared `github.token` budget per wake-up. The maintainer accepts the cancelled check
+as cosmetic; the workflow and label docs stay as on the base.
 
 ## Outcome 1: Refinalization keeps the authored Purpose of a new capability's main spec
 
@@ -61,14 +52,7 @@ sequence (finalize, edit Purpose in the synced main spec, refinalize) and the no
 `skills/change-delivery/SKILL.md` and the generated-skill addendum in `scripts/openspec-skills.mjs` (guidance revision
 bumped so installed copies regenerate), with their tests.
 
-## Outcome 3: A superseded review-label reconciliation wake-up ends successfully instead of cancelled
-
-`review-labels.yml` concurrency, a new yield step backed by a small script with unit tests, the coalescing workflow test
-and the label docs/README/skill paragraph describing the queue.
-
 ## Rollout left for the maintainer
 
-Consumers whose callers track `main` receive all three on their next event; pinned callers align `uses` and
-`tools_ref`. No caller edit, variable or permission change is needed (`actions: read` is already granted by the
-expanded caller; legacy callers without it fall back to full evaluation). Already-cancelled historical checks stay as
-they are; a later event replaces them on the current head.
+Consumers whose callers track `main` receive the fix and guidance on their next delivery event; pinned callers align
+`uses` and `tools_ref`. No caller edit, variable, permission or label change is needed.

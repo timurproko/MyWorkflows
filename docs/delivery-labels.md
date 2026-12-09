@@ -243,13 +243,9 @@ one run to converge to a single survivor; re-runs are idempotent. Never replace 
 
 Ranking is not deletion permission when current state and history disagree. A separate safety guard defers before deleting anything if a currently assigned Review/Build lacks a valid exact-name addition or its latest visible action is removal. Readiness shares that guard and reports `awaiting-label-history`, retaining the veto while removing stale Ready if necessary; it never certifies Ready using another role's nonempty older history, an alias's event or an older native verdict. Preliminary exclusivity and legacy reconciliation cannot erase the veto before the readiness evaluator sees it. Fresh history on a later subscribed event can resolve the deferral; no timer, head inference or review requirement for a proven initial Build is added.
 
-The dedicated per-repository/PR `delivery-review-label-reconciliation` group uses `queue: max` and
-`cancel-in-progress: false`. The native single pending slot used before concluded every replaced wake-up as a red
-`cancelled` check on the PR head (xrbuild PRs 152, 154 and 157: "Canceling since a higher priority waiting request
-… exists"). Running evaluation finishes. Before installing tooling or minting a token, each started evaluator reads the
-caller workflow's unfinished runs with the read-only `github.token` (`actions: read`); when another unfinished
-reconciliation job for the same PR exists it is queued behind this one, so this one ends successfully as superseded.
-Any read failure or missing permission falls back to a full evaluation, never a skip. Every evaluating survivor reads current PR/review/delivery/GitHub state, independently of
+The dedicated per-repository/PR `delivery-review-label-reconciliation` group now uses the native single pending
+slot and `cancel-in-progress: false`, not a FIFO max queue. Running evaluation finishes; a newer pending wake-up
+replaces an older pending one. Every survivor reads current PR/review/delivery/GitHub state, independently of
 original event or discovery order. Immutable external approval and push facts are captured first in a distinct
 event-preserving lane; unique approval webhooks are not deliberately discarded. Delivery's old readiness job is
 capture-only, and closure recovery has its own closure-only group, so neither cancels differently named open-PR
@@ -293,7 +289,7 @@ Secondary 403/429 limits honor Retry-After seconds/date, otherwise start at 60 s
 
 Immutable capture also reports unavailable source reads and unproven webhook facts with an explicit sanitized request or logic reason. It emits normal readiness admission only after successful capture (or an event needing none). Unavailable capture instead emits a distinct cleanup-only output: the shared review-label workflow admits that cleanup-only operation to the existing per-PR writer queue, and the runner uses fresh guarded App PR-identity/label-definition/assignment reads solely to withdraw current/historical Ready. It preserves another stage or adds conservative Build first when Ready is the only stage, never leaving an intentional empty-stage interval on an open PR. It never evaluates approval, checks, protection or delivery with that credential. The workflow finishes successfully only after this cleanup succeeds; actual cleanup refusals remain actionable/red. In particular, PR `updated_at` and issue-event `created_at` need not match: xrbuild PR 122's GET replay has Approved at `11:55:03Z` and PR update at `11:55:04Z`. Do not guess a nearby event, backfill its approval head, or call this superseded success. The source remains uncaptured until trustworthy evidence is available; native reviews or a fresh capturable event can supply coverage. A failed App comment POST or stale-Ready cleanup remains actionable/red.
 
-Native single-pending replacement (used before the queue above, or after more than 100 pending jobs) may cancel an advisory job before runner allocation, leaving no steps/log and a GitHub-generated cancellation annotation (Herdr PR 181, run `47328656263`, job `145029085434`). This is not a script or App failure. With protected checks, an exact-head GitHub `UNSTABLE` decision can still qualify when that cancelled job, or a failed/neutral capture job, is positively proven non-required and ours. Pending Windows/product gates still produce a non-ready decision; cancellation is not permission to override `BLOCKED`, nor an exemption in the zero-required-context fallback.
+Native single-pending replacement may cancel an advisory job before runner allocation, leaving no steps/log and a GitHub-generated cancellation annotation (Herdr PR 181, run `47328656263`, job `145029085434`). This is not a script or App failure. With protected checks, an exact-head GitHub `UNSTABLE` decision can still qualify when that cancelled job, or a failed/neutral capture job, is positively proven non-required and ours. Pending Windows/product gates still produce a non-ready decision; cancellation is not permission to override `BLOCKED`, nor an exemption in the zero-required-context fallback.
 
 ## Review loop and stage meanings
 
