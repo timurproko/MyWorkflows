@@ -77,8 +77,12 @@ Automation. Split multiple changes into separate PRs; unrelated active changes i
 Keep requirement introductions within **500 characters** and move examples/edge cases into scenarios or split
 behaviors. Strict validation rejects overlong ADDED introductions and MODIFIED introductions that exceed the limit
 and grow beyond the existing text. Preserve existing scenarios in MODIFIED replacements, and give each scenario
-a WHEN/GIVEN trigger and a THEN outcome. `delivery check-body` runs pinned validation and enforces change scope,
-not just body formatting; never substitute global validation for this pre-publication check.
+a WHEN/GIVEN trigger and a THEN outcome.
+A new capability's `## Purpose` belongs in its delta spec, `openspec/changes/<change>/specs/<capability>/spec.md`:
+finalization copies it into the new main spec; without it the archive writes a TBD placeholder that strict validation
+rejects. Re-finalization keeps a Purpose already written in that new main spec. `delivery check-body` runs pinned
+validation and enforces change scope, not just body formatting; never substitute global validation for this
+pre-publication check.
 
 ## 2. Plan as a draft PR
 
