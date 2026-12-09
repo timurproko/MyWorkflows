@@ -53,6 +53,26 @@ describe("OpenSpec skills", () => {
     expect(normalized).not.toMatch(/(?<!delivery )openspec (?:validate|status)\b/);
   });
 
+  it("wraps the lifecycle command added in OpenSpec 2.3", () => {
+    const normalized = pinnedSkillGuidance('never from `openspec lifecycle actions`\n`openspec lifecycle actions --at change.apply.before --json`\n');
+    expect(normalized).toContain('never from `delivery openspec lifecycle actions`');
+    expect(normalized).toContain('`delivery openspec lifecycle actions --at change.apply.before --json`');
+  });
+
+  it("leaves no bare command of the pinned tool in the skills it hands out", async () => {
+    // The pinned tool's own templates and command list, so a bump that adds a command fails here, not in a worker's hands.
+    const templates = await import("../node_modules/@fission-ai/openspec/dist/core/templates/skill-templates.js");
+    const { COMMAND_REGISTRY } = await import("../node_modules/@fission-ai/openspec/dist/core/completions/command-registry.js");
+    const bare = new RegExp(`(?<![\\w/-])(?<!delivery )openspec (?:${COMMAND_REGISTRY.map((command: { name: string }) => command.name).join("|")})\\b`, "g");
+    const delivered = [templates.getApplyChangeSkillTemplate, templates.getExploreSkillTemplate,
+      templates.getOpsxProposeSkillTemplate, templates.getUpdateChangeSkillTemplate].map(get => get());
+    expect(delivered.map(skill => skill.name).sort()).toEqual(["openspec-apply-change", "openspec-explore", "openspec-propose", "openspec-update-change"]);
+    for (const skill of delivered) {
+      const normalized = pinnedSkillGuidance(`---\nname: ${skill.name}\n---\n\n${skill.instructions}`);
+      expect({ skill: skill.name, bare: normalized.match(bare) ?? [] }).toEqual({ skill: skill.name, bare: [] });
+    }
+  });
+
   it("keeps worker-facing validation and status examples pinned without copying the pin number", async () => {
     const pinned = await openspecVersion();
     for (const path of ['skills/change-delivery/SKILL.md', 'README.md', 'docs/openspec-validation.md']) {
@@ -83,7 +103,7 @@ describe("OpenSpec skills", () => {
     await writeFile(join(root, '.generated', 'openspec-version'), `${pinned}\ndelivery-guidance-v1\n`);
     expect(await installOpenspecSkills({ home, root, generate })).toContain(`generated 1 OpenSpec ${pinned} skills`);
     expect(await readFile(linked, 'utf8')).toContain('delivery openspec validate example --strict');
-    expect(await readFile(join(root, '.generated', 'openspec-version'), 'utf8')).toContain('delivery-guidance-v3');
+    expect(await readFile(join(root, '.generated', 'openspec-version'), 'utf8')).toContain('delivery-guidance-v4');
   });
 
   it("generates the pinned version once, withholds the skills the bot owns, and links the rest for every agent", async () => {
