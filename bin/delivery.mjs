@@ -15,7 +15,8 @@ const USAGE = `Usage: delivery <command>
                                             --json prints path, branch, created and pooled as one JSON line
   cleanup [--apply] [--path <worktree>]     Report, or with --apply act on: merged clean worktrees (a pool slot
                                             is returned to its pool instead) and local branches whose upstream
-                                            is gone, deleted only when their pull request keeps every commit.
+                                            is gone, deleted only when their pull request keeps every commit;
+                                            a clean primary checkout on the default branch is fast-forwarded.
                                             --path limits it to one task; nothing else is touched
   finish <worktree> [--force]               Remove one task's worktree and its merged branch; the worktree is
                                             named by path, by its folder under .worktrees/, or by its branch.
