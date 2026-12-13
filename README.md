@@ -264,19 +264,23 @@ instead; run `delivery install` again to return to the managed copy.
 | `delivery labels-sweep --repo <owner/name> [--apply]` | Report managed assignments on closed/merged PRs; explicit apply removes them with fresh closure checks, never automatically |
 | `delivery labels-reference [--apply]` | Read-only reconciliation from MyWorkflows' live reference labels; explicit apply publishes a protected manifest PR, never writes labels |
 | `delivery start <type>/<short-name>` | Start, or return to, one task's checkout and print its folder: `.worktrees/<short-name>`, or a pool slot when pooled worktrees are on |
-| `delivery cleanup` | List merged, clean worktrees that can be removed; `--apply` removes them, and returns pool slots to their pool |
+| `delivery cleanup` | Preview repository maintenance: merged clean worktrees, stale branches with verified pull-request heads, the primary default's fast-forward, idle slots beyond the warm reserve and stale registrations; `--apply` acts, `--path` limits it to one task, `--json` prints the version 1 report ([details](docs/delivery-cleanup.md)) |
+| `delivery pending` | List what cleanup has left alone across runs, with first-seen age and what needs a person |
 | `delivery finish <worktree>` | Remove one task's worktree and its merged branch; `--force` also discards its uncommitted files, never unmerged commits |
-| `delivery pool` | Say whether this machine uses pooled worktrees; `delivery pool on` and `delivery pool off` set it |
+| `delivery pool` | Say whether this machine uses pooled worktrees; `delivery pool on` and `delivery pool off` set it, `--keep-idle <n>` sets the warm reserve cleanup keeps (default 2) |
 | `delivery guard` | Refuse, with exit code 2, a shell command that creates a worktree with Git; run by an agent's pre-command hook |
 
 Pooled worktrees need [treehouse](https://github.com/kunchenguid/treehouse) on the machine. Installing it turns them
 on; `~/.workflow/settings.local.json` (`"pooledWorktrees": false`, a file Git ignores) turns them off without uninstalling. A pooled
-task works in a numbered slot that keeps its installed dependencies and build output for the next task.
+task works in a numbered slot that keeps its installed dependencies and build output for the next task. A machine has
+one worktree solution: when pooling is on, `delivery start` refuses while treehouse is missing or broken instead of
+falling back to `.worktrees/`, and refuses to continue a `.worktrees/` checkout, which is finished where it is.
 
 A task's checkout comes only from `delivery start`. Two things hold agents to that:
 
 - **The report.** `delivery start`, `delivery cleanup` and `delivery bootstrap` name every worktree of the
-  repository that is neither under `.worktrees/` nor a pool slot, with the commands that replace it. Nothing is
+  repository that is neither under `.worktrees/` nor a pool slot (and, on a pooled machine, every `.worktrees/`
+  checkout), with what to do about it. Nothing is
   moved or removed unasked. This reaches every agent, after the fact.
 - **The guard.** `delivery guard` refuses a shell command that runs `git worktree add`, before it runs. It takes
   the command as its arguments, or as a hook's JSON on standard input (`tool_input.command`), prints the reason

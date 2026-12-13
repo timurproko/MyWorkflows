@@ -2,6 +2,8 @@ import { lstat, readdir, rmdir } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import { cleanupLocalBranches, defaultFindPulls } from "./branch-cleanup.mjs";
 import { cleanupItem, firstLine, slash } from "./cleanup-items.mjs";
+import { PENDING_FILE, recordPending } from "./cleanup-pending.mjs";
+import { misplacedWorktrees } from "./worktree-guard.mjs";
 import { canonical, cleanupWorktrees, defaultGit, parseWorktrees, samePath } from "./worktree-cleanup.mjs";
 import { trimIdleSlots } from "./pool-cleanup.mjs";
 import { defaultPool, poolState, readCleanupIdleSlots, SETTINGS_FILE } from "./worktree-pool.mjs";
@@ -18,7 +20,7 @@ import { defaultPool, poolState, readCleanupIdleSlots, SETTINGS_FILE } from "./w
  * then reported as `out-of-scope` and act on nothing.
  */
 export async function cleanupRepository({ cwd = process.cwd(), apply = false, only = null, git = defaultGit,
-  findPulls = defaultFindPulls, findMergedPull, remove, pool = defaultPool, settingsFile = SETTINGS_FILE, now = Date.now() } = {}) {
+  findPulls = defaultFindPulls, findMergedPull, remove, pool = defaultPool, settingsFile = SETTINGS_FILE, pendingFile = PENDING_FILE, now = Date.now() } = {}) {
   const worktrees = parseWorktrees(await git(cwd, ["worktree", "list", "--porcelain"]));
   const primary = worktrees[0];
   if (!primary) throw new Error("not inside a Git repository");
@@ -88,10 +90,66 @@ export async function cleanupRepository({ cwd = process.cwd(), apply = false, on
       report.phases.registrations = "done";
     } catch (failure) { error("registrations", firstLine(failure)); }
   }
-  report.worktreeSolution = await worktreeSolution({ cwd, git, pool, settingsFile });
+  try { report.worktreeSolution = await worktreeSolution({ cwd, git, pool, settingsFile }); } catch (failure) { error("worktree-solution", firstLine(failure)); }
+  await annotateMisplaced(report, { cwd, git, pool, mode: report.worktreeSolution?.mode ?? null });
+
+  // The journal: every kept or failed item, so what is left alone stays visible across runs.
+  try {
+    const scope = only ? { paths: report.items.filter(item => item.kind !== "branch").map(item => item.path).concat(report.scope.worktree),
+      branches: report.items.map(item => item.name).filter(Boolean) } : null;
+    report.pending = await recordPending({ file: pendingFile, root: report.repository.root, items: report.items, scope, now });
+  } catch (failure) {
+    report.pending = { available: false, total: null, needsPerson: null, oldestAgeSeconds: null, warning: false, deferred: null, items: [] };
+    error("pending", firstLine(failure));
+  }
 
   finishStatus(report);
-  return report;
+  return envelope(report);
+}
+
+/** The JSON contract, version 1: every key is always present, in this order. */
+function envelope(report) {
+  const solution = report.worktreeSolution ?? { mode: null, source: null, available: false, reason: "not determined", legacyCount: null, outsideCount: null, exclusive: null };
+  return { version: 1, repository: report.repository, mode: report.mode, scope: report.scope, status: report.status,
+    worktreeSolution: solution, pool: report.pool, summary: summarize(report.items, report.errors), pending: report.pending,
+    phases: report.phases, items: report.items, errors: report.errors };
+}
+
+const COUNTERS = {
+  branchesDeleted: item => item.kind === "branch" && item.action === "delete",
+  worktreesRemoved: item => item.kind === "worktree" && item.action === "remove",
+  slotsReturned: item => item.kind === "slot" && item.action === "return",
+  slotsTrimmed: item => item.kind === "slot" && item.action === "destroy",
+  registrationsPruned: item => item.kind === "registration" && item.action === "prune",
+  foldersRemoved: item => item.kind === "folder" && item.action === "remove",
+};
+
+/** What was done (`applied`) and what an apply would do (`planned`), counted the same way. */
+export function summarize(items, errors) {
+  const count = (result) => {
+    const counts = Object.fromEntries(Object.entries(COUNTERS).map(([key, test]) => [key, items.filter(item => test(item) && item.result === result).length]));
+    counts.defaultCommits = items.filter(item => item.kind === "default" && item.action === "fast-forward" && item.result === result).reduce((sum, item) => sum + (item.behind ?? 0), 0);
+    return counts;
+  };
+  return { ...count("applied"), kept: items.filter(item => item.action === "keep" && item.result !== "failed").length,
+    failed: items.filter(item => item.result === "failed").length, errors: errors.length, planned: count("planned") };
+}
+
+/**
+ * Worktrees outside the managed places, and `.worktrees/` checkouts on a pooled machine, become a policy
+ * violation on their own item, never appended prose. Nothing is moved.
+ */
+async function annotateMisplaced(report, { cwd, git, pool, mode }) {
+  let misplaced;
+  try { misplaced = await misplacedWorktrees({ cwd, git, pool, mode }); } catch { return; }
+  for (const entry of misplaced) {
+    const item = report.items.find(candidate => candidate.kind === "worktree" && candidate.path && samePath(candidate.path, slash(entry.path)));
+    const violation = entry.legacy ? "legacy-checkout" : "misplaced";
+    const note = entry.legacy ? "a .worktrees/ checkout on a machine that uses pooled worktrees; finish it where it is"
+      : "outside .worktrees/ and the pool; commit what it holds, then `git worktree remove` it and `delivery start` again";
+    if (item) Object.assign(item, { violation, reason: `${item.reason}; ${note}` });
+    else if (!report.scope.worktree) report.items.push(cleanupItem({ kind: "worktree", name: entry.branch, path: slash(entry.path), action: "keep", result: "kept", reasonCode: violation, reason: note, violation }));
+  }
 }
 
 /**
@@ -307,9 +365,24 @@ export function duration(seconds) {
   return `${Math.round(seconds / 86400)}d`;
 }
 
-/** The report for a reader: what was done, what would be done, and what is left alone with its reason. */
+/** The first line: the whole run at a glance. */
+export function summaryLine(report) {
+  const solution = report.worktreeSolution;
+  const counts = report.mode === "apply" ? report.summary : report.summary.planned;
+  const verb = report.mode === "apply" ? "" : "would be ";
+  const mode = solution.mode ? `${solution.mode} worktrees${solution.available === false ? " (unavailable)" : ""}${solution.exclusive === false ? ", mixed" : ""}` : "worktree mode unknown";
+  const pending = report.pending.available
+    ? `${report.pending.total} pending${report.pending.oldestAgeSeconds != null ? ` (oldest ${duration(report.pending.oldestAgeSeconds)})` : ""}${report.pending.needsPerson ? `, ${report.pending.needsPerson} need a person` : ""}`
+    : "pending journal unavailable";
+  return `cleanup ${report.mode}${report.scope.worktree ? ` of ${report.scope.worktree}` : ""}: ${report.status}; ${mode}; `
+    + `${verb}deleted ${counts.branchesDeleted} branches, removed ${counts.worktreesRemoved} worktrees, returned ${counts.slotsReturned} and trimmed ${counts.slotsTrimmed} slots, `
+    + `pruned ${counts.registrationsPruned} registrations, advanced the default by ${counts.defaultCommits} commits; `
+    + `${report.summary.kept} kept, ${report.summary.failed + report.summary.errors} errors; ${pending}`;
+}
+
+/** The report for a reader: one summary line, what was done or would be, then what is left alone with its reason. */
 export function formatCleanup(report) {
-  const lines = [];
+  const lines = [summaryLine(report)];
   const name = item => `${item.kind} ${item.name ?? item.path ?? ""}${item.kind !== "branch" && item.path && item.name ? ` (${item.path})` : ""}`;
   for (const item of report.items.filter(item => item.action !== "keep" && item.action !== "none")) {
     lines.push(`${ACTED[item.result]?.[item.action] ?? `${item.action} ${item.result}`} ${name(item)}: ${item.reason}`);
@@ -321,9 +394,25 @@ export function formatCleanup(report) {
     for (const item of kept) lines.push(`  ${name(item)}: ${item.reason}${item.result === "failed" ? " (failed)" : ""}${lease(item)}`);
   }
   for (const failure of report.errors) lines.push(`error (${failure.phase}): ${failure.message}`);
-  for (const [phase, state] of Object.entries(report.phases)) if (state === "out-of-scope") lines.push(`${phase}: out of scope for --path; not inspected`);
+  const outOfScope = Object.entries(report.phases).filter(([, state]) => state === "out-of-scope").map(([phase]) => phase);
+  if (outOfScope.length) lines.push(`Out of scope for --path, not inspected: ${outOfScope.join(", ")}.`);
+  if (report.pending.warning) lines.push(`Warning: an item has been left alone for ${duration(report.pending.oldestAgeSeconds)}; \`delivery pending\` lists them.`);
   if (report.mode === "preview" && report.items.some(item => item.result === "planned")) {
     lines.push("Nothing was changed. Run again with --apply to act on the items listed as `would ...`.");
   }
-  return lines.length ? lines.join("\n") : "Nothing to clean up.";
+  return lines.join("\n");
+}
+
+/** Exit code: 0 complete (ordinary keeps are normal), 1 an operational or verification error, or a partial apply. */
+export function exitCode(report) {
+  return report.status === "ok" ? 0 : 1;
+}
+
+/** The envelope for a failure before any operation (a usage or configuration error): exit code 2. */
+export function usageEnvelope({ message, apply = false, only = null }) {
+  return { version: 1, repository: { root: null, defaultBranch: null }, mode: apply ? "apply" : "preview", scope: { worktree: only }, status: "error",
+    worktreeSolution: { mode: null, source: null, available: false, reason: "not determined", legacyCount: null, outsideCount: null, exclusive: null },
+    pool: { inspected: false, total: 0, leased: 0, idle: 0, keepIdle: null, trimmed: 0 }, summary: summarize([], [{}]),
+    pending: { available: false, total: null, needsPerson: null, oldestAgeSeconds: null, warning: false, deferred: null, items: [] },
+    phases: {}, items: [], errors: [{ phase: "usage", message }] };
 }

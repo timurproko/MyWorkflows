@@ -14,13 +14,19 @@ const USAGE = `Usage: delivery <command>
                                             .worktrees/ and refuses to continue a checkout in the other place
   start --detach <name> [--base <branch>]   The same for a checkout without a branch, for reading only.
                                             --json prints path, branch, created and pooled as one JSON line
-  cleanup [--apply] [--path <worktree>]     Report, or with --apply act on: merged clean worktrees (a pool slot
+  cleanup [--apply] [--path <worktree>] [--json]
+                                            Report, or with --apply act on: merged clean worktrees (a pool slot
                                             is returned to its pool instead) and local branches whose upstream
                                             is gone, deleted only when their pull request keeps every commit;
                                             a clean primary checkout on the default branch is fast-forwarded;
                                             idle pool slots beyond the warm reserve are destroyed safely;
                                             verified stale registrations and an empty .worktrees/ are cleared.
-                                            --path limits it to one task; nothing else is touched
+                                            --path limits it to one task; nothing else is touched.
+                                            Prints one summary line and a reasoned "Left alone" list, or with
+                                            --json one version 1 JSON object. Exit 0 complete, 1 an error or a
+                                            partial apply, 2 a usage error before anything was done
+  pending [--json]                          List what cleanup left alone, per repository, with first-seen age;
+                                            read-only
   finish <worktree> [--force]               Remove one task's worktree and its merged branch; the worktree is
                                             named by path, by its folder under .worktrees/, or by its branch.
                                             --force also discards its uncommitted, untracked and ignored
@@ -76,14 +82,26 @@ try {
     console.log(JSON.stringify(result, null, 2));
     if (!result.ok) process.exitCode = 1;
   } else if (command === "cleanup") {
-    const { values } = parseArgs({ args, options: { apply: { type: "boolean" }, path: { type: "string" } } });
-    const { cleanupRepository, formatCleanup } = await import("../scripts/repository-cleanup.mjs");
-    const report = await cleanupRepository({ apply: Boolean(values.apply), only: values.path ?? null });
-    console.log(formatCleanup(report));
-    if (report.status !== "ok") process.exitCode = 1;
-    // Worktrees made by hand are never cleaned up unasked; they are named so somebody replaces them.
-    const { misplacedReport } = await import("../scripts/worktree-guard.mjs");
-    for (const line of await misplacedReport()) console.log(line);
+    const json = args.includes("--json");
+    const { cleanupRepository, exitCode, formatCleanup, usageEnvelope } = await import("../scripts/repository-cleanup.mjs");
+    let values;
+    let report;
+    // Invariant: with --json every exit path prints exactly one envelope; 2 means nothing was done.
+    try {
+      ({ values } = parseArgs({ args, options: { apply: { type: "boolean" }, path: { type: "string" }, json: { type: "boolean" } } }));
+      report = await cleanupRepository({ apply: Boolean(values.apply), only: values.path ?? null });
+    } catch (failure) {
+      if (!json) throw failure;
+      report = usageEnvelope({ message: failure.message, apply: args.includes("--apply") });
+    }
+    console.log(json ? JSON.stringify(report, null, 2) : formatCleanup(report));
+    process.exitCode = report.errors[0]?.phase === "usage" ? 2 : exitCode(report);
+  } else if (command === "pending") {
+    const { values } = parseArgs({ args, options: { json: { type: "boolean" } } });
+    const { formatPending, listPending } = await import("../scripts/cleanup-pending.mjs");
+    const { duration } = await import("../scripts/repository-cleanup.mjs");
+    const list = await listPending();
+    console.log(values.json ? JSON.stringify(list, null, 2) : formatPending(list, duration));
   } else if (command === "start") {
     const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { base: { type: "string" }, detach: { type: "string" }, json: { type: "boolean" } } });
     if (positionals.length !== (values.detach ? 0 : 1)) throw new Error("name exactly one branch as type/short-description, or one checkout with --detach");
@@ -121,6 +139,12 @@ try {
     const result = await finishWorktree({ target: positionals[0], force: Boolean(values.force) });
     console.log(formatFinish(result));
     if (!result.removed || result.failure) process.exitCode = 1;
+    // Only this task's pending records change; every other one is left for the next full cleanup.
+    const { recordFinish } = await import("../scripts/cleanup-pending.mjs");
+    try { await recordFinish(result); } catch (failure) {
+      console.error(`the cleanup journal was not updated: ${failure.message}`);
+      process.exitCode = 1;
+    }
   } else if (command === "fast-merge" || command === "base-health") {
     const { values } = parseArgs({ args, options: { repo: { type: "string", multiple: true } } });
     if (!values.repo?.length) throw new Error("name at least one --repo owner/name; this command is read-only");

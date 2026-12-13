@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
-import { cleanupRepository, formatCleanup } from "../scripts/repository-cleanup.mjs";
+import { cleanupRepository, formatCleanup, summaryLine } from "../scripts/repository-cleanup.mjs";
 import { defaultGit } from "../scripts/worktree-cleanup.mjs";
 import { readCleanupIdleSlots, writeCleanupIdleSlots, writePoolSetting } from "../scripts/worktree-pool.mjs";
 import { existsSync } from "node:fs";
@@ -44,6 +44,9 @@ async function publishedThenDeleted(primary: string, name: string, number: numbe
   return head;
 }
 
+/** Every run in these tests uses a journal and settings beside the repository, never the machine's. */
+const clean = (options: any) => cleanupRepository({ pendingFile: join(options.cwd, "..", "pending.json"),
+  settingsFile: join(options.cwd, "..", "settings.json"), ...options });
 const exists = async (primary: string, branch: string) => (await git(primary, "branch", "--list", branch)) !== "";
 const noPool = { slots: async () => { throw new Error("the pool was asked"); }, inspect: async () => { throw new Error("the pool was asked"); } };
 const item = (report: any, name: string) => report.items.find((candidate: any) => candidate.name === name);
@@ -65,13 +68,13 @@ describe("repository cleanup: branches", { timeout: 60_000 }, () => {
     const { primary } = await repository();
     const head = await publishedThenDeleted(primary, "feature/done", 3);
     const findPulls = async () => [{ number: 3, state: "MERGED", head, base: "main" }];
-    const preview = await cleanupRepository({ cwd: primary, findPulls, pool: noPool });
+    const preview = await clean({ cwd: primary, findPulls, pool: noPool });
     expect(preview).toMatchObject({ version: 1, mode: "preview", status: "ok", repository: { defaultBranch: "main" }, phases: { branches: "done" } });
     expect(item(preview, "feature/done")).toMatchObject({ kind: "branch", action: "delete", result: "planned" });
     expect(formatCleanup(preview)).toContain("would delete branch feature/done");
     expect(await exists(primary, "feature/done")).toBe(true);
 
-    const applied = await cleanupRepository({ cwd: primary, apply: true, findPulls, pool: noPool });
+    const applied = await clean({ cwd: primary, apply: true, findPulls, pool: noPool });
     expect(item(applied, "feature/done")).toMatchObject({ result: "applied" });
     expect(await exists(primary, "feature/done")).toBe(false);
   });
@@ -80,7 +83,7 @@ describe("repository cleanup: branches", { timeout: 60_000 }, () => {
     const { primary, origin } = await repository();
     const head = await publishedThenDeleted(primary, "feature/done", 4);
     await git(primary, "remote", "set-url", "origin", join(origin, "..", "missing.git"));
-    const report = await cleanupRepository({ cwd: primary, apply: true, findPulls: async () => [{ number: 4, state: "MERGED", head, base: "main" }], pool: noPool });
+    const report = await clean({ cwd: primary, apply: true, findPulls: async () => [{ number: 4, state: "MERGED", head, base: "main" }], pool: noPool });
     expect(report.status).toBe("error");
     expect(report.phases).toMatchObject({ fetch: "error", branches: "skipped" });
     expect(report.errors[0].message).toContain("git fetch --prune origin failed");
@@ -91,7 +94,7 @@ describe("repository cleanup: branches", { timeout: 60_000 }, () => {
     const { primary } = await repository();
     await git(primary, "branch", "feature/local");
     await git(primary, "remote", "remove", "origin");
-    const report = await cleanupRepository({ cwd: primary, apply: true, findPulls: async () => { throw new Error("asked"); }, pool: noPool });
+    const report = await clean({ cwd: primary, apply: true, findPulls: async () => { throw new Error("asked"); }, pool: noPool });
     expect(report).toMatchObject({ status: "ok", phases: { branches: "unavailable" } });
     expect(await exists(primary, "feature/local")).toBe(true);
   });
@@ -102,7 +105,7 @@ describe("repository cleanup: branches", { timeout: 60_000 }, () => {
     const calls: string[][] = [];
     const recording = async (cwd: string, args: string[]) => { calls.push(args); return defaultGit(cwd, args); };
     await git(primary, "worktree", "add", "--quiet", "-b", "feature/task", join(primary, ".worktrees", "task"));
-    const report = await cleanupRepository({ cwd: primary, apply: true, only: join(primary, ".worktrees", "task"), git: recording,
+    const report = await clean({ cwd: primary, apply: true, only: join(primary, ".worktrees", "task"), git: recording,
       findPulls: async () => [{ number: 5, state: "MERGED", head, base: "main" }], findMergedPull: async () => null, pool: noPool });
     expect(report.phases.branches).toBe("out-of-scope");
     expect(item(report, "feature/unrelated")).toBeUndefined();
@@ -117,14 +120,14 @@ describe("repository cleanup: default branch", { timeout: 60_000 }, () => {
     const { root, origin, primary } = await repository();
     const before = await git(primary, "rev-parse", "HEAD");
     const published = await advanceOrigin(root, origin);
-    const preview = await cleanupRepository({ cwd: primary, findPulls: none, pool: noPool });
+    const preview = await clean({ cwd: primary, findPulls: none, pool: noPool });
     expect(defaultItem(preview)).toMatchObject({ name: "main", action: "fast-forward", result: "planned", ahead: 0, behind: 1 });
     expect(await git(primary, "rev-parse", "HEAD")).toBe(before);
-    const applied = await cleanupRepository({ cwd: primary, apply: true, findPulls: none, pool: noPool });
+    const applied = await clean({ cwd: primary, apply: true, findPulls: none, pool: noPool });
     expect(defaultItem(applied)).toMatchObject({ result: "applied", head: published });
     expect(formatCleanup(applied)).toContain("fast-forwarded default main");
     expect(await git(primary, "rev-parse", "HEAD")).toBe(published);
-    const again = await cleanupRepository({ cwd: primary, apply: true, findPulls: none, pool: noPool });
+    const again = await clean({ cwd: primary, apply: true, findPulls: none, pool: noPool });
     expect(defaultItem(again)).toMatchObject({ action: "none", reasonCode: "up-to-date", behind: 0 });
   });
 
@@ -133,19 +136,19 @@ describe("repository cleanup: default branch", { timeout: 60_000 }, () => {
     await advanceOrigin(root, origin);
     const before = await git(primary, "rev-parse", "HEAD");
     await writeFile(join(primary, "loose.txt"), "loose");
-    let report = await cleanupRepository({ cwd: primary, apply: true, findPulls: none, pool: noPool });
+    let report = await clean({ cwd: primary, apply: true, findPulls: none, pool: noPool });
     expect(defaultItem(report)).toMatchObject({ action: "keep", reasonCode: "primary-dirty", behind: 1 });
     await rm(join(primary, "loose.txt"));
 
     await git(primary, "checkout", "--quiet", "-b", "feature/elsewhere");
-    report = await cleanupRepository({ cwd: primary, apply: true, findPulls: none, pool: noPool });
+    report = await clean({ cwd: primary, apply: true, findPulls: none, pool: noPool });
     expect(defaultItem(report)).toMatchObject({ action: "keep", reasonCode: "primary-not-on-default", behind: 1 });
     await git(primary, "checkout", "--quiet", "main");
 
     await writeFile(join(primary, "mine.txt"), "mine");
     await git(primary, "add", "-A");
     await git(primary, "commit", "--quiet", "-m", "mine");
-    report = await cleanupRepository({ cwd: primary, apply: true, findPulls: none, pool: noPool });
+    report = await clean({ cwd: primary, apply: true, findPulls: none, pool: noPool });
     expect(defaultItem(report)).toMatchObject({ action: "keep", reasonCode: "default-diverged", ahead: 1, behind: 1 });
     expect(await git(primary, "rev-parse", "HEAD~1")).toBe(before);
   });
@@ -155,7 +158,7 @@ describe("repository cleanup: default branch", { timeout: 60_000 }, () => {
     await advanceOrigin(root, origin);
     const before = await git(primary, "rev-parse", "HEAD");
     await git(primary, "worktree", "add", "--quiet", "-b", "feature/task", join(primary, ".worktrees", "task"));
-    const report = await cleanupRepository({ cwd: primary, apply: true, only: join(primary, ".worktrees", "task"),
+    const report = await clean({ cwd: primary, apply: true, only: join(primary, ".worktrees", "task"),
       findPulls: none, findMergedPull: async () => null, pool: noPool });
     expect(report.phases.default).toBe("out-of-scope");
     expect(defaultItem(report)).toBeUndefined();
@@ -193,7 +196,7 @@ describe("repository cleanup: idle pool slots", { timeout: 60_000 }, () => {
     const { root, primary } = await repository();
     const settingsFile = join(root, "settings.json");
     const { pool, paths } = await fakePool(root, primary, 5, { leased: [5] });
-    const preview = await cleanupRepository({ cwd: primary, findPulls: none, pool, settingsFile, findMergedPull: async () => null, now: Date.parse("2026-12-13T12:00:00Z") });
+    const preview = await clean({ cwd: primary, findPulls: none, pool, settingsFile, findMergedPull: async () => null, now: Date.parse("2026-12-13T12:00:00Z") });
     const slot = (report: any, name: string) => report.items.filter((item: any) => item.kind === "slot" && item.name === name);
     expect(preview.pool).toMatchObject({ inspected: true, total: 5, leased: 1, idle: 4, keepIdle: 2 });
     expect(slot(preview, "1")[0]).toMatchObject({ action: "keep", reasonCode: "warm-reserve", policy: true });
@@ -205,7 +208,7 @@ describe("repository cleanup: idle pool slots", { timeout: 60_000 }, () => {
     expect(pool.calls).toEqual([]);
 
     pool.refuse.add(paths[3]);
-    const applied = await cleanupRepository({ cwd: primary, apply: true, findPulls: none, pool, settingsFile, findMergedPull: async () => null });
+    const applied = await clean({ cwd: primary, apply: true, findPulls: none, pool, settingsFile, findMergedPull: async () => null });
     expect(pool.calls).toEqual([["destroy", paths[2], "--yes"], ["destroy", paths[3], "--yes"]]);
     expect(slot(applied, "3")[0]).toMatchObject({ result: "applied" });
     expect(typeof slot(applied, "3")[0].bytes).toBe("number");
@@ -226,18 +229,18 @@ describe("repository cleanup: idle pool slots", { timeout: 60_000 }, () => {
     await writeFile(join(paths[0], "loose.txt"), "loose");
     await mkdir(join(paths[2], ".artifacts"));
     await writeFile(join(paths[2], ".artifacts", "KEEP"), "");
-    const report = await cleanupRepository({ cwd: primary, apply: true, findPulls: none, pool, settingsFile, findMergedPull: async () => null });
+    const report = await clean({ cwd: primary, apply: true, findPulls: none, pool, settingsFile, findMergedPull: async () => null });
     const codes = report.items.filter((item: any) => item.kind === "slot").map((item: any) => [item.name, item.reasonCode]);
     expect(codes).toEqual(expect.arrayContaining([["1", "uncommitted"], ["2", "slot-in-use"], ["3", "keep-marker"]]));
     expect(pool.calls).toEqual([]);
 
     await writeFile(settingsFile, JSON.stringify({ cleanupIdleSlots: 1.5 }));
     await expect(readCleanupIdleSlots(settingsFile)).rejects.toThrow("whole number");
-    const refused = await cleanupRepository({ cwd: primary, apply: true, findPulls: none, pool, settingsFile, findMergedPull: async () => null });
+    const refused = await clean({ cwd: primary, apply: true, findPulls: none, pool, settingsFile, findMergedPull: async () => null });
     expect(refused.phases.pool).toBe("error");
     const broken = { ...pool, inspect: async () => { throw new Error("treehouse status --json did not print a list of slots"); } };
     await writeCleanupIdleSlots(0, settingsFile);
-    const unreadable = await cleanupRepository({ cwd: primary, apply: true, findPulls: none, pool: broken, settingsFile, findMergedPull: async () => null });
+    const unreadable = await clean({ cwd: primary, apply: true, findPulls: none, pool: broken, settingsFile, findMergedPull: async () => null });
     expect(unreadable.errors).toEqual(expect.arrayContaining([{ phase: "pool", message: expect.stringContaining("did not print a list") }]));
     expect(pool.calls).toEqual([]);
   });
@@ -248,7 +251,7 @@ describe("repository cleanup: idle pool slots", { timeout: 60_000 }, () => {
     const { pool, paths } = await fakePool(root, primary, 1, { leased: [1], busy: [1] });
     await git(paths[0], "checkout", "--quiet", "-b", "feature/held");
     const head = await git(paths[0], "rev-parse", "HEAD");
-    const report = await cleanupRepository({ cwd: primary, apply: true, findPulls: none, pool, settingsFile,
+    const report = await clean({ cwd: primary, apply: true, findPulls: none, pool, settingsFile,
       findMergedPull: async () => ({ number: 9, head }) });
     expect(report.items.find((item: any) => item.name === "feature/held")).toMatchObject({ kind: "slot", action: "keep", reasonCode: "slot-in-use", holder: "crew" });
     expect(existsSync(paths[0])).toBe(true);
@@ -258,7 +261,7 @@ describe("repository cleanup: idle pool slots", { timeout: 60_000 }, () => {
     const { root, primary } = await repository();
     const { pool } = await fakePool(root, primary, 4);
     await git(primary, "worktree", "add", "--quiet", "-b", "feature/task", join(primary, ".worktrees", "task"));
-    const report = await cleanupRepository({ cwd: primary, apply: true, only: join(primary, ".worktrees", "task"), findPulls: none, pool,
+    const report = await clean({ cwd: primary, apply: true, only: join(primary, ".worktrees", "task"), findPulls: none, pool,
       settingsFile: join(root, "settings.json"), findMergedPull: async () => null });
     expect(report.phases.pool).toBe("out-of-scope");
     expect(pool.calls).toEqual([]);
@@ -277,11 +280,11 @@ describe("repository cleanup: one worktree solution", { timeout: 60_000 }, () =>
     await rm(held, { recursive: true, force: true });
     const settingsFile = join(root, "settings.json");
     const registrations = (report: any) => report.items.filter((item: any) => item.kind === "registration");
-    const preview = await cleanupRepository({ cwd: primary, findPulls: none, pool: noPool, settingsFile });
+    const preview = await clean({ cwd: primary, findPulls: none, pool: noPool, settingsFile });
     expect(registrations(preview)).toMatchObject([{ path: gone.replaceAll("\\", "/"), action: "prune", result: "planned" }]);
     expect(preview.items.find((item: any) => item.reasonCode === "locked")).toMatchObject({ action: "keep", path: held.replaceAll("\\", "/") });
 
-    let report = await cleanupRepository({ cwd: primary, apply: true, findPulls: none, pool: noPool, settingsFile });
+    let report = await clean({ cwd: primary, apply: true, findPulls: none, pool: noPool, settingsFile });
     expect(registrations(report)).toMatchObject([{ result: "applied", reasonCode: "registration-stale" }]);
     const listed = await git(primary, "worktree", "list");
     expect(listed).not.toContain("gone");
@@ -289,7 +292,7 @@ describe("repository cleanup: one worktree solution", { timeout: 60_000 }, () =>
     expect(existsSync(join(primary, ".worktrees"))).toBe(true);
 
     await git(primary, "worktree", "unlock", held);
-    report = await cleanupRepository({ cwd: primary, apply: true, findPulls: none, pool: noPool, settingsFile });
+    report = await clean({ cwd: primary, apply: true, findPulls: none, pool: noPool, settingsFile });
     expect(await git(primary, "worktree", "list")).not.toContain(".worktrees");
     // The parent was emptied; it goes too, but only because it is empty.
     expect(report.items.find((item: any) => item.reasonCode === "empty-parent")).toMatchObject({ result: "applied" });
@@ -303,7 +306,7 @@ describe("repository cleanup: one worktree solution", { timeout: 60_000 }, () =>
     await git(primary, "worktree", "add", "--quiet", "--detach", outside);
     await rm(gone, { recursive: true, force: true });
     await rm(outside, { recursive: true, force: true });
-    const report = await cleanupRepository({ cwd: primary, apply: true, findPulls: none, pool: noPool, settingsFile: join(root, "settings.json") });
+    const report = await clean({ cwd: primary, apply: true, findPulls: none, pool: noPool, settingsFile: join(root, "settings.json") });
     expect(report.items.filter((item: any) => item.kind === "registration").map((item: any) => item.reasonCode).sort()).toEqual(["pool-unverified", "prune-blocked"]);
     expect(await git(primary, "worktree", "list")).toContain("gone");
   });
@@ -312,7 +315,7 @@ describe("repository cleanup: one worktree solution", { timeout: 60_000 }, () =>
     const { root, primary } = await repository();
     await mkdir(join(primary, ".worktrees", "by-hand"), { recursive: true });
     await writeFile(join(primary, ".worktrees", "by-hand", "notes.txt"), "work");
-    const report = await cleanupRepository({ cwd: primary, apply: true, findPulls: none, pool: noPool, settingsFile: join(root, "settings.json") });
+    const report = await clean({ cwd: primary, apply: true, findPulls: none, pool: noPool, settingsFile: join(root, "settings.json") });
     expect(report.items.find((item: any) => item.kind === "folder")).toMatchObject({ name: "by-hand", action: "keep", reasonCode: "unregistered-folder" });
     expect(existsSync(join(primary, ".worktrees", "by-hand", "notes.txt"))).toBe(true);
   });
@@ -324,9 +327,9 @@ describe("repository cleanup: one worktree solution", { timeout: 60_000 }, () =>
     await git(primary, "worktree", "add", "--quiet", "-b", "feature/old", legacy);
     const head = await git(legacy, "rev-parse", "HEAD");
     const pool = { slots: async () => [], inspect: async () => [], version: async () => "v3.1.8" };
-    const before = await cleanupRepository({ cwd: primary, findPulls: none, pool, settingsFile, findMergedPull: async () => ({ number: 1, head }) });
+    const before = await clean({ cwd: primary, findPulls: none, pool, settingsFile, findMergedPull: async () => ({ number: 1, head }) });
     expect(before.worktreeSolution).toMatchObject({ mode: "pooled", legacyCount: 1, outsideCount: 0, exclusive: false });
-    const after = await cleanupRepository({ cwd: primary, apply: true, findPulls: none, pool, settingsFile, findMergedPull: async () => ({ number: 1, head }) });
+    const after = await clean({ cwd: primary, apply: true, findPulls: none, pool, settingsFile, findMergedPull: async () => ({ number: 1, head }) });
     expect(after.items.find((item: any) => item.name === "feature/old")).toMatchObject({ kind: "worktree", action: "remove", result: "applied" });
     expect(after.worktreeSolution).toMatchObject({ legacyCount: 0, exclusive: true });
     expect(existsSync(join(primary, ".worktrees"))).toBe(false);
@@ -338,9 +341,83 @@ describe("repository cleanup: one worktree solution", { timeout: 60_000 }, () =>
     await git(primary, "worktree", "add", "--quiet", "--detach", gone);
     await rm(gone, { recursive: true, force: true });
     await git(primary, "worktree", "add", "--quiet", "-b", "feature/task", join(primary, ".worktrees", "task"));
-    const report = await cleanupRepository({ cwd: primary, apply: true, only: join(primary, ".worktrees", "task"), findPulls: none, pool: noPool,
+    const report = await clean({ cwd: primary, apply: true, only: join(primary, ".worktrees", "task"), findPulls: none, pool: noPool,
       settingsFile: join(root, "settings.json"), findMergedPull: async () => null });
     expect(report.phases.registrations).toBe("out-of-scope");
     expect(await git(primary, "worktree", "list")).toContain("gone");
+  });
+});
+
+describe("repository cleanup: report, JSON and journal", { timeout: 60_000 }, () => {
+  const none = async () => [];
+  it("prints one summary line first and emits the version 1 envelope with every key", async () => {
+    const { primary } = await repository();
+    await git(primary, "branch", "feature/private");
+    const report = await clean({ cwd: primary, findPulls: none, pool: noPool });
+    expect(Object.keys(report)).toEqual(["version", "repository", "mode", "scope", "status", "worktreeSolution", "pool", "summary", "pending", "phases", "items", "errors"]);
+    expect(Object.keys(report.worktreeSolution)).toEqual(["mode", "source", "available", "reason", "legacyCount", "outsideCount", "exclusive"]);
+    expect(Object.keys(report.pending)).toEqual(["available", "total", "needsPerson", "oldestAgeSeconds", "warning", "deferred", "items"]);
+    expect(report.summary).toMatchObject({ branchesDeleted: 0, kept: 1, failed: 0, errors: 0, planned: { branchesDeleted: 0 } });
+    for (const entry of report.items) {
+      for (const key of ["kind", "name", "path", "head", "upstream", "lastCommitAt", "pull", "extraCommits", "action", "result", "reasonCode", "reason", "ahead", "behind", "bytes"]) expect(entry).toHaveProperty(key);
+    }
+    const text = formatCleanup(report).split("\n");
+    expect(text[0]).toBe(summaryLine(report));
+    expect(text[0]).toMatch(/^cleanup preview: ok; .*would be deleted 0 branches.*1 kept, 0 errors; 0 pending$/);
+    expect(text).toContain("Left alone:");
+    expect(text.find(line => line.includes("branch feature/private"))).toContain("never published");
+    expect(JSON.parse(JSON.stringify(report))).toEqual(report);
+  });
+
+  it("records what was left alone and reports a journal it cannot read as an error without overwriting it", async () => {
+    const { primary } = await repository();
+    const head = await publishedThenDeleted(primary, "feature/ahead", 6);
+    await git(primary, "checkout", "--quiet", "feature/ahead");
+    await writeFile(join(primary, "later.txt"), "later");
+    await git(primary, "add", "-A");
+    await git(primary, "commit", "--quiet", "-m", "later");
+    await git(primary, "checkout", "--quiet", "main");
+    const findPulls = async () => [{ number: 6, state: "MERGED", head, base: "main" }];
+    const first = await clean({ cwd: primary, findPulls, pool: noPool, now: Date.parse("2026-12-01T00:00:00Z") });
+    const second = await clean({ cwd: primary, findPulls, pool: noPool, now: Date.parse("2026-12-05T00:00:00Z") });
+    expect(first.pending).toMatchObject({ total: 1 });
+    expect(second.pending).toMatchObject({ total: 1, oldestAgeSeconds: 4 * 86400, warning: true });
+    expect(second.pending.items[0]).toMatchObject({ name: "feature/ahead", reasonCode: "unpublished-commits", observations: 2 });
+    expect(formatCleanup(second)).toContain("Warning: an item has been left alone for 4d");
+
+    await writeFile(join(primary, "..", "pending.json"), "not json");
+    const broken = await clean({ cwd: primary, findPulls, pool: noPool });
+    expect(broken.status).toBe("error");
+    expect(broken.pending.available).toBe(false);
+    expect(broken.errors).toEqual(expect.arrayContaining([{ phase: "pending", message: expect.stringContaining("not valid JSON") }]));
+    expect(await readFile(join(primary, "..", "pending.json"), "utf8")).toBe("not json");
+  });
+
+  it("path scope leaves unrelated maintenance unchanged", async () => {
+    const { root, origin, primary } = await repository();
+    const head = await publishedThenDeleted(primary, "feature/unrelated", 8);
+    await advanceOrigin(root, origin);
+    const before = await git(primary, "rev-parse", "HEAD");
+    const { pool } = await fakePool(root, primary, 4);
+    const task = join(primary, ".worktrees", "task");
+    await git(primary, "worktree", "add", "--quiet", "-b", "feature/task", task);
+    await git(task, "commit", "--quiet", "--allow-empty", "-m", "task");
+    const taskHead = await git(task, "rev-parse", "HEAD");
+    // An earlier full run left the unrelated branch pending; the scoped run must not touch that record.
+    await clean({ cwd: primary, findPulls: async () => [], pool, findMergedPull: async () => null });
+    const calls: string[][] = [];
+    const recording = async (cwd: string, args: string[]) => { calls.push(args); return defaultGit(cwd, args); };
+    const report = await clean({ cwd: primary, apply: true, only: task, git: recording, pool,
+      findPulls: async () => [{ number: 8, state: "MERGED", head, base: "main" }],
+      findMergedPull: async (_cwd: string, branch: string) => (branch === "feature/task" ? { number: 9, head: taskHead } : null) });
+    expect(report.items.map((entry: any) => [entry.kind, entry.name, entry.result])).toEqual([["worktree", "feature/task", "applied"]]);
+    expect(report.phases).toMatchObject({ branches: "out-of-scope", default: "out-of-scope", pool: "out-of-scope", registrations: "out-of-scope" });
+    expect(report.pending.deferred).toBeGreaterThan(0);
+    expect(calls.some(args => ["update-ref", "merge", "fetch"].includes(args[0]) || (args[0] === "worktree" && args[1] === "prune" && args.includes("now")))).toBe(false);
+    expect(pool.calls).toEqual([]);
+    expect(await exists(primary, "feature/unrelated")).toBe(true);
+    expect(await git(primary, "rev-parse", "HEAD")).toBe(before);
+    expect(existsSync(task)).toBe(false);
+    expect(existsSync(join(primary, ".worktrees"))).toBe(true);
   });
 });
