@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import { defaultPool } from "./worktree-pool.mjs";
 
 const run = promisify(execFile);
-const KEEP_MARKER = join(".artifacts", "KEEP");
+export const KEEP_MARKER = join(".artifacts", "KEEP");
 const NESTED_SCAN_DEPTH = 2;
 const SKIPPED_DIRECTORIES = new Set(["node_modules", ".git"]);
 
@@ -20,6 +20,8 @@ const SKIPPED_DIRECTORIES = new Set(["node_modules", ".git"]);
  */
 export async function cleanupWorktrees({ cwd = process.cwd(), apply = false, only = null,
   git = defaultGit, findMergedPull = defaultFindMergedPull, remove = defaultRemove, pool = defaultPool } = {}) {
+  // Rationale: `treehouse return` terminates the processes still running in a slot, so cleanup leaves a slot
+  // in use for its holder; `finish` names one task on purpose and still returns it.
   const worktrees = parseWorktrees(await git(cwd, ["worktree", "list", "--porcelain"]));
   const primary = worktrees[0];
   if (!primary) throw new Error("not inside a Git repository");
@@ -30,6 +32,11 @@ export async function cleanupWorktrees({ cwd = process.cwd(), apply = false, onl
     if (only && !samePath(await canonical(worktree.path), await canonical(resolve(cwd, only)))) continue;
     const slot = await slotOf(slots, worktree);
     const decision = await inspectWorktree({ worktree, primary, here, git, findMergedPull, slot });
+    if (decision.action === "remove" && slot?.processes?.length) {
+      const names = slot.processes.map(process => process.name ?? process.pid).join(", ");
+      Object.assign(decision, { action: "keep", reasonCode: "slot-in-use", policy: true,
+        reason: `${decision.reason}, but ${slot.processes.length} process${slot.processes.length === 1 ? "" : "es"} still run in the slot (${names}); \`delivery finish\` returns it` });
+    }
     if (decision.action === "remove" && apply) {
       try {
         await discard({ worktree, slot, primary, git, remove, pool });
@@ -227,7 +234,7 @@ async function contains(git, primary, pull, head) {
   }
 }
 
-async function findNestedRepository(root, relative = "", depth = 0) {
+export async function findNestedRepository(root, relative = "", depth = 0) {
   let entries;
   try { entries = await readdir(join(root, relative), { withFileTypes: true }); } catch { return null; }
   for (const entry of entries) {
@@ -258,7 +265,7 @@ async function defaultRemove(path) {
   await rm(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
 }
 
-async function exists(path) {
+export async function exists(path) {
   try { await lstat(path); return true; } catch { return false; }
 }
 

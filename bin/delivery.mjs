@@ -16,7 +16,8 @@ const USAGE = `Usage: delivery <command>
   cleanup [--apply] [--path <worktree>]     Report, or with --apply act on: merged clean worktrees (a pool slot
                                             is returned to its pool instead) and local branches whose upstream
                                             is gone, deleted only when their pull request keeps every commit;
-                                            a clean primary checkout on the default branch is fast-forwarded.
+                                            a clean primary checkout on the default branch is fast-forwarded;
+                                            idle pool slots beyond the warm reserve are destroyed safely.
                                             --path limits it to one task; nothing else is touched
   finish <worktree> [--force]               Remove one task's worktree and its merged branch; the worktree is
                                             named by path, by its folder under .worktrees/, or by its branch.
@@ -25,8 +26,9 @@ const USAGE = `Usage: delivery <command>
   guard [<command>...]                      Refuse, with exit code 2, a shell command that creates a worktree
                                             with Git; an agent's pre-command hook runs it, with the command
                                             as arguments or as the hook's JSON on standard input
-  pool [on|off] [--json]                    Show, or set, whether this machine uses pooled worktrees; they
-                                            need treehouse installed
+  pool [on|off] [--keep-idle <n>] [--json]  Show, or set, whether this machine uses pooled worktrees; they
+                                            need treehouse installed. --keep-idle sets how many idle slots
+                                            cleanup keeps warm in each pool (default 2)
   protect [--repo <owner/name>] [--apply]   Compare defaults or the repository's .github/protection.json;
                                             --apply installs missing protection. Changing existing rules
                                             also requires --allow-rule-changes
@@ -101,10 +103,13 @@ try {
     // Exit code 2 is what a pre-command hook reads as "do not run this"; the text goes to the agent.
     if (refused) { console.error(refused); process.exitCode = 2; }
   } else if (command === "pool") {
-    const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { json: { type: "boolean" } } });
-    const { formatPool, poolState, writePoolSetting } = await import("../scripts/worktree-pool.mjs");
+    const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { json: { type: "boolean" }, "keep-idle": { type: "string" } } });
+    const { formatPool, poolState, writeCleanupIdleSlots, writePoolSetting } = await import("../scripts/worktree-pool.mjs");
     if (positionals.length > 1 || (positionals[0] && !["on", "off"].includes(positionals[0]))) throw new Error("use `delivery pool`, `delivery pool on` or `delivery pool off`");
+    const keepIdle = values["keep-idle"];
+    if (keepIdle !== undefined && !/^\d+$/.test(keepIdle)) throw new Error("--keep-idle takes a whole number of 0 or more");
     if (positionals[0]) await writePoolSetting(positionals[0] === "on");
+    if (keepIdle !== undefined) await writeCleanupIdleSlots(Number(keepIdle));
     const state = await poolState();
     console.log(values.json ? JSON.stringify(state) : formatPool(state));
   } else if (command === "finish") {

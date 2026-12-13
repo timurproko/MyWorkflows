@@ -76,7 +76,7 @@ describe("pooled worktrees setting", () => {
   it("is on until the machine's file says off, and needs treehouse to take effect", async () => {
     const { root, settings } = await repository();
     expect(await readPoolSetting(settings)).toBe(true);
-    expect(await poolState({ file: settings, pool: fakePool(root) })).toEqual({ enabled: true, installed: true, version: "v3.1.8", active: true });
+    expect(await poolState({ file: settings, pool: fakePool(root) })).toEqual({ enabled: true, installed: true, version: "v3.1.8", active: true, keepIdle: 2 });
     expect(await poolState({ file: settings, pool: fakePool(root, { version: null }) })).toMatchObject({ enabled: true, installed: false, active: false });
 
     await writePoolSetting(false, settings);

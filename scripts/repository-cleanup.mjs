@@ -3,12 +3,14 @@ import { resolve } from "node:path";
 import { cleanupLocalBranches, defaultFindPulls } from "./branch-cleanup.mjs";
 import { cleanupItem, firstLine, slash } from "./cleanup-items.mjs";
 import { canonical, cleanupWorktrees, defaultGit, parseWorktrees } from "./worktree-cleanup.mjs";
-import { defaultPool } from "./worktree-pool.mjs";
+import { trimIdleSlots } from "./pool-cleanup.mjs";
+import { defaultPool, readCleanupIdleSlots, SETTINGS_FILE } from "./worktree-pool.mjs";
 
 /**
  * `delivery cleanup`: safe maintenance of one repository on this machine.
  *
- * Phases, in order: merged task worktrees, local branches whose upstream is gone, the primary default branch. Preview is the default;
+ * Phases, in order: merged task worktrees, local branches whose upstream is gone, the primary default branch,
+ * idle pool slots beyond the warm reserve. Preview is the default;
  * `apply` acts. Every resource that is looked at becomes one item with an action, a result and a reason, so
  * what is left alone is always named.
  *
@@ -16,7 +18,7 @@ import { defaultPool } from "./worktree-pool.mjs";
  * then reported as `out-of-scope` and act on nothing.
  */
 export async function cleanupRepository({ cwd = process.cwd(), apply = false, only = null, git = defaultGit,
-  findPulls = defaultFindPulls, findMergedPull, remove, pool = defaultPool } = {}) {
+  findPulls = defaultFindPulls, findMergedPull, remove, pool = defaultPool, settingsFile = SETTINGS_FILE, now = Date.now() } = {}) {
   const worktrees = parseWorktrees(await git(cwd, ["worktree", "list", "--porcelain"]));
   const primary = worktrees[0];
   if (!primary) throw new Error("not inside a Git repository");
@@ -61,8 +63,35 @@ export async function cleanupRepository({ cwd = process.cwd(), apply = false, on
     } catch (failure) { error("default", firstLine(failure)); }
   }
 
+  // Phase: idle pool slots beyond the machine's warm reserve.
+  report.pool = { inspected: false, total: 0, leased: 0, idle: 0, keepIdle: null, trimmed: 0 };
+  if (only) report.phases.pool = "out-of-scope";
+  else {
+    try {
+      const keepIdle = await readCleanupIdleSlots(settingsFile);
+      const trimmed = await trimIdleSlots({ worktrees: parseWorktrees(await git(cwd, ["worktree", "list", "--porcelain"])), apply, pool, keepIdle, git, now });
+      report.pool = trimmed.summary;
+      mergeSlotItems(report, trimmed.items);
+      report.phases.pool = trimmed.summary.inspected ? "done" : "not-used";
+    } catch (failure) { error("pool", firstLine(failure)); }
+  }
+
   finishStatus(report);
   return report;
+}
+
+/**
+ * The pool phase knows each slot; the worktree phase already named the leased ones by their task. A leased slot's
+ * holder, lease time, age and processes are added to its worktree item; an idle slot is the pool phase's alone.
+ */
+function mergeSlotItems(report, slotItems) {
+  const samePlace = (left, right) => left && right && (process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right);
+  report.items = report.items.filter(item => !(item.reasonCode === "idle-slot" && slotItems.some(slot => samePlace(slot.path, item.path))));
+  for (const slot of slotItems) {
+    const task = slot.reasonCode === "leased" && report.items.find(item => item.kind === "slot" && samePlace(item.path, slot.path));
+    if (task) Object.assign(task, { holder: slot.holder, leasedAt: slot.leasedAt, ageSeconds: slot.ageSeconds, processes: slot.processes });
+    else report.items.push(slot);
+  }
 }
 
 /**
@@ -162,9 +191,23 @@ function finishStatus(report) {
 }
 
 const ACTED = {
-  applied: { delete: "deleted", remove: "removed", return: "returned", "fast-forward": "fast-forwarded" },
-  planned: { delete: "would delete", remove: "would remove", return: "would return", "fast-forward": "would fast-forward" },
+  applied: { delete: "deleted", remove: "removed", return: "returned", "fast-forward": "fast-forwarded", destroy: "destroyed" },
+  planned: { delete: "would delete", remove: "would remove", return: "would return", "fast-forward": "would fast-forward", destroy: "would destroy" },
 };
+
+/** A leased slot's holder, age and running processes, for a reader deciding whether to finish it. */
+function lease(item) {
+  if (!item.leasedAt) return "";
+  const age = item.ageSeconds == null ? "for an unknown time" : `for ${duration(item.ageSeconds)}`;
+  const processes = item.processes?.length ? `, running ${item.processes.join(", ")}` : "";
+  return ` [leased by ${item.holder ?? "an unnamed holder"} ${age} since ${item.leasedAt}${processes}]`;
+}
+
+export function duration(seconds) {
+  if (seconds < 3600) return `${Math.round(seconds / 60)}m`;
+  if (seconds < 172800) return `${Math.round(seconds / 3600)}h`;
+  return `${Math.round(seconds / 86400)}d`;
+}
 
 /** The report for a reader: what was done, what would be done, and what is left alone with its reason. */
 export function formatCleanup(report) {
@@ -173,11 +216,11 @@ export function formatCleanup(report) {
   for (const item of report.items.filter(item => item.action !== "keep" && item.action !== "none")) {
     lines.push(`${ACTED[item.result]?.[item.action] ?? `${item.action} ${item.result}`} ${name(item)}: ${item.reason}`);
   }
-  for (const item of report.items.filter(item => item.action === "none")) lines.push(`${name(item)}: ${item.reason}`);
+  for (const item of report.items.filter(item => item.action === "none")) lines.push(`${name(item)}: ${item.reason}${lease(item)}`);
   const kept = report.items.filter(item => item.action === "keep");
   if (kept.length) {
     lines.push("Left alone:");
-    for (const item of kept) lines.push(`  ${name(item)}: ${item.reason}${item.result === "failed" ? " (failed)" : ""}`);
+    for (const item of kept) lines.push(`  ${name(item)}: ${item.reason}${item.result === "failed" ? " (failed)" : ""}${lease(item)}`);
   }
   for (const failure of report.errors) lines.push(`error (${failure.phase}): ${failure.message}`);
   for (const [phase, state] of Object.entries(report.phases)) if (state === "out-of-scope") lines.push(`${phase}: out of scope for --path; not inspected`);

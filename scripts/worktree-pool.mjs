@@ -59,20 +59,42 @@ export async function readPoolSetting(file = SETTINGS_FILE) {
 }
 
 export async function writePoolSetting(enabled, file = SETTINGS_FILE) {
-  const settings = { ...await readSettings(file), pooledWorktrees: Boolean(enabled) };
+  await writeSettings(file, { pooledWorktrees: Boolean(enabled) });
+}
+
+async function writeSettings(file, values) {
+  const settings = { ...await readSettings(file), ...values };
   await mkdir(dirname(file), { recursive: true });
   await writeFile(file, `${JSON.stringify(settings, null, 2)}\n`);
+}
+
+export const DEFAULT_IDLE_SLOTS = 2;
+
+/** How many idle slots cleanup keeps warm in each repository's pool. A value it cannot trust is refused, never coerced. */
+export async function readCleanupIdleSlots(file = SETTINGS_FILE) {
+  const value = (await readSettings(file)).cleanupIdleSlots;
+  if (value === undefined) return DEFAULT_IDLE_SLOTS;
+  if (!Number.isInteger(value) || value < 0) throw new Error(`cleanupIdleSlots in ${file} must be a whole number of 0 or more`);
+  return value;
+}
+
+export async function writeCleanupIdleSlots(count, file = SETTINGS_FILE) {
+  if (!Number.isInteger(count) || count < 0) throw new Error("--keep-idle takes a whole number of 0 or more");
+  await writeSettings(file, { cleanupIdleSlots: count });
 }
 
 /** `active` is what decides: the setting is on and treehouse is there to serve it. */
 export async function poolState({ file = SETTINGS_FILE, pool = defaultPool } = {}) {
   const [enabled, version] = [await readPoolSetting(file), await pool.version()];
-  return { enabled, installed: Boolean(version), version, active: enabled && Boolean(version) };
+  let keepIdle;
+  try { keepIdle = await readCleanupIdleSlots(file); } catch { keepIdle = null; }
+  return { enabled, installed: Boolean(version), version, active: enabled && Boolean(version), keepIdle };
 }
 
 export function formatPool(state) {
   if (!state.installed) return `pooled worktrees: ${state.enabled ? "on" : "off"}; treehouse is not installed, so plain worktrees are used`;
-  return `pooled worktrees: ${state.enabled ? "on" : "off"} (treehouse ${state.version}); tasks get ${state.active ? "a slot from the treehouse pool" : "a plain worktree"}`;
+  const warm = state.active ? `; cleanup keeps ${state.keepIdle ?? "an unreadable number of"} idle slot${state.keepIdle === 1 ? "" : "s"} warm` : "";
+  return `pooled worktrees: ${state.enabled ? "on" : "off"} (treehouse ${state.version}); tasks get ${state.active ? "a slot from the treehouse pool" : "a plain worktree"}${warm}`;
 }
 
 /**
@@ -151,10 +173,16 @@ export const defaultPool = {
   },
   // Invariant: no treehouse, or a repository without a pool, means no slots; plain worktrees stay plain.
   async slots(cwd) {
-    try {
-      const listed = JSON.parse((await treehouse(cwd, ["status", "--json"])).stdout);
-      return await Promise.all((Array.isArray(listed) ? listed : []).map(async slot => ({ ...slot, path: await canonical(slot.path) })));
-    } catch { return []; }
+    try { return await this.inspect(cwd); } catch { return []; }
+  },
+  /** The pool's slots, or an error: for a decision that deletes or refuses, an unreadable pool is never an empty one. */
+  async inspect(cwd) {
+    const listed = JSON.parse((await treehouse(cwd, ["status", "--json"])).stdout);
+    if (!Array.isArray(listed)) throw new Error("treehouse status --json did not print a list of slots");
+    return await Promise.all(listed.map(async slot => {
+      if (!slot || typeof slot.path !== "string" || typeof slot.status !== "string") throw new Error("treehouse status --json printed a slot without a path or status");
+      return { ...slot, path: await canonical(slot.path) };
+    }));
   },
   async lease(cwd, { branch = null, base = null } = {}) {
     const { stdout } = await treehouse(cwd, ["get", "--lease", "--json", ...(branch ? ["-b", branch] : []), ...(base ? ["--base", base] : [])]);
@@ -164,5 +192,12 @@ export const defaultPool = {
   },
   async giveBack(path, { force = false } = {}) {
     await treehouse(path, ["return", ...(force ? ["--force"] : []), path]);
+  },
+  /**
+   * Remove one idle slot with treehouse's safe destroy: no --all, no --include-* flag. Treehouse removes
+   * it only when it is merged, clean, idle and unleased, and refuses (non-zero) otherwise.
+   */
+  async destroySafe(cwd, path) {
+    return (await treehouse(cwd, ["destroy", path, "--yes"])).stdout;
   },
 };
