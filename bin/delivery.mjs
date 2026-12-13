@@ -10,11 +10,23 @@ const USAGE = `Usage: delivery <command>
                                             Start, or return to, one task's checkout and print its path: a slot
                                             from the treehouse pool when pooled worktrees are on, else
                                             .worktrees/<short-name>, on a branch cut from origin's default
-                                            branch, or from --base
+                                            branch, or from --base. A pooled machine never falls back to
+                                            .worktrees/ and refuses to continue a checkout in the other place
   start --detach <name> [--base <branch>]   The same for a checkout without a branch, for reading only.
                                             --json prints path, branch, created and pooled as one JSON line
-  cleanup [--apply] [--path <worktree>]     Report, or with --apply remove, merged clean worktrees; a pool slot
-                                            is returned to its pool instead
+  cleanup [--apply] [--path <worktree>] [--json]
+                                            Report, or with --apply act on: merged clean worktrees (a pool slot
+                                            is returned to its pool instead) and local branches whose upstream
+                                            is gone, deleted only when their pull request keeps every commit;
+                                            a clean primary checkout on the default branch is fast-forwarded;
+                                            idle pool slots beyond the warm reserve are destroyed safely;
+                                            verified stale registrations and an empty .worktrees/ are cleared.
+                                            --path limits it to one task; nothing else is touched.
+                                            Prints one summary line and a reasoned "Left alone" list, or with
+                                            --json one version 1 JSON object. Exit 0 complete, 1 an error or a
+                                            partial apply, 2 a usage error before anything was done
+  pending [--json]                          List what cleanup left alone, per repository, with first-seen age;
+                                            read-only
   finish <worktree> [--force]               Remove one task's worktree and its merged branch; the worktree is
                                             named by path, by its folder under .worktrees/, or by its branch.
                                             --force also discards its uncommitted, untracked and ignored
@@ -22,8 +34,9 @@ const USAGE = `Usage: delivery <command>
   guard [<command>...]                      Refuse, with exit code 2, a shell command that creates a worktree
                                             with Git; an agent's pre-command hook runs it, with the command
                                             as arguments or as the hook's JSON on standard input
-  pool [on|off] [--json]                    Show, or set, whether this machine uses pooled worktrees; they
-                                            need treehouse installed
+  pool [on|off] [--keep-idle <n>] [--json]  Show, or set, whether this machine uses pooled worktrees; they
+                                            need treehouse installed. --keep-idle sets how many idle slots
+                                            cleanup keeps warm in each pool (default 2)
   protect [--repo <owner/name>] [--apply]   Compare defaults or the repository's .github/protection.json;
                                             --apply installs missing protection. Changing existing rules
                                             also requires --allow-rule-changes
@@ -69,12 +82,26 @@ try {
     console.log(JSON.stringify(result, null, 2));
     if (!result.ok) process.exitCode = 1;
   } else if (command === "cleanup") {
-    const { values } = parseArgs({ args, options: { apply: { type: "boolean" }, path: { type: "string" } } });
-    const { cleanupWorktrees, formatReport } = await import("../scripts/worktree-cleanup.mjs");
-    console.log(formatReport(await cleanupWorktrees({ apply: Boolean(values.apply), only: values.path ?? null })));
-    // Worktrees made by hand are never cleaned up unasked; they are named so somebody replaces them.
-    const { misplacedReport } = await import("../scripts/worktree-guard.mjs");
-    for (const line of await misplacedReport()) console.log(line);
+    const json = args.includes("--json");
+    const { cleanupRepository, exitCode, formatCleanup, usageEnvelope } = await import("../scripts/repository-cleanup.mjs");
+    let values;
+    let report;
+    // Invariant: with --json every exit path prints exactly one envelope; 2 means nothing was done.
+    try {
+      ({ values } = parseArgs({ args, options: { apply: { type: "boolean" }, path: { type: "string" }, json: { type: "boolean" } } }));
+      report = await cleanupRepository({ apply: Boolean(values.apply), only: values.path ?? null });
+    } catch (failure) {
+      if (!json) throw failure;
+      report = usageEnvelope({ message: failure.message, apply: args.includes("--apply") });
+    }
+    console.log(json ? JSON.stringify(report, null, 2) : formatCleanup(report));
+    process.exitCode = report.errors[0]?.phase === "usage" ? 2 : exitCode(report);
+  } else if (command === "pending") {
+    const { values } = parseArgs({ args, options: { json: { type: "boolean" } } });
+    const { formatPending, listPending } = await import("../scripts/cleanup-pending.mjs");
+    const { duration } = await import("../scripts/repository-cleanup.mjs");
+    const list = await listPending();
+    console.log(values.json ? JSON.stringify(list, null, 2) : formatPending(list, duration));
   } else if (command === "start") {
     const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { base: { type: "string" }, detach: { type: "string" }, json: { type: "boolean" } } });
     if (positionals.length !== (values.detach ? 0 : 1)) throw new Error("name exactly one branch as type/short-description, or one checkout with --detach");
@@ -96,10 +123,13 @@ try {
     // Exit code 2 is what a pre-command hook reads as "do not run this"; the text goes to the agent.
     if (refused) { console.error(refused); process.exitCode = 2; }
   } else if (command === "pool") {
-    const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { json: { type: "boolean" } } });
-    const { formatPool, poolState, writePoolSetting } = await import("../scripts/worktree-pool.mjs");
+    const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { json: { type: "boolean" }, "keep-idle": { type: "string" } } });
+    const { formatPool, poolState, writeCleanupIdleSlots, writePoolSetting } = await import("../scripts/worktree-pool.mjs");
     if (positionals.length > 1 || (positionals[0] && !["on", "off"].includes(positionals[0]))) throw new Error("use `delivery pool`, `delivery pool on` or `delivery pool off`");
+    const keepIdle = values["keep-idle"];
+    if (keepIdle !== undefined && !/^\d+$/.test(keepIdle)) throw new Error("--keep-idle takes a whole number of 0 or more");
     if (positionals[0]) await writePoolSetting(positionals[0] === "on");
+    if (keepIdle !== undefined) await writeCleanupIdleSlots(Number(keepIdle));
     const state = await poolState();
     console.log(values.json ? JSON.stringify(state) : formatPool(state));
   } else if (command === "finish") {
@@ -109,6 +139,12 @@ try {
     const result = await finishWorktree({ target: positionals[0], force: Boolean(values.force) });
     console.log(formatFinish(result));
     if (!result.removed || result.failure) process.exitCode = 1;
+    // Only this task's pending records change; every other one is left for the next full cleanup.
+    const { recordFinish } = await import("../scripts/cleanup-pending.mjs");
+    try { await recordFinish(result); } catch (failure) {
+      console.error(`the cleanup journal was not updated: ${failure.message}`);
+      process.exitCode = 1;
+    }
   } else if (command === "fast-merge" || command === "base-health") {
     const { values } = parseArgs({ args, options: { repo: { type: "string", multiple: true } } });
     if (!values.repo?.length) throw new Error("name at least one --repo owner/name; this command is read-only");

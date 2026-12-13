@@ -1,10 +1,10 @@
 import { execFile } from "node:child_process";
 import { mkdir, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { promisify } from "node:util";
 import { managedRoot } from "./managed-copy.mjs";
-import { canonical, defaultGit, parseWorktrees, poolSlots, samePath } from "./worktree-cleanup.mjs";
+import { canonical, defaultGit, parseWorktrees, samePath } from "./worktree-cleanup.mjs";
 
 const run = promisify(execFile);
 const BRANCH = /^(feature|fix|refactor|docs|test|chore|style)\/([a-z0-9][a-z0-9._-]*)$/;
@@ -16,7 +16,8 @@ const NAME = /^[a-z0-9][a-z0-9._-]*$/;
  *
  * Installing treehouse is the choice to use it. The machine's settings file can turn it off
  * without uninstalling; it is the only switch, read on every run, so there is one answer for every
- * tool on the machine. A machine without treehouse always uses plain worktrees.
+ * tool on the machine. A machine without treehouse uses plain worktrees, unless the file turns pooling on:
+ * then tasks are refused until treehouse works, never quietly given a plain worktree.
  */
 // Rationale: the setting lives in the shared workflow's own folder, as a file Git ignores, so the
 // machine gets no second folder for one value and the managed copy still fast-forwards cleanly.
@@ -59,20 +60,64 @@ export async function readPoolSetting(file = SETTINGS_FILE) {
 }
 
 export async function writePoolSetting(enabled, file = SETTINGS_FILE) {
-  const settings = { ...await readSettings(file), pooledWorktrees: Boolean(enabled) };
+  await writeSettings(file, { pooledWorktrees: Boolean(enabled) });
+}
+
+async function writeSettings(file, values) {
+  const settings = { ...await readSettings(file), ...values };
   await mkdir(dirname(file), { recursive: true });
   await writeFile(file, `${JSON.stringify(settings, null, 2)}\n`);
 }
 
-/** `active` is what decides: the setting is on and treehouse is there to serve it. */
-export async function poolState({ file = SETTINGS_FILE, pool = defaultPool } = {}) {
-  const [enabled, version] = [await readPoolSetting(file), await pool.version()];
-  return { enabled, installed: Boolean(version), version, active: enabled && Boolean(version) };
+export const DEFAULT_IDLE_SLOTS = 2;
+
+/** How many idle slots cleanup keeps warm in each repository's pool. A value it cannot trust is refused, never coerced. */
+export async function readCleanupIdleSlots(file = SETTINGS_FILE) {
+  const value = (await readSettings(file)).cleanupIdleSlots;
+  if (value === undefined) return DEFAULT_IDLE_SLOTS;
+  if (!Number.isInteger(value) || value < 0) throw new Error(`cleanupIdleSlots in ${file} must be a whole number of 0 or more`);
+  return value;
 }
 
+export async function writeCleanupIdleSlots(count, file = SETTINGS_FILE) {
+  if (!Number.isInteger(count) || count < 0) throw new Error("--keep-idle takes a whole number of 0 or more");
+  await writeSettings(file, { cleanupIdleSlots: count });
+}
+
+/**
+ * The machine's one worktree solution, decided before anything is continued or created.
+ *
+ * Invariant: there is never a silent fallback. An explicit `pooledWorktrees: true` stays pooled when
+ * treehouse is missing or broken; without a setting, only a treehouse that is positively not installed
+ * means plain, and an installed one that fails its probe is pooled but unavailable. `active` says a
+ * task gets a slot now.
+ */
+export async function poolState({ file = SETTINGS_FILE, pool = defaultPool } = {}) {
+  const preference = (await readSettings(file)).pooledWorktrees;
+  const probe = pool.probe ? await pool.probe() : probeFromVersion(await pool.version());
+  const installed = probe.installed;
+  const working = installed && !probe.error;
+  let mode, source, available, reason = null;
+  if (preference === false) { mode = "plain"; source = "setting"; available = true; }
+  else {
+    source = preference === true ? "setting" : "auto";
+    mode = preference === true || installed ? "pooled" : "plain";
+    available = mode === "plain" || working;
+    if (!available) reason = installed ? `treehouse is installed but does not answer (${probe.error})` : "pooled worktrees are on, but treehouse is not installed or not on PATH";
+  }
+  let keepIdle;
+  try { keepIdle = await readCleanupIdleSlots(file); } catch { keepIdle = null; }
+  return { enabled: preference !== false, installed, version: probe.version ?? null, active: mode === "pooled" && available,
+    mode, source, available, reason, keepIdle };
+}
+
+const probeFromVersion = version => ({ installed: Boolean(version), version: version ?? null, error: null });
+
 export function formatPool(state) {
+  if (state.mode === "pooled" && !state.available) return `pooled worktrees: on; ${state.reason}. Tasks are refused until it works; plain worktrees are never used instead`;
   if (!state.installed) return `pooled worktrees: ${state.enabled ? "on" : "off"}; treehouse is not installed, so plain worktrees are used`;
-  return `pooled worktrees: ${state.enabled ? "on" : "off"} (treehouse ${state.version}); tasks get ${state.active ? "a slot from the treehouse pool" : "a plain worktree"}`;
+  const warm = state.active ? `; cleanup keeps ${state.keepIdle ?? "an unreadable number of"} idle slot${state.keepIdle === 1 ? "" : "s"} warm` : "";
+  return `pooled worktrees: ${state.enabled ? "on" : "off"} (treehouse ${state.version}); tasks get ${state.active ? "a slot from the treehouse pool" : "a plain worktree"}${warm}`;
 }
 
 /**
@@ -99,14 +144,27 @@ export async function startWorktree({ cwd = process.cwd(), branch = null, detach
   const linked = [];
   for (const worktree of worktrees.slice(1)) linked.push({ ...worktree, real: await canonical(worktree.path) });
   // Invariant: a branch is found wherever its checkout is; a checkout without one only by its plain folder.
+  const state = await poolState({ file, pool });
+  if (!state.available) throw new Error(`${state.reason}; fix treehouse, or turn pooling off with \`delivery pool off\``);
   const existing = linked.find(worktree => (branch ? worktree.branch === branch : samePath(worktree.real, plainReal)));
   if (existing) {
-    const pooled = (await poolSlots(pool, [primary, existing])).some(slot => samePath(slot.path, existing.real));
+    const inPlain = existing.real.startsWith((await canonical(join(primary.path, ".worktrees"))) + sep);
+    // Rationale: on a pooled machine an unreadable pool refuses the start; it never makes the checkout plain.
+    const pooled = !inPlain && state.mode === "pooled"
+      && (await (pool.inspect ?? pool.slots).call(pool, primary.path)).some(slot => samePath(slot.path, existing.real));
+    // Invariant: one solution per machine; a checkout in the other place is named, never adopted or moved.
+    const where = existing.path.replaceAll("\\", "/");
+    if (state.mode === "pooled" && !pooled) {
+      throw new Error(`${branch ?? detach} already has a checkout outside the treehouse pool, at ${where}, but this machine uses pooled worktrees. Publish what it holds, then \`delivery finish ${where}\` or \`delivery cleanup\`; it is never moved`);
+    }
+    if (state.mode === "plain" && !inPlain) {
+      throw new Error(`${branch ?? detach} already has a checkout outside .worktrees/, at ${where}, but this machine uses plain worktrees. Publish what it holds, then \`delivery finish ${where}\`; it is never moved`);
+    }
     return { path: existing.path, branch, created: false, pooled };
   }
 
   const hasBranch = Boolean(branch) && await succeeds(git, primary.path, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]);
-  if ((await poolState({ file, pool })).active) {
+  if (state.mode === "pooled") {
     // Rationale: treehouse fetches origin itself and cuts the slot from the default branch, or from `base`.
     const path = await pool.lease(primary.path, { branch: hasBranch ? null : branch, base });
     if (hasBranch) await git(path, ["checkout", "--quiet", branch]);
@@ -146,15 +204,31 @@ const treehouse = (cwd, args) => run("treehouse", args, { cwd, windowsHide: true
 
 /** The pool as the delivery commands use it. Tests pass their own; this one asks treehouse. */
 export const defaultPool = {
+  /** Installed or not, and whether it answers: ENOENT is "not installed", any other failure is a broken tool. */
+  async probe() {
+    try {
+      const version = (await treehouse(process.cwd(), ["--version"])).stdout.trim().split(/\s+/).at(-1) || null;
+      return version ? { installed: true, version, error: null } : { installed: true, version: null, error: "it printed no version" };
+    } catch (error) {
+      if (error?.code === "ENOENT") return { installed: false, version: null, error: null };
+      return { installed: true, version: null, error: String(error?.stderr || error?.message || error).trim().split(/\r?\n/)[0] };
+    }
+  },
   async version() {
-    try { return (await treehouse(process.cwd(), ["--version"])).stdout.trim().split(/\s+/).at(-1) || null; } catch { return null; }
+    return (await this.probe()).version;
   },
   // Invariant: no treehouse, or a repository without a pool, means no slots; plain worktrees stay plain.
   async slots(cwd) {
-    try {
-      const listed = JSON.parse((await treehouse(cwd, ["status", "--json"])).stdout);
-      return await Promise.all((Array.isArray(listed) ? listed : []).map(async slot => ({ ...slot, path: await canonical(slot.path) })));
-    } catch { return []; }
+    try { return await this.inspect(cwd); } catch { return []; }
+  },
+  /** The pool's slots, or an error: for a decision that deletes or refuses, an unreadable pool is never an empty one. */
+  async inspect(cwd) {
+    const listed = JSON.parse((await treehouse(cwd, ["status", "--json"])).stdout);
+    if (!Array.isArray(listed)) throw new Error("treehouse status --json did not print a list of slots");
+    return await Promise.all(listed.map(async slot => {
+      if (!slot || typeof slot.path !== "string" || typeof slot.status !== "string") throw new Error("treehouse status --json printed a slot without a path or status");
+      return { ...slot, path: await canonical(slot.path) };
+    }));
   },
   async lease(cwd, { branch = null, base = null } = {}) {
     const { stdout } = await treehouse(cwd, ["get", "--lease", "--json", ...(branch ? ["-b", branch] : []), ...(base ? ["--base", base] : [])]);
@@ -164,5 +238,12 @@ export const defaultPool = {
   },
   async giveBack(path, { force = false } = {}) {
     await treehouse(path, ["return", ...(force ? ["--force"] : []), path]);
+  },
+  /**
+   * Remove one idle slot with treehouse's safe destroy: no --all, no --include-* flag. Treehouse removes
+   * it only when it is merged, clean, idle and unleased, and refuses (non-zero) otherwise.
+   */
+  async destroySafe(cwd, path) {
+    return (await treehouse(cwd, ["destroy", path, "--yes"])).stdout;
   },
 };

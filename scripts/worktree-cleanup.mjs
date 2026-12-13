@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import { defaultPool } from "./worktree-pool.mjs";
 
 const run = promisify(execFile);
-const KEEP_MARKER = join(".artifacts", "KEEP");
+export const KEEP_MARKER = join(".artifacts", "KEEP");
 const NESTED_SCAN_DEPTH = 2;
 const SKIPPED_DIRECTORIES = new Set(["node_modules", ".git"]);
 
@@ -20,6 +20,8 @@ const SKIPPED_DIRECTORIES = new Set(["node_modules", ".git"]);
  */
 export async function cleanupWorktrees({ cwd = process.cwd(), apply = false, only = null,
   git = defaultGit, findMergedPull = defaultFindMergedPull, remove = defaultRemove, pool = defaultPool } = {}) {
+  // Rationale: `treehouse return` terminates the processes still running in a slot, so cleanup leaves a slot
+  // in use for its holder; `finish` names one task on purpose and still returns it.
   const worktrees = parseWorktrees(await git(cwd, ["worktree", "list", "--porcelain"]));
   const primary = worktrees[0];
   if (!primary) throw new Error("not inside a Git repository");
@@ -30,17 +32,22 @@ export async function cleanupWorktrees({ cwd = process.cwd(), apply = false, onl
     if (only && !samePath(await canonical(worktree.path), await canonical(resolve(cwd, only)))) continue;
     const slot = await slotOf(slots, worktree);
     const decision = await inspectWorktree({ worktree, primary, here, git, findMergedPull, slot });
+    if (decision.action === "remove" && slot?.processes?.length) {
+      const names = slot.processes.map(process => process.name ?? process.pid).join(", ");
+      Object.assign(decision, { action: "keep", reasonCode: "slot-in-use", policy: true,
+        reason: `${decision.reason}, but ${slot.processes.length} process${slot.processes.length === 1 ? "" : "es"} still run in the slot (${names}); \`delivery finish\` returns it` });
+    }
     if (decision.action === "remove" && apply) {
       try {
         await discard({ worktree, slot, primary, git, remove, pool });
         await git(primary.path, ["branch", "-D", worktree.branch]);
         decision.removed = true;
       } catch (error) {
-        decision.action = "keep";
-        decision.reason = `removal failed: ${firstLine(error)}`;
+        Object.assign(decision, { action: "keep", reasonCode: "removal-failed", failed: true, reason: `removal failed: ${firstLine(error)}` });
       }
     }
-    results.push({ path: worktree.path, branch: worktree.branch ?? null, pooled: Boolean(slot), ...decision });
+    results.push({ path: worktree.path, branch: worktree.branch ?? null, pooled: Boolean(slot), prunable: Boolean(worktree.prunable),
+      locked: Boolean(worktree.locked), ...decision });
   }
   return { primary: primary.path, apply, results };
 }
@@ -48,15 +55,18 @@ export async function cleanupWorktrees({ cwd = process.cwd(), apply = false, onl
 /**
  * Give up one checkout. A plain worktree is deleted. A pool slot is kept for the next task: its
  * scratch folder is cleared, because treehouse keeps ignored files, and it goes back to the pool.
+ *
+ * Invariant: only this checkout's own registration is removed (`git worktree remove <path>` once its folder is
+ * gone). Never a repository-wide `git worktree prune`: that would drop other tasks' and unverified records.
  */
 async function discard({ worktree, slot, primary, git, remove, pool, force = false }) {
   if (slot) {
     await remove(join(worktree.path, ".artifacts"));
     await pool.giveBack(worktree.path, { force });
-  } else {
-    await remove(worktree.path);
+    return;
   }
-  await git(primary.path, ["worktree", "prune"]);
+  await remove(worktree.path);
+  await git(primary.path, ["worktree", "remove", worktree.path]);
 }
 
 /**
@@ -152,37 +162,40 @@ async function isMerged({ worktree, primary, git, findMergedPull }) {
   }
 }
 
-/** Decide one worktree. Every refusal names the fact that blocked it; `forceable` marks the ones `finish --force` may pass. */
+/**
+ * Decide one worktree. Every refusal names the fact that blocked it, with a stable `reasonCode`; `forceable` marks
+ * the ones `finish --force` may pass, and `policy` the ones kept on purpose rather than for a problem to fix.
+ */
 export async function inspectWorktree({ worktree, primary, here, git, findMergedPull, slot = null }) {
-  const keep = (reason, forceable = false) => ({ action: "keep", reason, forceable });
-  if (worktree.locked) return keep("the worktree is locked");
-  if (worktree.prunable) return keep("the worktree folder is missing; `git worktree prune` clears the record");
+  const keep = (reasonCode, reason, { forceable = false, policy = false } = {}) => ({ action: "keep", reason, reasonCode, forceable, policy });
+  if (worktree.locked) return keep("locked", "the worktree is locked", { policy: true });
+  if (worktree.prunable) return keep("folder-missing", "the worktree folder is missing; `git worktree prune` clears the record");
   // Invariant: a slot nobody leased holds no task; it belongs to the pool and is never removed from here.
-  if (slot && slot.status !== "leased") return keep(`a pool slot that no task holds (${slot.status}); \`treehouse prune\` reclaims it`);
+  if (slot && slot.status !== "leased") return keep("idle-slot", `a pool slot that no task holds (${slot.status}); \`treehouse prune\` reclaims it`, { policy: true });
   const root = await canonical(worktree.path);
-  if (here === root || here.startsWith(root + sep)) return keep("the command is running inside this worktree");
-  if (worktree.bare) return keep("no branch is checked out");
+  if (here === root || here.startsWith(root + sep)) return keep("current-worktree", "the command is running inside this worktree", { policy: true });
+  if (worktree.bare) return keep("no-branch", "no branch is checked out");
   const nested = await findNestedRepository(worktree.path);
-  if (nested) return keep(`holds a separate Git repository at ${nested.replaceAll("\\", "/")}`);
-  if (worktree.detached || !worktree.branch) return keep("no branch is checked out", true);
+  if (nested) return keep("nested-repository", `holds a separate Git repository at ${nested.replaceAll("\\", "/")}`);
+  if (worktree.detached || !worktree.branch) return keep("no-branch", "no branch is checked out", { forceable: true });
   if ((await git(worktree.path, ["status", "--porcelain", "--untracked-files=all"])).trim()) {
-    return keep("uncommitted or untracked files", true);
+    return keep("uncommitted", "uncommitted or untracked files", { forceable: true });
   }
-  if (await exists(join(worktree.path, KEEP_MARKER))) return keep(`marked to keep by ${KEEP_MARKER.replaceAll("\\", "/")}`, true);
+  if (await exists(join(worktree.path, KEEP_MARKER))) return keep("keep-marker", `marked to keep by ${KEEP_MARKER.replaceAll("\\", "/")}`, { forceable: true, policy: true });
 
   let pull;
   // Rationale: no GitHub remote or no network is a fact about this worktree, not a reason to stop the whole pass.
   try { pull = await findMergedPull(primary.path, worktree.branch); } catch (error) {
-    return keep(`could not ask for a merged pull request (${firstLine(error)})`, true);
+    return keep("pull-lookup-failed", `could not ask for a merged pull request (${firstLine(error)})`, { forceable: true });
   }
-  if (!pull) return keep("no merged pull request for this branch", true);
+  if (!pull) return keep("no-merged-pull", "no merged pull request for this branch", { forceable: true });
   const head = (await git(worktree.path, ["rev-parse", "HEAD"])).trim();
   if (head !== pull.head) {
     const merged = await contains(git, primary.path, pull, head);
-    if (merged === null) return keep(`could not compare with pull request #${pull.number}; run cleanup again`);
-    if (!merged) return keep(`has commits that pull request #${pull.number} did not merge`, true);
+    if (merged === null) return keep("comparison-unavailable", `could not compare with pull request #${pull.number}; run cleanup again`);
+    if (!merged) return keep("unmerged-commits", `has commits that pull request #${pull.number} did not merge`, { forceable: true });
   }
-  return { action: "remove", reason: `pull request #${pull.number} merged`, pull: pull.number };
+  return { action: "remove", reason: `pull request #${pull.number} merged`, reasonCode: "pull-merged", policy: false, pull: pull.number };
 }
 
 /** Parse `git worktree list --porcelain`; the first entry is the primary checkout. */
@@ -224,7 +237,7 @@ async function contains(git, primary, pull, head) {
   }
 }
 
-async function findNestedRepository(root, relative = "", depth = 0) {
+export async function findNestedRepository(root, relative = "", depth = 0) {
   let entries;
   try { entries = await readdir(join(root, relative), { withFileTypes: true }); } catch { return null; }
   for (const entry of entries) {
@@ -255,7 +268,7 @@ async function defaultRemove(path) {
   await rm(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
 }
 
-async function exists(path) {
+export async function exists(path) {
   try { await lstat(path); return true; } catch { return false; }
 }
 

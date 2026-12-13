@@ -375,13 +375,23 @@ stop; a new attempt needs a new request.
 - Otherwise leave the worktree first, then from the primary checkout run `delivery finish <worktree>` for the
   one task that merged, naming it by path, by its folder under `.worktrees/` or by its branch. To sweep every
   merged task, run `delivery cleanup` to see what would be removed and `delivery cleanup --apply` to remove it.
+- `delivery cleanup` also maintains the repository: it deletes a local branch whose upstream is gone only when
+  its pull request keeps every commit, fast-forwards a clean primary checkout on the default branch, destroys
+  idle pool slots beyond the machine's warm reserve with treehouse's safe single-slot destroy, prunes verified
+  stale registrations and removes an empty `.worktrees/`. It never pushes. `--path <worktree>` limits it to one
+  task and leaves every other branch, slot and the default untouched. Its first line summarizes the run; the
+  **Left alone** list names every kept item with its reason. Report those reasons; never work around them.
+  `--json` prints one version 1 object; exit 0 is complete, 1 an error or partial apply, 2 a usage error.
+  `delivery pending` lists what has been left alone across runs and what needs a person.
 - Both remove a worktree and its local branch only when its PR merged and the checkout holds nothing else.
   They keep anything with uncommitted or untracked files, unmerged commits, a `.artifacts/KEEP` marker or a
   separate Git repository inside it, and say why. Never delete a kept worktree by hand; report the reason
   instead. Put a `.artifacts/KEEP` file in a worktree whose ignored files must survive.
 - A pool slot is returned to its pool, not deleted: its `.artifacts/` is cleared and the next task reuses the
   folder. Never return, prune or destroy a slot with treehouse yourself, and never switch pooled worktrees on
-  or off (`delivery pool on|off`); that choice is the maintainer's.
+  or off (`delivery pool on|off`) or change the warm reserve (`delivery pool --keep-idle`); that choice is the
+  maintainer's. A pooled machine uses only the pool: `delivery start` refuses when treehouse fails, and
+  refuses to continue a `.worktrees/` checkout; finish that one where it is.
 - `delivery finish <worktree> --force` removes a kept worktree with its uncommitted, untracked and ignored
   files, also past the keep marker. It never discards commits: a branch whose commits are not merged stays.
   A lock, a separate Git repository inside the worktree and the worktree the command runs in are never forced.

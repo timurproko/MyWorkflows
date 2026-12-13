@@ -76,7 +76,8 @@ describe("pooled worktrees setting", () => {
   it("is on until the machine's file says off, and needs treehouse to take effect", async () => {
     const { root, settings } = await repository();
     expect(await readPoolSetting(settings)).toBe(true);
-    expect(await poolState({ file: settings, pool: fakePool(root) })).toEqual({ enabled: true, installed: true, version: "v3.1.8", active: true });
+    expect(await poolState({ file: settings, pool: fakePool(root) })).toEqual({ enabled: true, installed: true, version: "v3.1.8", active: true, keepIdle: 2,
+      mode: "pooled", source: "auto", available: true, reason: null });
     expect(await poolState({ file: settings, pool: fakePool(root, { version: null }) })).toMatchObject({ enabled: true, installed: false, active: false });
 
     await writePoolSetting(false, settings);
@@ -260,5 +261,45 @@ describe("finish and cleanup with a pool", () => {
     const report = await cleanupWorktrees({ cwd: primary, apply: true, findMergedPull, pool });
     expect(report.results).toMatchObject([{ action: "keep", pooled: true }]);
     expect(existsSync(path)).toBe(true);
+  });
+});
+
+describe("one worktree solution", () => {
+  const broken = (root: string) => ({ ...fakePool(root), probe: async () => ({ installed: true, version: null, error: "treehouse: access denied" }) });
+
+  it("resolves the mode without a silent plain fallback", async () => {
+    const { root, settings } = await repository();
+    expect(await poolState({ file: settings, pool: fakePool(root, { version: null }) })).toMatchObject({ mode: "plain", source: "auto", available: true });
+    expect(await poolState({ file: settings, pool: broken(root) })).toMatchObject({ mode: "pooled", source: "auto", available: false, active: false,
+      reason: expect.stringContaining("access denied") });
+    await writePoolSetting(true, settings);
+    const missing = await poolState({ file: settings, pool: fakePool(root, { version: null }) });
+    expect(missing).toMatchObject({ mode: "pooled", source: "setting", available: false, reason: expect.stringContaining("not installed") });
+    expect(formatPool(missing)).toContain("plain worktrees are never used instead");
+    await writePoolSetting(false, settings);
+    expect(await poolState({ file: settings, pool: broken(root) })).toMatchObject({ mode: "plain", source: "setting", available: true });
+  });
+
+  it("refuses to start on a pooled machine whose treehouse fails, and never creates .worktrees", async () => {
+    const { root, primary, settings } = await repository();
+    await expect(startWorktree({ cwd: primary, branch: "feature/broken", pool: broken(root), file: settings })).rejects.toThrow("access denied");
+    await writePoolSetting(true, settings);
+    await expect(startWorktree({ cwd: primary, branch: "feature/missing", pool: fakePool(root, { version: null }), file: settings }))
+      .rejects.toThrow("delivery pool off");
+    expect(existsSync(join(primary, ".worktrees"))).toBe(false);
+  });
+
+  it("refuses to continue a checkout that lies in the other solution's place", async () => {
+    const { root, primary, settings } = await repository();
+    const legacy = await startWorktree({ cwd: primary, branch: "feature/legacy", pool: fakePool(root, { version: null }), file: settings });
+    const pool = fakePool(root);
+    await expect(startWorktree({ cwd: primary, branch: "feature/legacy", pool, file: settings })).rejects.toThrow(/outside the treehouse pool.*delivery finish/);
+    expect(pool.log).toEqual([]);
+    expect(existsSync(legacy.path)).toBe(true);
+
+    const slot = await startWorktree({ cwd: primary, branch: "feature/slot", pool, file: settings });
+    await writePoolSetting(false, settings);
+    await expect(startWorktree({ cwd: primary, branch: "feature/slot", pool, file: settings })).rejects.toThrow("outside .worktrees/");
+    expect(existsSync(slot.path)).toBe(true);
   });
 });
