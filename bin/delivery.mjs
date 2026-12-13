@@ -13,8 +13,10 @@ const USAGE = `Usage: delivery <command>
                                             branch, or from --base
   start --detach <name> [--base <branch>]   The same for a checkout without a branch, for reading only.
                                             --json prints path, branch, created and pooled as one JSON line
-  cleanup [--apply] [--path <worktree>]     Report, or with --apply remove, merged clean worktrees; a pool slot
-                                            is returned to its pool instead
+  cleanup [--apply] [--path <worktree>]     Report, or with --apply act on: merged clean worktrees (a pool slot
+                                            is returned to its pool instead) and local branches whose upstream
+                                            is gone, deleted only when their pull request keeps every commit.
+                                            --path limits it to one task; nothing else is touched
   finish <worktree> [--force]               Remove one task's worktree and its merged branch; the worktree is
                                             named by path, by its folder under .worktrees/, or by its branch.
                                             --force also discards its uncommitted, untracked and ignored
@@ -70,8 +72,10 @@ try {
     if (!result.ok) process.exitCode = 1;
   } else if (command === "cleanup") {
     const { values } = parseArgs({ args, options: { apply: { type: "boolean" }, path: { type: "string" } } });
-    const { cleanupWorktrees, formatReport } = await import("../scripts/worktree-cleanup.mjs");
-    console.log(formatReport(await cleanupWorktrees({ apply: Boolean(values.apply), only: values.path ?? null })));
+    const { cleanupRepository, formatCleanup } = await import("../scripts/repository-cleanup.mjs");
+    const report = await cleanupRepository({ apply: Boolean(values.apply), only: values.path ?? null });
+    console.log(formatCleanup(report));
+    if (report.status !== "ok") process.exitCode = 1;
     // Worktrees made by hand are never cleaned up unasked; they are named so somebody replaces them.
     const { misplacedReport } = await import("../scripts/worktree-guard.mjs");
     for (const line of await misplacedReport()) console.log(line);
