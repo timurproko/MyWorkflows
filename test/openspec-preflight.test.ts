@@ -36,7 +36,9 @@ async function fixture({ openSpec = true } = {}) {
   const git = (args: string[]) => execute("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", ...args], { cwd: root });
   await git(["init", "--quiet", "-b", "main"]);
   await write(root, openSpec ? { "openspec/config.yaml": "schema: spec-driven\n", "openspec/specs/example/spec.md": canonical,
-    "openspec/changes/inherited/proposal.md": "An unrelated plan inherited from main.\n" } : { "README.md": "Plain repository fixture.\n" });
+    "openspec/changes/inherited/proposal.md": "An unrelated plan inherited from main.\n",
+    "openspec/changes/archive/2026-01-01-first/design.md": "Historical first design.\n",
+    "openspec/changes/archive/2026-01-02-second/design.md": "Historical second design.\n" } : { "README.md": "Plain repository fixture.\n" });
   await git(["add", "."]); await git(["commit", "--quiet", "-m", "baseline"]);
   const base = (await git(["rev-parse", "HEAD"])).stdout.trim();
   await git(["update-ref", "refs/remotes/origin/main", base]);
@@ -111,6 +113,46 @@ describe("pinned OpenSpec publication preflight", () => {
     }
   }, 20_000);
 
+  it("allows one active change alongside edits to multiple historical archives", async () => {
+    const { root, checkLocal } = await fixture();
+    const archives = ["openspec/changes/archive/2026-01-01-first/design.md", "openspec/changes/archive/2026-01-02-second/design.md"];
+    await write(root, Object.fromEntries(archives.map(path => [path, "Corrected historical wording.\n"])));
+    expect(assertSingleChange(["openspec/changes/example/tasks.md", ...archives], { change: "example" })).toEqual(["example"]);
+    await expect(checkLocal(body)).resolves.toBeUndefined();
+  }, 20_000);
+
+  it("treats archive-only edits as an ordinary unassociated PR locally and remotely", async () => {
+    const { root, checkLocal } = await fixture();
+    await rm(join(root, "openspec/changes/example"), { recursive: true });
+    const archives = ["openspec/changes/archive/2026-01-01-first/design.md", "openspec/changes/archive/2026-01-02-second/design.md"];
+    await write(root, Object.fromEntries(archives.map(path => [path, "Corrected historical wording.\n"])));
+    const plain = body.split("## Automation")[0]!;
+    expect(assertSingleChange(archives, null)).toEqual([]);
+    await expect(checkLocal(plain)).resolves.toBeUndefined();
+    const run = async (_command: string, args: string[]) => {
+      if (args[0] === "repo") return { stdout: "owner/repo\n", stderr: "" };
+      const path = args[1];
+      if (path === "/repos/owner/repo/pulls/7") return { stdout: JSON.stringify({ number: 7, body: plain,
+        changed_files: archives.length, base: { sha: "a".repeat(40) }, head: { sha: "b".repeat(40) } }), stderr: "" };
+      if (path?.includes("/files?")) return { stdout: JSON.stringify(archives.map(filename => ({ filename, status: "modified" }))), stderr: "" };
+      throw new Error(`unexpected read ${path}`);
+    };
+    await expect(checkPullOpenSpec(plain, "7", { run, toolRoot })).resolves.toBeUndefined();
+  }, 20_000);
+
+  it("accepts only the linked finalized archive without counting it as an active change", () => {
+    const archive = "openspec/changes/archive/2026-09-15-example/";
+    const paths = [`${archive}tasks.md`, "openspec/changes/archive/2026-01-01-first/design.md"];
+    expect(assertSingleChange(paths, { change: "example", archive })).toEqual([]);
+    expect(assertSingleChange(["openspec/changes/example/tasks.md", ...paths], { change: "example", archive })).toEqual(["example"]);
+    expect(() => assertSingleChange(paths, { change: "example" })).toThrow("delivery-change-association");
+    expect(() => assertSingleChange(paths.slice(1), { change: "example", archive })).toThrow("delivery-change-association");
+    expect(() => assertSingleChange([...paths, "openspec/changes/added/tasks.md"], { change: "example", archive }))
+      .toThrow("delivery-change-association");
+    expect(() => assertSingleChange(["openspec/changes/example/tasks.md", "openspec/changes/renamed/tasks.md", ...paths], { change: "example", archive }))
+      .toThrow("delivery-change-count");
+  });
+
   it("fails locally for two changes and for missing or mismatched association", async () => {
     const { root, checkLocal } = await fixture();
     await write(root, { "openspec/changes/second/proposal.md": "A second carried plan.\n" });
@@ -171,7 +213,8 @@ describe("pinned OpenSpec publication preflight", () => {
       blobs.set(sha, bytes); return { path, sha, mode: "100644", type: "blob" };
     });
     let drift = false, reads = 0, omit: string | null = null;
-    const changed = Object.keys(files()).map(filename => ({ filename, status: "added" }));
+    const changed = [...Object.keys(files()), "openspec/changes/archive/2026-01-01-first/design.md",
+      "openspec/changes/archive/2026-01-02-second/design.md"].map(filename => ({ filename, status: "added" }));
     const run = async (_command: string, args: string[]) => {
       let value: unknown;
       if (args[0] === "repo") return { stdout: "owner/repo\n", stderr: "" };

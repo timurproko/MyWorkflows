@@ -258,7 +258,8 @@ export async function reconcileFinalization({ reader, publisher, number, toolRoo
 
     const mergeBase = await git(["merge-base", target, head]);
     const changedPaths = await git(["diff", "--name-only", "--no-renames", "-z", mergeBase, head, "--", "openspec"]);
-    assertSingleChange(changedPaths.split("\0").filter(Boolean), implementation);
+    // A finalization push may precede its body update; use the archive established from this exact tree.
+    assertSingleChange(changedPaths.split("\0").filter(Boolean), { ...implementation, archive });
     const manifest = archive ? parseConditionalAcceptance(await readFile(join(checkout, archive, "acceptance.md"), "utf8")) : null;
     const baseline = manifest?.specBaseSha ?? mergeBase;
     // Never repair a corrupt record on the same certified head. Developer fixes on a new head can be re-finalized.

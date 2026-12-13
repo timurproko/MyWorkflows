@@ -42,7 +42,9 @@ describe("OpenSpec skills", () => {
     expect(normalized).not.toContain('delivery delivery');
     expect(normalized).not.toContain('npx delivery');
     expect(normalized).toContain('openspec/specs/example/spec.md');
-    expect(normalized).toContain('Exactly one OpenSpec change');
+    expect(normalized).toContain('Exactly one active OpenSpec change');
+    expect(normalized).toContain('Historical edits under `openspec/changes/archive/` do not count');
+    expect(normalized).toContain('archive-only pull requests omit Automation');
     expect(normalized).toContain('keep its `.openspec.yaml`');
     expect(normalized).toContain('even when upstream calls design conditional');
     expect(normalized).toContain('including dotfiles');
@@ -100,10 +102,11 @@ describe("OpenSpec skills", () => {
     await installOpenspecSkills({ home, root, generate });
     const linked = join(home, '.agents', 'skills', 'openspec-propose', 'SKILL.md');
     await writeFile(linked, 'old instructions: openspec validate example --strict\n');
-    await writeFile(join(root, '.generated', 'openspec-version'), `${pinned}\ndelivery-guidance-v1\n`);
+    await writeFile(join(root, '.generated', 'openspec-version'), `${pinned}\ndelivery-guidance-v4\n`);
     expect(await installOpenspecSkills({ home, root, generate })).toContain(`generated 1 OpenSpec ${pinned} skills`);
     expect(await readFile(linked, 'utf8')).toContain('delivery openspec validate example --strict');
-    expect(await readFile(join(root, '.generated', 'openspec-version'), 'utf8')).toContain('delivery-guidance-v4');
+    expect(await readFile(linked, 'utf8')).toContain('Historical edits under `openspec/changes/archive/` do not count');
+    expect(await readFile(join(root, '.generated', 'openspec-version'), 'utf8')).toContain('delivery-guidance-v5');
   });
 
   it("generates the pinned version once, withholds the skills the bot owns, and links the rest for every agent", async () => {
