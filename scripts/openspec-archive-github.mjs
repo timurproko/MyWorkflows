@@ -177,7 +177,7 @@ export async function validateVersion3Candidate(reader, number) {
     return deliveredArchivePaths.has(expected) && (file.status === "removed" || file.filename === expected) ? [source] : [];
   }));
   for (const path of changed) {
-    if (path.startsWith("openspec/changes/") && !path.startsWith(implementation.archive) && !archivedSources.has(path)) {
+    if (path.startsWith("openspec/changes/") && !path.startsWith("openspec/changes/archive/") && !archivedSources.has(path)) {
       throw archiveFailure("delivery-unexpected-openspec-path", path);
     }
     if (path.startsWith("openspec/specs/") && !specPaths.has(path)) throw archiveFailure("delivery-unexpected-openspec-path", path);

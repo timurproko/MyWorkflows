@@ -52,6 +52,8 @@ async function fixture() {
   await commit(seed, "Fixture base", {
     "openspec/config.yaml": "schema: spec-driven\n",
     "openspec/changes/archive/.gitkeep": "",
+    "openspec/changes/archive/2026-01-01-first/design.md": "Historical first design.\n",
+    "openspec/changes/archive/2026-01-02-second/design.md": "Historical second design.\n",
     "openspec/specs/example/spec.md": spec(requirement("Example behavior", "preserve existing behavior")),
     "src/app.txt": "base\n",
   });
@@ -130,10 +132,48 @@ describe("trusted finalization publication", () => {
     await git(f.seed, ["push", "--quiet", "origin", "feature/example"]);
     const before = await f.remoteHead();
     await expect(f.reconcile()).resolves.toMatchObject({ disposition: "blocked", reason: "draft-delivery-change-count",
-      detail: expect.stringContaining("Exactly one OpenSpec change per pull request is allowed; found 2: example, second") });
+      detail: expect.stringContaining("Exactly one active OpenSpec change per pull request is allowed; found 2: example, second") });
     expect(await f.remoteHead()).toBe(before);
     expect(f.state.readyCalls).toBe(0);
   }, 120_000);
+
+  it("promotes and finalizes one active change alongside archive edits and validates the archive-only final diff", async () => {
+    const f = await fixture();
+    f.state.draft = true;
+    await commit(f.seed, "correct historical designs", {
+      "openspec/changes/archive/2026-01-01-first/design.md": "Corrected first design.\n",
+      "openspec/changes/archive/2026-01-02-second/design.md": "Corrected second design.\n",
+    });
+    await git(f.seed, ["push", "--quiet", "origin", "feature/example"]);
+    await expect(f.reconcile()).resolves.toMatchObject({ disposition: "promoted" });
+    await expect(f.reconcile()).resolves.toMatchObject({ disposition: "finalized" });
+    await expect(validateVersion3Candidate(f.apiReader(), 7)).resolves.toMatchObject({ disposition: "ready-for-maintainer-integration" });
+    await expect(f.reconcile()).resolves.toMatchObject({ disposition: "already-finalized" });
+    expect(await f.remoteFile("openspec/changes/archive/2026-01-01-first/design.md")).toBe("Corrected first design.");
+    expect(await f.remoteFile("openspec/changes/archive/2026-01-02-second/design.md")).toBe("Corrected second design.");
+    // Recover the bot push/body-update window without requiring an active path in the final PR diff.
+    f.state.body = body();
+    await expect(f.reconcile()).resolves.toMatchObject({ disposition: "body-updated", commits: [] });
+  }, 120_000);
+
+  it("promotes archive-only edits without an Automation association or finalization", async () => {
+    const f = await fixture();
+    f.state.draft = true;
+    f.state.body = body().split("## Automation")[0]!;
+    await rm(join(f.seed, "openspec/changes/example"), { recursive: true });
+    await commit(f.seed, "archive wording only", {
+      "src/app.txt": "base\n",
+      "openspec/changes/archive/2026-01-01-first/design.md": "Corrected first design.\n",
+      "openspec/changes/archive/2026-01-02-second/design.md": "Corrected second design.\n",
+    });
+    await git(f.seed, ["push", "--quiet", "origin", "feature/example"]);
+    const before = await f.remoteHead();
+    await expect(f.reconcile({ reader: f.apiReader() })).resolves.toMatchObject({ disposition: "promoted" });
+    await expect(f.reconcile({ reader: f.apiReader() })).resolves.toMatchObject({ disposition: "skipped", reason: "unassociated" });
+    expect(await f.remoteHead()).toBe(before);
+    expect(f.state.readyCalls).toBe(1);
+    expect(f.mutations).toEqual([]);
+  }, 60_000);
 
   it.each([".openspec.yaml", "proposal.md", "design.md", "tasks.md", "specs/example/spec.md"])("keeps a completed draft missing %s green without writes", async missing => {
     const f = await fixture();

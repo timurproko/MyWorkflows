@@ -16,7 +16,7 @@ const repairs: [string, string][] = [
   ["acceptance-layout-phase acceptance-layout-sections acceptance-layout-proposal acceptance-layout-automation acceptance-version",
     "Restore the shared Proposal/Implementation/Acceptance/Automation body format and run delivery check-body."],
   ["missing-implementation-association", "Link the carried OpenSpec change in Automation before promotion."],
-  ["delivery-change-count delivery-change-association", "Carry exactly one OpenSpec change matching Automation; split multiple changes into separate PRs."],
+  ["delivery-change-count delivery-change-association", "Carry exactly one active OpenSpec change matching Automation; split multiple active changes into separate PRs. Historical archive edits do not count or require Automation."],
   ["active-change-path association-diff-identity association-diff", "Repair change paths or restore complete trustworthy PR-diff evidence, then rerun delivery."],
   ["delivery-target-stale", "Reconcile the unfinished delivery with the current default branch and rerun delivery; never refresh a clean ready head just for provenance."],
   ["delivery-tasks-missing", "Restore the linked change's tasks.md before rerunning delivery."],
