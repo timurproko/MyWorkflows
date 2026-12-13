@@ -4,6 +4,8 @@
 
 This is the owner's **separate scratch outcome**, planned alongside [delivery-cleanup-branches.md](delivery-cleanup-branches.md) in draft PR #67. Implement it in a **follow-up PR**, proposed branch `feature/delivery-task-scratch`, after separate approval and the shared cleanup/ownership contracts are available. No scratch command, root, settings, adopter changes or cleanup is implemented by this planning PR. No second PR is opened now. This repository has no OpenSpec directory; the future draft uses Proposal/Implementation without Automation unless that changes before work starts.
 
+**Reduced-scope note (2026-12-13):** the owner decided treehouse will not be changed, and the cleanup plan was reduced accordingly. It no longer provides the task/lease owner registry (`scripts/pool-owners.mjs`), process-identity liveness, pending notices or machine-wide inventory that this plan names as dependencies; it does provide the repository cleanup report, JSON v1 and the pending journal (`scripts/cleanup-pending.mjs`). Re-plan those dependencies before this follow-up starts.
+
 Proposed future PR title: `feat(delivery): manage task scratch lifecycle`.
 
 Its one unchecked Implementation outcome:
