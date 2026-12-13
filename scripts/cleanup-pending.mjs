@@ -57,17 +57,22 @@ async function writePending(file, journal) {
 
 /**
  * Record one run's items for one repository. `scope` limits the update to one task's `paths` and `branches`;
- * without it every record of the repository is replaced by what this run saw.
+ * without it every record of the repository is replaced by what this run saw, except those `unsettled` names.
+ *
+ * Invariant: a record is resolved only by a run that re-inspected it. `unsettled(record)` is true when the phase
+ * that owns the record was skipped or failed; such a record stays as it was and is counted as `deferred`.
  */
-export async function recordPending({ file = PENDING_FILE, root, items, scope = null, now = Date.now() }) {
+export async function recordPending({ file = PENDING_FILE, root, items, scope = null, unsettled = () => false, now = Date.now() }) {
   const journal = await readPending(file);
   const before = journal.repositories[root]?.items ?? {};
-  const inScope = record => !scope || (record.path && scope.paths?.includes(record.path)) || (record.kind === "branch" && scope.branches?.includes(record.name));
+  const inScope = record => !unsettled(record) && (!scope || (record.path && scope.paths?.includes(record.path)) || (record.kind === "branch" && scope.branches?.includes(record.name)));
   const next = {};
   for (const [key, record] of Object.entries(before)) if (!inScope(record)) next[key] = record;
+  const seen = new Set();
   const stamp = new Date(now).toISOString();
   for (const item of items.filter(entry => entry.action === "keep" || entry.result === "failed")) {
     const key = pendingKey(item);
+    seen.add(key);
     const old = before[key];
     next[key] = { key, kind: item.kind, name: item.name, path: item.path, reasonCode: item.reasonCode, reason: item.reason,
       result: item.result, policy: Boolean(item.policy), firstSeenAt: old?.firstSeenAt ?? stamp, lastSeenAt: stamp,
@@ -76,7 +81,7 @@ export async function recordPending({ file = PENDING_FILE, root, items, scope = 
   if (Object.keys(next).length) journal.repositories[root] = { items: next };
   else delete journal.repositories[root];
   await writePending(file, journal);
-  return summarizePending(journal.repositories[root]?.items ?? {}, { now, deferred: scope ? Object.values(next).filter(record => !inScope(record)) : [] });
+  return summarizePending(journal.repositories[root]?.items ?? {}, { now, deferred: Object.values(next).filter(record => !seen.has(record.key) && !inScope(record)) });
 }
 
 /** Counts for a report. Policy-retained items (warm reserve, unpublished branch, explicit KEEP) never need a person. */

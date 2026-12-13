@@ -153,6 +153,39 @@ describe("repository cleanup: default branch", { timeout: 60_000 }, () => {
     expect(await git(primary, "rev-parse", "HEAD~1")).toBe(before);
   });
 
+  it("refuses when the primary switches to a task branch during the fetch, and touches neither branch", async () => {
+    const { root, origin, primary } = await repository();
+    await advanceOrigin(root, origin);
+    const before = await git(primary, "rev-parse", "HEAD");
+    await git(primary, "branch", "feature/task");
+    const switching = async (cwd: string, args: string[]) => {
+      const out = await defaultGit(cwd, args);
+      if (args[0] === "fetch") await git(primary, "checkout", "--quiet", "feature/task");
+      return out;
+    };
+    const report = await clean({ cwd: primary, apply: true, git: switching, findPulls: none, pool: noPool });
+    expect(defaultItem(report)).toMatchObject({ name: "main", action: "keep", result: "kept", reasonCode: "primary-not-on-default", behind: 1 });
+    expect(report.summary.defaultCommits).toBe(0);
+    expect(await git(primary, "rev-parse", "refs/heads/feature/task")).toBe(before);
+    expect(await git(primary, "rev-parse", "refs/heads/main")).toBe(before);
+  });
+
+  it("refuses when the primary switches branch right before the merge", async () => {
+    const { root, origin, primary } = await repository();
+    await advanceOrigin(root, origin);
+    const before = await git(primary, "rev-parse", "HEAD");
+    await git(primary, "branch", "feature/task");
+    const switching = async (cwd: string, args: string[]) => {
+      const out = await defaultGit(cwd, args);
+      if (args[0] === "status" && args.includes("--porcelain")) await git(primary, "checkout", "--quiet", "feature/task");
+      return out;
+    };
+    const report = await clean({ cwd: primary, apply: true, git: switching, findPulls: none, pool: noPool });
+    expect(defaultItem(report)).toMatchObject({ action: "keep", reasonCode: "changed-during-cleanup" });
+    expect(await git(primary, "rev-parse", "refs/heads/feature/task")).toBe(before);
+    expect(await git(primary, "rev-parse", "refs/heads/main")).toBe(before);
+  });
+
   it("path scope leaves a behind primary unchanged", async () => {
     const { root, origin, primary } = await repository();
     await advanceOrigin(root, origin);
@@ -346,6 +379,41 @@ describe("repository cleanup: one worktree solution", { timeout: 60_000 }, () =>
     expect(report.phases.registrations).toBe("out-of-scope");
     expect(await git(primary, "worktree", "list")).toContain("gone");
   });
+
+  it("path scope removes the merged task's registration and leaves an unrelated prunable one", async () => {
+    const { root, primary } = await repository();
+    const task = join(primary, ".worktrees", "task"), unrelated = join(primary, ".worktrees", "unrelated");
+    await git(primary, "worktree", "add", "--quiet", "-b", "feature/task", task);
+    await git(primary, "worktree", "add", "--quiet", "-b", "feature/unrelated", unrelated);
+    await rm(unrelated, { recursive: true, force: true });
+    const head = await git(task, "rev-parse", "HEAD");
+    const report = await clean({ cwd: primary, apply: true, only: task, findPulls: none, pool: noPool,
+      settingsFile: join(root, "settings.json"), findMergedPull: async () => ({ number: 7, head }) });
+    expect(item(report, "feature/task")).toMatchObject({ kind: "worktree", action: "remove", result: "applied" });
+    const listed = await git(primary, "worktree", "list");
+    expect(listed).not.toContain("task");
+    expect(listed).toContain("unrelated");
+  });
+
+  it("an apply that removes a merged worktree never prunes an unverified registration beside it", async () => {
+    const { root, primary } = await repository();
+    const legacy = join(primary, ".worktrees", "old"), outside = join(root, "elsewhere");
+    await git(primary, "worktree", "add", "--quiet", "-b", "feature/old", legacy);
+    await git(primary, "worktree", "add", "--quiet", "--detach", outside);
+    // Its .git link is gone, so Git calls it prunable, but the folder and its files are still there.
+    await rm(join(outside, ".git"), { force: true });
+    await writeFile(join(outside, "work.txt"), "work");
+    const head = await git(legacy, "rev-parse", "HEAD");
+    const failing = { slots: async () => [], inspect: async () => { throw new Error("pool unreadable"); } };
+    const options = { cwd: primary, findPulls: none, pool: failing, settingsFile: join(root, "settings.json"), findMergedPull: async () => ({ number: 1, head }) };
+    const preview = await clean(options);
+    expect(preview.items.find((entry: any) => entry.kind === "registration")).toMatchObject({ action: "keep", reasonCode: "path-unverified" });
+    const applied = await clean({ ...options, apply: true });
+    expect(item(applied, "feature/old")).toMatchObject({ kind: "worktree", action: "remove", result: "applied" });
+    expect(applied.items.find((entry: any) => entry.kind === "registration")).toMatchObject({ action: "keep", reasonCode: "path-unverified" });
+    expect(await git(primary, "worktree", "list")).toContain("elsewhere");
+    expect(existsSync(join(outside, "work.txt"))).toBe(true);
+  });
 });
 
 describe("repository cleanup: report, JSON and journal", { timeout: 60_000 }, () => {
@@ -391,6 +459,30 @@ describe("repository cleanup: report, JSON and journal", { timeout: 60_000 }, ()
     expect(broken.pending.available).toBe(false);
     expect(broken.errors).toEqual(expect.arrayContaining([{ phase: "pending", message: expect.stringContaining("not valid JSON") }]));
     expect(await readFile(join(primary, "..", "pending.json"), "utf8")).toBe("not json");
+  });
+
+  it("keeps the records of a phase that was skipped or failed instead of resolving them", async () => {
+    const { primary, origin } = await repository();
+    const head = await publishedThenDeleted(primary, "feature/ahead", 9);
+    await git(primary, "checkout", "--quiet", "feature/ahead");
+    await writeFile(join(primary, "later.txt"), "later");
+    await git(primary, "add", "-A");
+    await git(primary, "commit", "--quiet", "-m", "later");
+    await git(primary, "checkout", "--quiet", "main");
+    const findPulls = async () => [{ number: 9, state: "MERGED", head, base: "main" }];
+    await clean({ cwd: primary, findPulls, pool: noPool, now: Date.parse("2026-12-01T00:00:00Z") });
+    await clean({ cwd: primary, findPulls, pool: noPool, now: Date.parse("2026-12-02T00:00:00Z") });
+
+    await git(primary, "remote", "set-url", "origin", join(origin, "..", "missing.git"));
+    const offline = await clean({ cwd: primary, findPulls, pool: noPool, now: Date.parse("2026-12-03T00:00:00Z") });
+    expect(offline.phases).toMatchObject({ fetch: "error", branches: "skipped" });
+    expect(offline.pending).toMatchObject({ total: 1, deferred: 1 });
+    expect(offline.pending.items[0]).toMatchObject({ name: "feature/ahead", observations: 2, firstSeenAt: "2026-12-01T00:00:00.000Z" });
+
+    await git(primary, "remote", "set-url", "origin", origin);
+    const online = await clean({ cwd: primary, findPulls, pool: noPool, now: Date.parse("2026-12-05T00:00:00Z") });
+    expect(online.pending).toMatchObject({ total: 1, deferred: 0, warning: true });
+    expect(online.pending.items[0]).toMatchObject({ name: "feature/ahead", observations: 3, firstSeenAt: "2026-12-01T00:00:00.000Z" });
   });
 
   it("path scope leaves unrelated maintenance unchanged", async () => {

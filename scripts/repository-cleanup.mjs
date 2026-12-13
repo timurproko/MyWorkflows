@@ -97,7 +97,10 @@ export async function cleanupRepository({ cwd = process.cwd(), apply = false, on
   try {
     const scope = only ? { paths: report.items.filter(item => item.kind !== "branch").map(item => item.path).concat(report.scope.worktree),
       branches: report.items.map(item => item.name).filter(Boolean) } : null;
-    report.pending = await recordPending({ file: pendingFile, root: report.repository.root, items: report.items, scope, now });
+    // Invariant: a record whose phase did not finish was not re-inspected, so this run never resolves it.
+    const settled = phase => ["done", "not-used"].includes(report.phases[phase]);
+    const unsettled = record => !(KIND_PHASES[record.kind] ?? ["worktrees"]).every(settled);
+    report.pending = await recordPending({ file: pendingFile, root: report.repository.root, items: report.items, scope, ...(only ? {} : { unsettled }), now });
   } catch (failure) {
     report.pending = { available: false, total: null, needsPerson: null, oldestAgeSeconds: null, warning: false, deferred: null, items: [] };
     error("pending", firstLine(failure));
@@ -106,6 +109,10 @@ export async function cleanupRepository({ cwd = process.cwd(), apply = false, on
   finishStatus(report);
   return envelope(report);
 }
+
+/** The phases that inspect each kind of item; a record is re-inspected only when all of them finished. */
+const KIND_PHASES = { branch: ["branches"], default: ["default"], worktree: ["worktrees"], slot: ["worktrees", "pool"],
+  registration: ["registrations"], folder: ["registrations"] };
 
 /** The JSON contract, version 1: every key is always present, in this order. */
 function envelope(report) {
@@ -155,7 +162,7 @@ async function annotateMisplaced(report, { cwd, git, pool, mode }) {
 /**
  * Prune worktree registrations whose folder is gone, and the empty `.worktrees/` parent.
  *
- * Invariant: `git worktree prune --expire now` runs only when every prunable record is verified: unlocked, its
+ * Invariant: records are removed (each by its own path) only when every prunable record is verified: unlocked, its
  * path positively absent (ENOENT, not merely unreadable) and not a pool slot. One unverified record keeps them
  * all. A folder under `.worktrees/` that Git does not know is reported as unverified and never deleted; the
  * parent is removed only when empty, and never recursively.
@@ -183,8 +190,15 @@ export async function cleanupRegistrations({ cwd, apply, git, slotPaths }) {
     else items.push(cleanupItem({ ...base, action: "prune", result: apply ? "applied" : "planned", reasonCode: "registration-stale", reason: "its folder is gone; Git's record is pruned" }));
   }
   if (apply && stale.length && !blocked.length) {
-    try { await git(primary.path, ["worktree", "prune", "--expire", "now"]); } catch (failure) {
-      for (const item of items) Object.assign(item, { action: "keep", result: "failed", reasonCode: "prune-failed", reason: `git worktree prune failed: ${firstLine(failure)}` });
+    // Rationale: one verified record at a time, by its path, so a record that turned stale after the check is never swept along.
+    for (const item of items) {
+      if ((await absence(item.path)) !== "absent") {
+        Object.assign(item, { action: "keep", result: "kept", reasonCode: "changed-during-cleanup", reason: "its folder reappeared during cleanup" });
+        continue;
+      }
+      try { await git(primary.path, ["worktree", "remove", item.path]); } catch (failure) {
+        Object.assign(item, { action: "keep", result: "failed", reasonCode: "prune-failed", reason: `git worktree remove failed: ${firstLine(failure)}` });
+      }
     }
   }
 
@@ -271,8 +285,10 @@ export async function updateDefault({ primary, defaultBranch, apply, git }) {
   if (behind === 0) return cleanupItem({ ...base, ...counts, action: "none", result: "unchanged", reasonCode: ahead ? "default-ahead" : "up-to-date",
     reason: ahead ? `${ahead} local commit${ahead === 1 ? "" : "s"} not on origin` : "up to date with origin" });
   if (ahead) return keep("default-diverged", `${ahead} local commit${ahead === 1 ? "" : "s"} not on origin and ${behind} behind; only a fast-forward is ever done`, counts);
-  if (primary.branch !== defaultBranch) {
-    return keep("primary-not-on-default", `the primary checkout is on ${primary.branch ?? "a detached HEAD"}, not ${defaultBranch}; ${behind} behind`, counts);
+  // Invariant: the checkout's branch is read now, after the fetch and the branch phase, never from an earlier snapshot.
+  const current = await currentBranch(git, primary.path);
+  if (current !== defaultBranch) {
+    return keep("primary-not-on-default", `the primary checkout is on ${current ?? "a detached HEAD"}, not ${defaultBranch}; ${behind} behind`, counts);
   }
   const operation = await operationInProgress(git, primary.path);
   if (operation) return keep("operation-in-progress", `a ${operation} is in progress in the primary checkout; ${behind} behind`, counts);
@@ -281,12 +297,28 @@ export async function updateDefault({ primary, defaultBranch, apply, git }) {
   }
   const reason = `${behind} commit${behind === 1 ? "" : "s"} behind origin`;
   if (!apply) return cleanupItem({ ...base, ...counts, action: "fast-forward", result: "planned", reasonCode: "default-behind", reason });
+  // Invariant: immediately before the merge the checkout must still be on the default branch at the inspected tip.
+  const nowOn = await currentBranch(git, primary.path), nowAt = await revParse(git, primary.path, `refs/heads/${defaultBranch}`);
+  if (nowOn !== defaultBranch || nowAt !== local) {
+    return keep("changed-during-cleanup", `the primary checkout changed during cleanup (now on ${nowOn ?? "a detached HEAD"}${nowAt && nowAt !== local ? `, ${defaultBranch} at ${nowAt.slice(0, 12)}` : ""}); nothing was merged`, counts);
+  }
   try {
     await git(primary.path, ["merge", "--ff-only", "--quiet", origin]);
-    return cleanupItem({ ...base, ...counts, head: origin, action: "fast-forward", result: "applied", reasonCode: "default-behind", reason });
   } catch (failure) {
     return cleanupItem({ ...base, ...counts, action: "fast-forward", result: "failed", reasonCode: "fast-forward-failed", reason: `fast-forward failed: ${firstLine(failure)}` });
   }
+  // Success is reported only when the default ref itself now holds origin's tip and the checkout is still on it.
+  const after = await revParse(git, primary.path, `refs/heads/${defaultBranch}`), afterOn = await currentBranch(git, primary.path);
+  if (after !== origin || afterOn !== defaultBranch) {
+    return cleanupItem({ ...base, ...counts, head: after, action: "fast-forward", result: "failed", reasonCode: "fast-forward-unverified",
+      reason: `after the merge ${defaultBranch} is at ${after?.slice(0, 12) ?? "nothing"} and the checkout on ${afterOn ?? "a detached HEAD"}, not origin's ${origin.slice(0, 12)}; check the primary checkout` });
+  }
+  return cleanupItem({ ...base, ...counts, head: origin, action: "fast-forward", result: "applied", reasonCode: "default-behind", reason });
+}
+
+/** The branch the checkout is on now, or null when HEAD is detached. */
+async function currentBranch(git, cwd) {
+  try { return (await git(cwd, ["symbolic-ref", "--quiet", "HEAD"])).trim().replace(/^refs\/heads\//, "") || null; } catch { return null; }
 }
 
 const OPERATIONS = [["MERGE_HEAD", "merge"], ["rebase-merge", "rebase"], ["rebase-apply", "rebase"], ["CHERRY_PICK_HEAD", "cherry-pick"], ["REVERT_HEAD", "revert"]];

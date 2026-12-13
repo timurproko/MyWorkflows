@@ -22,15 +22,18 @@
 4. **Default branch.** The primary checkout's default branch is fast-forwarded to origin only when the checkout is
    on it, clean (no tracked, staged or untracked change), has no merge, rebase, cherry-pick or revert in progress,
    and is behind without being ahead. Otherwise `ahead`, `behind` and the refusal are reported. It never stashes,
-   switches, resets or rebases.
+   switches, resets or rebases. The checkout's branch and the default tip are read again right before the merge;
+   a change refuses with `changed-during-cleanup`, and success is reported only once the default ref holds origin's tip.
 5. **Idle pool slots.** Only when a linked worktree lies outside `.worktrees/`, and only if `treehouse status --json`
    reads cleanly. The lowest-numbered `cleanupIdleSlots` idle slots (default 2) stay as the warm reserve. Each
    other idle slot must be clean, unmarked and without a nested repository, then goes through
    `treehouse destroy <slot> --yes`: never `--all` or `--include-*`. Treehouse's refusal keeps the slot with its
    message; a rescan confirms each removal. Leased slots are listed with holder, lease time, age and processes,
    and are never returned or destroyed here.
-6. **Registrations and `.worktrees/`.** `git worktree prune --expire now` runs only when every prunable record is
-   unlocked, its folder positively absent and not a pool slot; one unverified record keeps them all. A folder in
+6. **Registrations and `.worktrees/`.** Stale records are removed one by one, each by its own path with
+   `git worktree remove`, only when every prunable record is unlocked, its folder positively absent and not a pool
+   slot; one unverified record keeps them all. No phase runs a repository-wide `git worktree prune`: removing one
+   task's worktree removes only that task's registration. A folder in
    `.worktrees/` that Git does not know is reported as unverified and left alone. An empty `.worktrees/` that no
    registration points into is removed, never recursively.
 
@@ -66,7 +69,8 @@ operational or verification error or a partial apply, 2 a usage or configuration
 
 `~/.workflow/state/cleanup-pending.v1.json` (ignored by Git) records every kept or failed item per repository with
 `firstSeenAt`, `lastSeenAt`, observations and reason. A run without `--path` re-inspects the repository, which is the
-retry; items it no longer sees are resolved. An item needs a person after 5 observations or 7 days, unless it is
+retry; items it no longer sees are resolved. Records of a phase that was skipped or failed (a failed fetch, say) are
+not re-inspected, so they stay as they were and count as `deferred`. An item needs a person after 5 observations or 7 days, unless it is
 kept on purpose (warm reserve, an unpublished branch, a keep marker); a warning shows once the oldest is 3 days old.
 `--path` and `delivery finish` update only that task's records and count the rest as `deferred`. A journal that
 cannot be read is never overwritten: the run reports an error and exits 1. `delivery pending [--json]` lists it.

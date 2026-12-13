@@ -55,15 +55,18 @@ export async function cleanupWorktrees({ cwd = process.cwd(), apply = false, onl
 /**
  * Give up one checkout. A plain worktree is deleted. A pool slot is kept for the next task: its
  * scratch folder is cleared, because treehouse keeps ignored files, and it goes back to the pool.
+ *
+ * Invariant: only this checkout's own registration is removed (`git worktree remove <path>` once its folder is
+ * gone). Never a repository-wide `git worktree prune`: that would drop other tasks' and unverified records.
  */
 async function discard({ worktree, slot, primary, git, remove, pool, force = false }) {
   if (slot) {
     await remove(join(worktree.path, ".artifacts"));
     await pool.giveBack(worktree.path, { force });
-  } else {
-    await remove(worktree.path);
+    return;
   }
-  await git(primary.path, ["worktree", "prune"]);
+  await remove(worktree.path);
+  await git(primary.path, ["worktree", "remove", worktree.path]);
 }
 
 /**
