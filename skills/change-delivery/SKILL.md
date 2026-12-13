@@ -72,8 +72,10 @@ command for validation: its version is not the shared workflow's pinned version,
 Translate bare command hints printed by upstream into the delivery wrapper. A startup warning names global
 version drift; it does not change the global installation.
 
-A pull request carrying OpenSpec work must carry **exactly one OpenSpec change** and link that change in
-Automation. Split multiple changes into separate PRs; unrelated active changes inherited from the base do not count.
+A pull request carrying active OpenSpec work must carry **exactly one active OpenSpec change** and link that change in
+Automation. Split multiple active changes into separate PRs; unrelated active changes inherited from the base do not count.
+Historical edits under `openspec/changes/archive/` do not count and may accompany one active change. Archive-only PRs
+omit Automation like ordinary PRs. The bot's linked finalization archive preserves the association after moving the active change.
 Keep requirement introductions within **500 characters** and move examples/edge cases into scenarios or split
 behaviors. Strict validation rejects overlong ADDED introductions and MODIFIED introductions that exceed the limit
 and grow beyond the existing text. Preserve existing scenarios in MODIFIED replacements, and give each scenario

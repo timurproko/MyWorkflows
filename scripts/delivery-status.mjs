@@ -32,7 +32,7 @@ repair("acceptance-layout-phase acceptance-layout-sections acceptance-layout-pro
   "Restore the shared Proposal/Implementation/Acceptance/Automation body format and run delivery check-body.");
 repair("missing-implementation-association", "Link the carried OpenSpec change in Automation before promotion.");
 repair("delivery-change-count delivery-change-association",
-  "Carry exactly one OpenSpec change matching Automation; split multiple changes into separate PRs.");
+  "Carry exactly one active OpenSpec change matching Automation; split multiple active changes into separate PRs. Historical archive edits do not count or require Automation.");
 repair("delivery-unexpected-openspec-path", "Remove unrelated OpenSpec paths from this PR or split deliveries, then rerun delivery check-body.");
 repair("malformed-implementation-metadata", "Repair the delivery Automation JSON/fence and run delivery check-body before pushing again.");
 repair("delivery-version", "Use the version-3 delivery association and rerun delivery check-body.");

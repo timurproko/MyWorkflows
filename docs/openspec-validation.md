@@ -27,11 +27,14 @@ file listing and immutable head snapshot through the signed-in GitHub credential
 Neither mode archives a plan or changes source files. Existing finalized bodies receive archive-integrity verification
 rather than an invalid attempt to validate a nonexistent active change.
 
-A PR carrying OpenSpec work must carry **exactly one OpenSpec change**, matching its Automation association.
-Changed paths include both sides of renames and dated archives. Multiple carried changes fail with
-`delivery-change-count`, naming the changes and asking for separate PRs. Unrelated active plans inherited from
-the base do not count. Existing plain deliveries retain their association policy; adding an active plan without
-Automation is refused. Archive-path restrictions apply to OpenSpec change artifacts, not unrelated repository
+A PR carrying active OpenSpec work must carry **exactly one active OpenSpec change**, matching its Automation association.
+Changed paths include both sides of renames so adding or renaming an active change cannot hide a second change.
+Historical edits under `openspec/changes/archive/<YYYY-MM-DD>-<change>/` do not count and may accompany one active
+change. Archive-only PRs are ordinary deliveries without Automation. Multiple active changes fail with
+`delivery-change-count`, naming the changes and asking for separate PRs. The bot's linked finalization archive
+stands in for its active change after the move and retains full archive-integrity checks; it is not counted twice.
+Unrelated active plans inherited from the base do not count. Existing plain deliveries retain their association
+policy; adding an active plan without Automation is refused. Archive-path restrictions apply to OpenSpec change artifacts, not unrelated repository
 filenames such as `public/100%.png` or `docs/coverage-100%.md`. Repositories without OpenSpec retain plain body checking.
 
 The local check and trusted promotion/finalization invoke the same strict pinned validator. A validator refusal
