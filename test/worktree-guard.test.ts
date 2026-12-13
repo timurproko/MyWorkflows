@@ -59,6 +59,19 @@ describe("misplaced worktrees", () => {
     expect(await misplacedReport({ cwd: primary, pool: noPool })).toEqual([]);
   });
 
+  it("names .worktrees/ checkouts as policy violations on a pooled machine, without relocation advice", async () => {
+    const { primary } = await repository();
+    const legacy = join(primary, ".worktrees", "old");
+    await git(primary, "worktree", "add", "--quiet", "-b", "feature/old", legacy);
+    expect(await misplacedWorktrees({ cwd: primary, pool: noPool, mode: "plain" })).toEqual([]);
+    const found = await misplacedWorktrees({ cwd: primary, pool: noPool, mode: "pooled" });
+    expect(found).toEqual([{ path: legacy, branch: "feature/old", legacy: true }]);
+    const lines = formatMisplaced(found);
+    expect(lines[0]).toContain("breaks this machine's one worktree solution");
+    expect(lines[1]).toContain(`delivery finish ${legacy.replaceAll("\\", "/")}`);
+    expect(lines.join("\n")).not.toContain("delivery start");
+  });
+
   it("never fails the command that asks", async () => {
     const outside = realpathSync.native(await mkdtemp(join(tmpdir(), "delivery-guard-none-")));
     roots.push(outside);

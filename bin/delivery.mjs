@@ -10,14 +10,16 @@ const USAGE = `Usage: delivery <command>
                                             Start, or return to, one task's checkout and print its path: a slot
                                             from the treehouse pool when pooled worktrees are on, else
                                             .worktrees/<short-name>, on a branch cut from origin's default
-                                            branch, or from --base
+                                            branch, or from --base. A pooled machine never falls back to
+                                            .worktrees/ and refuses to continue a checkout in the other place
   start --detach <name> [--base <branch>]   The same for a checkout without a branch, for reading only.
                                             --json prints path, branch, created and pooled as one JSON line
   cleanup [--apply] [--path <worktree>]     Report, or with --apply act on: merged clean worktrees (a pool slot
                                             is returned to its pool instead) and local branches whose upstream
                                             is gone, deleted only when their pull request keeps every commit;
                                             a clean primary checkout on the default branch is fast-forwarded;
-                                            idle pool slots beyond the warm reserve are destroyed safely.
+                                            idle pool slots beyond the warm reserve are destroyed safely;
+                                            verified stale registrations and an empty .worktrees/ are cleared.
                                             --path limits it to one task; nothing else is touched
   finish <worktree> [--force]               Remove one task's worktree and its merged branch; the worktree is
                                             named by path, by its folder under .worktrees/, or by its branch.

@@ -264,3 +264,83 @@ describe("repository cleanup: idle pool slots", { timeout: 60_000 }, () => {
     expect(pool.calls).toEqual([]);
   });
 });
+
+describe("repository cleanup: one worktree solution", { timeout: 60_000 }, () => {
+  const none = async () => [];
+  it("prunes a stale registration only when its folder is positively absent, and never a locked one", async () => {
+    const { root, primary } = await repository();
+    const gone = join(primary, ".worktrees", "gone"), held = join(primary, ".worktrees", "held");
+    await git(primary, "worktree", "add", "--quiet", "--detach", gone);
+    await git(primary, "worktree", "add", "--quiet", "--detach", held);
+    await git(primary, "worktree", "lock", held);
+    await rm(gone, { recursive: true, force: true });
+    await rm(held, { recursive: true, force: true });
+    const settingsFile = join(root, "settings.json");
+    const registrations = (report: any) => report.items.filter((item: any) => item.kind === "registration");
+    const preview = await cleanupRepository({ cwd: primary, findPulls: none, pool: noPool, settingsFile });
+    expect(registrations(preview)).toMatchObject([{ path: gone.replaceAll("\\", "/"), action: "prune", result: "planned" }]);
+    expect(preview.items.find((item: any) => item.reasonCode === "locked")).toMatchObject({ action: "keep", path: held.replaceAll("\\", "/") });
+
+    let report = await cleanupRepository({ cwd: primary, apply: true, findPulls: none, pool: noPool, settingsFile });
+    expect(registrations(report)).toMatchObject([{ result: "applied", reasonCode: "registration-stale" }]);
+    const listed = await git(primary, "worktree", "list");
+    expect(listed).not.toContain("gone");
+    expect(listed).toContain("held");
+    expect(existsSync(join(primary, ".worktrees"))).toBe(true);
+
+    await git(primary, "worktree", "unlock", held);
+    report = await cleanupRepository({ cwd: primary, apply: true, findPulls: none, pool: noPool, settingsFile });
+    expect(await git(primary, "worktree", "list")).not.toContain(".worktrees");
+    // The parent was emptied; it goes too, but only because it is empty.
+    expect(report.items.find((item: any) => item.reasonCode === "empty-parent")).toMatchObject({ result: "applied" });
+    expect(existsSync(join(primary, ".worktrees"))).toBe(false);
+  });
+
+  it("prunes nothing while one stale registration outside .worktrees/ cannot be checked against the pool", async () => {
+    const { root, primary } = await repository();
+    const gone = join(primary, ".worktrees", "gone"), outside = join(root, "elsewhere");
+    await git(primary, "worktree", "add", "--quiet", "--detach", gone);
+    await git(primary, "worktree", "add", "--quiet", "--detach", outside);
+    await rm(gone, { recursive: true, force: true });
+    await rm(outside, { recursive: true, force: true });
+    const report = await cleanupRepository({ cwd: primary, apply: true, findPulls: none, pool: noPool, settingsFile: join(root, "settings.json") });
+    expect(report.items.filter((item: any) => item.kind === "registration").map((item: any) => item.reasonCode).sort()).toEqual(["pool-unverified", "prune-blocked"]);
+    expect(await git(primary, "worktree", "list")).toContain("gone");
+  });
+
+  it("keeps an unregistered .worktrees folder and the parent that holds it", async () => {
+    const { root, primary } = await repository();
+    await mkdir(join(primary, ".worktrees", "by-hand"), { recursive: true });
+    await writeFile(join(primary, ".worktrees", "by-hand", "notes.txt"), "work");
+    const report = await cleanupRepository({ cwd: primary, apply: true, findPulls: none, pool: noPool, settingsFile: join(root, "settings.json") });
+    expect(report.items.find((item: any) => item.kind === "folder")).toMatchObject({ name: "by-hand", action: "keep", reasonCode: "unregistered-folder" });
+    expect(existsSync(join(primary, ".worktrees", "by-hand", "notes.txt"))).toBe(true);
+  });
+
+  it("removes a merged clean legacy worktree on a pooled machine and reports the solution as exclusive", async () => {
+    const { root, primary } = await repository();
+    const settingsFile = join(root, "settings.json");
+    const legacy = join(primary, ".worktrees", "old");
+    await git(primary, "worktree", "add", "--quiet", "-b", "feature/old", legacy);
+    const head = await git(legacy, "rev-parse", "HEAD");
+    const pool = { slots: async () => [], inspect: async () => [], version: async () => "v3.1.8" };
+    const before = await cleanupRepository({ cwd: primary, findPulls: none, pool, settingsFile, findMergedPull: async () => ({ number: 1, head }) });
+    expect(before.worktreeSolution).toMatchObject({ mode: "pooled", legacyCount: 1, outsideCount: 0, exclusive: false });
+    const after = await cleanupRepository({ cwd: primary, apply: true, findPulls: none, pool, settingsFile, findMergedPull: async () => ({ number: 1, head }) });
+    expect(after.items.find((item: any) => item.name === "feature/old")).toMatchObject({ kind: "worktree", action: "remove", result: "applied" });
+    expect(after.worktreeSolution).toMatchObject({ legacyCount: 0, exclusive: true });
+    expect(existsSync(join(primary, ".worktrees"))).toBe(false);
+  });
+
+  it("path scope leaves registrations and the parent alone", async () => {
+    const { root, primary } = await repository();
+    const gone = join(primary, ".worktrees", "gone");
+    await git(primary, "worktree", "add", "--quiet", "--detach", gone);
+    await rm(gone, { recursive: true, force: true });
+    await git(primary, "worktree", "add", "--quiet", "-b", "feature/task", join(primary, ".worktrees", "task"));
+    const report = await cleanupRepository({ cwd: primary, apply: true, only: join(primary, ".worktrees", "task"), findPulls: none, pool: noPool,
+      settingsFile: join(root, "settings.json"), findMergedPull: async () => null });
+    expect(report.phases.registrations).toBe("out-of-scope");
+    expect(await git(primary, "worktree", "list")).toContain("gone");
+  });
+});

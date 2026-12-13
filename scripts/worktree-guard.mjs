@@ -2,7 +2,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { canonical, defaultGit, parseWorktrees, samePath } from "./worktree-cleanup.mjs";
-import { defaultPool } from "./worktree-pool.mjs";
+import { defaultPool, poolState } from "./worktree-pool.mjs";
 
 /**
  * A task's checkout has two managed places: `.worktrees/<name>` in the primary checkout, and a slot of
@@ -14,31 +14,48 @@ import { defaultPool } from "./worktree-pool.mjs";
  * - the guard: an agent that can run a command before each shell call is refused the command itself.
  */
 
-/** The linked worktrees of this repository that are in neither managed place. Never moves or removes anything. */
-export async function misplacedWorktrees({ cwd = process.cwd(), git = defaultGit, pool = defaultPool } = {}) {
+/**
+ * The linked worktrees of this repository that are in neither managed place, and, on a machine that uses pooled
+ * worktrees, the `.worktrees/` checkouts too (`legacy: true`): a machine has one worktree solution. Never moves or
+ * removes anything. `mode` is the machine's worktree mode; without it the machine's setting decides, and a mode
+ * that cannot be told reports no legacy checkouts.
+ */
+export async function misplacedWorktrees({ cwd = process.cwd(), git = defaultGit, pool = defaultPool, mode } = {}) {
   const [primary, ...linked] = parseWorktrees(await git(cwd, ["worktree", "list", "--porcelain"]));
   if (!primary || linked.length === 0) return [];
+  if (mode === undefined) {
+    try { mode = (await poolState({ pool })).mode; } catch { mode = null; }
+  }
   const plain = (await canonical(join(primary.path, ".worktrees"))) + sep;
-  const outside = [];
+  const outside = [], legacy = [];
   for (const worktree of linked) {
     // A worktree whose folder is gone is Git's to prune, not a misplaced checkout.
     if (worktree.prunable) continue;
     const real = await canonical(worktree.path);
     if (!real.startsWith(plain)) outside.push({ ...worktree, real });
+    else if (mode === "pooled") legacy.push({ path: worktree.path, branch: worktree.branch ?? null, legacy: true });
   }
-  if (outside.length === 0) return [];
+  if (outside.length === 0) return legacy;
   const slots = await pool.slots(primary.path);
-  return outside.filter(worktree => !slots.some(slot => samePath(slot.path, worktree.real)))
-    .map(worktree => ({ path: worktree.path, branch: worktree.branch ?? null }));
+  return [...outside.filter(worktree => !slots.some(slot => samePath(slot.path, worktree.real)))
+    .map(worktree => ({ path: worktree.path, branch: worktree.branch ?? null })), ...legacy];
 }
 
-/** What to tell whoever runs `delivery` about them: where each one is and the command that replaces it. */
+/** What to tell whoever runs `delivery` about them: where each one is and what to do with it. */
 export function formatMisplaced(misplaced) {
   if (misplaced.length === 0) return [];
   const slash = path => path.replaceAll("\\", "/");
+  const stray = misplaced.filter(entry => !entry.legacy), legacy = misplaced.filter(entry => entry.legacy);
   return [
-    `${misplaced.length === 1 ? "A worktree is" : `${misplaced.length} worktrees are`} outside the managed places (.worktrees/ and the pool); a task's checkout comes only from \`delivery start\`:`,
-    ...misplaced.map(({ path, branch }) => `  ${slash(path)} (${branch ?? "no branch"}): commit what it holds, then \`git worktree remove "${slash(path)}"\`${branch ? ` and \`delivery start ${branch}\`` : ""}`),
+    ...(stray.length ? [
+      `${stray.length === 1 ? "A worktree is" : `${stray.length} worktrees are`} outside the managed places (.worktrees/ and the pool); a task's checkout comes only from \`delivery start\`:`,
+      ...stray.map(({ path, branch }) => `  ${slash(path)} (${branch ?? "no branch"}): commit what it holds, then \`git worktree remove "${slash(path)}"\`${branch ? ` and \`delivery start ${branch}\`` : ""}`),
+    ] : []),
+    // Invariant: a legacy checkout is never moved into the pool; it is finished where it is.
+    ...(legacy.length ? [
+      `${legacy.length === 1 ? "A .worktrees/ checkout breaks" : `${legacy.length} .worktrees/ checkouts break`} this machine's one worktree solution (pooled worktrees):`,
+      ...legacy.map(({ path, branch }) => `  ${slash(path)} (${branch ?? "no branch"}): publish what it holds, then \`delivery finish ${slash(path)}\`; \`delivery cleanup --apply\` removes it once merged`),
+    ] : []),
   ];
 }
 

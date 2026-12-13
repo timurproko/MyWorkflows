@@ -1,16 +1,16 @@
-import { lstat } from "node:fs/promises";
-import { resolve } from "node:path";
+import { lstat, readdir, rmdir } from "node:fs/promises";
+import { join, resolve, sep } from "node:path";
 import { cleanupLocalBranches, defaultFindPulls } from "./branch-cleanup.mjs";
 import { cleanupItem, firstLine, slash } from "./cleanup-items.mjs";
-import { canonical, cleanupWorktrees, defaultGit, parseWorktrees } from "./worktree-cleanup.mjs";
+import { canonical, cleanupWorktrees, defaultGit, parseWorktrees, samePath } from "./worktree-cleanup.mjs";
 import { trimIdleSlots } from "./pool-cleanup.mjs";
-import { defaultPool, readCleanupIdleSlots, SETTINGS_FILE } from "./worktree-pool.mjs";
+import { defaultPool, poolState, readCleanupIdleSlots, SETTINGS_FILE } from "./worktree-pool.mjs";
 
 /**
  * `delivery cleanup`: safe maintenance of one repository on this machine.
  *
  * Phases, in order: merged task worktrees, local branches whose upstream is gone, the primary default branch,
- * idle pool slots beyond the warm reserve. Preview is the default;
+ * idle pool slots beyond the warm reserve, stale worktree registrations and the empty legacy `.worktrees/` folder. Preview is the default;
  * `apply` acts. Every resource that is looked at becomes one item with an action, a result and a reason, so
  * what is left alone is always named.
  *
@@ -32,7 +32,8 @@ export async function cleanupRepository({ cwd = process.cwd(), apply = false, on
   try {
     const worktreeReport = await cleanupWorktrees({ cwd, apply, only, git, pool,
       ...(findMergedPull ? { findMergedPull } : {}), ...(remove ? { remove } : {}) });
-    for (const result of worktreeReport.results) report.items.push(worktreeItem(result));
+    // A registration whose folder is gone is the registration phase's item, unless --path limits the run.
+    for (const result of worktreeReport.results) if (only || !result.prunable) report.items.push(worktreeItem(result));
     report.phases.worktrees = "done";
   } catch (failure) { error("worktrees", firstLine(failure)); }
 
@@ -65,19 +66,116 @@ export async function cleanupRepository({ cwd = process.cwd(), apply = false, on
 
   // Phase: idle pool slots beyond the machine's warm reserve.
   report.pool = { inspected: false, total: 0, leased: 0, idle: 0, keepIdle: null, trimmed: 0 };
+  // Invariant: null means the pool could not be read, so a registration outside .worktrees/ is never proven stale.
+  let poolSlotPaths = null;
   if (only) report.phases.pool = "out-of-scope";
   else {
     try {
       const keepIdle = await readCleanupIdleSlots(settingsFile);
       const trimmed = await trimIdleSlots({ worktrees: parseWorktrees(await git(cwd, ["worktree", "list", "--porcelain"])), apply, pool, keepIdle, git, now });
       report.pool = trimmed.summary;
+      poolSlotPaths = trimmed.summary.inspected ? trimmed.slots.map(slot => slot.path) : [];
       mergeSlotItems(report, trimmed.items);
       report.phases.pool = trimmed.summary.inspected ? "done" : "not-used";
     } catch (failure) { error("pool", firstLine(failure)); }
   }
 
+  // Phase: stale worktree registrations and the legacy `.worktrees/` folder.
+  if (only) report.phases.registrations = "out-of-scope";
+  else {
+    try {
+      report.items.push(...await cleanupRegistrations({ cwd, apply, git, slotPaths: poolSlotPaths }));
+      report.phases.registrations = "done";
+    } catch (failure) { error("registrations", firstLine(failure)); }
+  }
+  report.worktreeSolution = await worktreeSolution({ cwd, git, pool, settingsFile });
+
   finishStatus(report);
   return report;
+}
+
+/**
+ * Prune worktree registrations whose folder is gone, and the empty `.worktrees/` parent.
+ *
+ * Invariant: `git worktree prune --expire now` runs only when every prunable record is verified: unlocked, its
+ * path positively absent (ENOENT, not merely unreadable) and not a pool slot. One unverified record keeps them
+ * all. A folder under `.worktrees/` that Git does not know is reported as unverified and never deleted; the
+ * parent is removed only when empty, and never recursively.
+ */
+export async function cleanupRegistrations({ cwd, apply, git, slotPaths }) {
+  const items = [];
+  const worktrees = parseWorktrees(await git(cwd, ["worktree", "list", "--porcelain"]));
+  const [primary, ...linked] = worktrees;
+  const parent = join(primary.path, ".worktrees");
+  const plain = (await canonical(parent)) + sep;
+  const stale = [];
+  for (const worktree of linked.filter(entry => entry.prunable)) {
+    const base = { kind: "registration", name: worktree.branch ?? null, path: slash(worktree.path) };
+    let refusal = null;
+    if (worktree.locked) refusal = ["locked", "the registration is locked; it is never pruned"];
+    else if ((await absence(worktree.path)) !== "absent") refusal = ["path-unverified", "Git calls it prunable, but its folder is not positively absent"];
+    else if (!resolve(worktree.path).startsWith(plain) && slotPaths === null) refusal = ["pool-unverified", "outside .worktrees/ and the pool could not be read, so it may be a pool slot"];
+    else if (slotPaths?.some(path => samePath(path, resolve(worktree.path)))) refusal = ["pool-slot", "a pool slot's registration; treehouse owns it"];
+    stale.push({ base, refusal });
+  }
+  const blocked = stale.filter(entry => entry.refusal);
+  for (const { base, refusal } of stale) {
+    if (refusal) items.push(cleanupItem({ ...base, action: "keep", result: "kept", reasonCode: refusal[0], reason: refusal[1] }));
+    else if (blocked.length) items.push(cleanupItem({ ...base, action: "keep", result: "kept", reasonCode: "prune-blocked", reason: "its folder is gone, but another stale registration is unverified, so none is pruned" }));
+    else items.push(cleanupItem({ ...base, action: "prune", result: apply ? "applied" : "planned", reasonCode: "registration-stale", reason: "its folder is gone; Git's record is pruned" }));
+  }
+  if (apply && stale.length && !blocked.length) {
+    try { await git(primary.path, ["worktree", "prune", "--expire", "now"]); } catch (failure) {
+      for (const item of items) Object.assign(item, { action: "keep", result: "failed", reasonCode: "prune-failed", reason: `git worktree prune failed: ${firstLine(failure)}` });
+    }
+  }
+
+  let entries;
+  try { entries = await readdir(parent, { withFileTypes: true }); } catch { return items; }
+  const registered = [];
+  for (const worktree of linked) registered.push(await canonical(worktree.path));
+  for (const entry of entries) {
+    const path = join(parent, entry.name);
+    const real = await canonical(path);
+    if (registered.some(known => samePath(known, real))) continue;
+    // Rationale: Git does not know it, so nothing proves it holds no work; a person decides.
+    items.push(cleanupItem({ kind: "folder", name: entry.name, path: slash(path), action: "keep", result: "kept", reasonCode: "unregistered-folder",
+      reason: "in .worktrees/ but not a registered worktree; it is not verified, so it is left alone" }));
+  }
+  // Invariant: a folder that a remaining registration (a locked one, say) still points into is not removed.
+  const remaining = parseWorktrees(await git(cwd, ["worktree", "list", "--porcelain"])).slice(1);
+  if (entries.length === 0 && !remaining.some(worktree => resolve(worktree.path).startsWith(plain) || resolve(worktree.path).startsWith(resolve(parent) + sep))) {
+    const item = cleanupItem({ kind: "folder", name: ".worktrees", path: slash(parent), action: "remove", result: "planned", reasonCode: "empty-parent", reason: "empty legacy worktree folder" });
+    if (apply) {
+      try { await rmdir(parent); item.result = "applied"; } catch (failure) {
+        Object.assign(item, { action: "keep", result: "failed", reasonCode: "remove-failed", reason: `could not remove the empty folder: ${firstLine(failure)}` });
+      }
+    }
+    items.push(item);
+  }
+  return items;
+}
+
+/** "absent" only for ENOENT: a folder that cannot be read (permissions, a busy drive) is not proof it is gone. */
+async function absence(path) {
+  try { await lstat(path); return "present"; } catch (failure) { return failure?.code === "ENOENT" ? "absent" : "unknown"; }
+}
+
+/** The machine's worktree solution and whether this repository keeps to it. */
+async function worktreeSolution({ cwd, git, pool, settingsFile }) {
+  let state;
+  try { state = await poolState({ file: settingsFile, pool }); } catch (failure) {
+    state = { mode: null, source: null, available: false, reason: `could not tell the worktree mode: ${firstLine(failure)}` };
+  }
+  const [primary, ...linked] = parseWorktrees(await git(cwd, ["worktree", "list", "--porcelain"]));
+  const plain = (await canonical(join(primary.path, ".worktrees"))) + sep;
+  let legacyCount = 0, outsideCount = 0;
+  for (const worktree of linked.filter(entry => !entry.prunable)) {
+    if ((await canonical(worktree.path)).startsWith(plain)) legacyCount++;
+    else outsideCount++;
+  }
+  const exclusive = state.mode === "pooled" ? legacyCount === 0 : state.mode === "plain" ? outsideCount === 0 : null;
+  return { mode: state.mode, source: state.source, available: state.available, reason: state.reason, legacyCount, outsideCount, exclusive };
 }
 
 /**
@@ -191,8 +289,8 @@ function finishStatus(report) {
 }
 
 const ACTED = {
-  applied: { delete: "deleted", remove: "removed", return: "returned", "fast-forward": "fast-forwarded", destroy: "destroyed" },
-  planned: { delete: "would delete", remove: "would remove", return: "would return", "fast-forward": "would fast-forward", destroy: "would destroy" },
+  applied: { delete: "deleted", remove: "removed", return: "returned", "fast-forward": "fast-forwarded", destroy: "destroyed", prune: "pruned" },
+  planned: { delete: "would delete", remove: "would remove", return: "would return", "fast-forward": "would fast-forward", destroy: "would destroy", prune: "would prune" },
 };
 
 /** A leased slot's holder, age and running processes, for a reader deciding whether to finish it. */
