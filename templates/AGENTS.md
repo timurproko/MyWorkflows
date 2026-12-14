@@ -6,7 +6,7 @@ delivery workflow. Never edit it in a repository: change the template, then run 
 ## Delivering a change
 
 Load the shared `change-delivery` skill before planning, making, shipping, merging or cleaning up after any change.
-It is the only source of delivery rules; this repository states none.
+Only the skill sets delivery rules, including Live folders.
 
 If the skill is not available on this machine, install it once:
 `git clone https://github.com/timurproko/MyWorkflows.git ~/.workflow && node ~/.workflow/bin/delivery.mjs install`

@@ -5,6 +5,11 @@
 
 ## What it does, in order
 
+0. **Live folders (local, before network access).** Preview lists registered `.delivery-live` markers; `--apply`
+   revokes their requests and removes only verified owned markers/receipts, including unexpired requests. It never
+   removes source. Unexplained/replaced/redirected markers are left for a person. Failed removals retain revoked
+   receipts for retry. A marker encountered in this run prevents primary fast-forward even if it was just removed;
+   a final scan and the shared activation lock also protect against a new live request during advancement.
 1. **Task worktrees.** A linked worktree and its branch go only when the branch's pull request merged and the
    checkout holds nothing else (today's rule). A pool slot is returned instead, unless a process still runs in it
    (`slot-in-use`): `treehouse return` would terminate it, so `delivery finish` is the explicit way.
@@ -37,7 +42,8 @@
    `.worktrees/` that Git does not know is reported as unverified and left alone. An empty `.worktrees/` that no
    registration points into is removed, never recursively.
 
-`--path <worktree>` limits every destructive phase to that task: phases 2 to 6 are reported as `out-of-scope`.
+`--path <worktree>` limits every destructive phase to that task: the live-folder phase and phases 2 to 6 are
+reported as `out-of-scope`; primary live requests are not revoked by task-scoped cleanup.
 
 ## One worktree solution
 
@@ -62,7 +68,9 @@ pending{available,total,needsPerson,oldestAgeSeconds,warning,deferred,items}, ph
 ```
 
 Every item carries `kind, name, path, head, upstream, lastCommitAt, pull, extraCommits, action, result, reasonCode,
-reason, ahead, behind, bytes`; unknown is `null`. Exit codes: 0 complete (ordinary keeps are normal), 1 an
+reason, ahead, behind, bytes`; unknown is `null`. The extensible version-1 item kinds include `live-marker`;
+its `remove` action appears in detailed items, not the existing folder/worktree counters. The `live` phase and
+pending-journal mapping preserve failed/deferred marker revocations without changing existing summary keys. Exit codes: 0 complete (ordinary keeps are normal), 1 an
 operational or verification error or a partial apply, 2 a usage or configuration error before anything was done.
 
 ## Pending journal

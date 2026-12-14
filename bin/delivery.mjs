@@ -6,6 +6,11 @@ const USAGE = `Usage: delivery <command>
 
   check-body --body-file <path> [--final]   Check body, change scope and pinned OpenSpec before publication
   check-body --pr <number> [--final]        Check the remote PR body and immutable OpenSpec head snapshot
+  live on <folder> [--for <duration>] [--json]
+                                            Explicitly requested live folder in the primary checkout; default 8h,
+                                            maximum 24h. Local ignored marker; no branch, index or source changes
+  live off <folder> [--json]                Revoke a live folder and remove its owned marker, never source
+  live status [<folder>] [--json]           Read live-folder request owner, scope and expiry; no renewal
   start <type>/<short-name> [--base <branch>]
                                             Start, or return to, one task's checkout and print its path: a slot
                                             from the treehouse pool when pooled worktrees are on, else
@@ -15,7 +20,8 @@ const USAGE = `Usage: delivery <command>
   start --detach <name> [--base <branch>]   The same for a checkout without a branch, for reading only.
                                             --json prints path, branch, created and pooled as one JSON line
   cleanup [--apply] [--path <worktree>] [--json]
-                                            Report, or with --apply act on: merged clean worktrees (a pool slot
+                                            Preview, or with --apply revoke local live-folder markers (never source),
+                                            then act on: merged clean worktrees (a pool slot
                                             is returned to its pool instead) and local branches whose upstream
                                             is gone, deleted only when their pull request keeps every commit;
                                             a clean primary checkout on the default branch is fast-forwarded;
@@ -81,6 +87,15 @@ try {
     const result = await main(args);
     console.log(JSON.stringify(result, null, 2));
     if (!result.ok) process.exitCode = 1;
+  } else if (command === "live") {
+    const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { for: { type: "string" }, json: { type: "boolean" } } });
+    const [operation, folder] = positionals;
+    if (!["on", "off", "status"].includes(operation) || positionals.length > 2 || operation !== "status" && !folder || operation !== "on" && values.for !== undefined) {
+      throw new Error("use live on <folder> [--for 8h], live off <folder>, or live status [<folder>]");
+    }
+    const { liveOn, liveOff, liveStatus, formatLive } = await import("../scripts/live-folders.mjs");
+    const result = await ({ on: liveOn, off: liveOff, status: liveStatus })[operation]({ folder: folder ?? null, duration: values.for });
+    console.log(values.json ? JSON.stringify(result) : formatLive(result));
   } else if (command === "cleanup") {
     const json = args.includes("--json");
     const { cleanupRepository, exitCode, formatCleanup, usageEnvelope } = await import("../scripts/repository-cleanup.mjs");
@@ -199,6 +214,7 @@ try {
     if (command && command !== "help" && command !== "--help") process.exitCode = 2;
   }
 } catch (error) {
-  console.error(`delivery ${command} failed: ${error.message}`);
+  if (command === "live" && args.includes("--json")) console.log(JSON.stringify({ version: 1, ok: false, error: error.message }));
+  else console.error(`delivery ${command} failed: ${error.message}`);
   process.exitCode = 2;
 }

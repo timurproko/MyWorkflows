@@ -40,6 +40,8 @@ repair("event-identity event-drift finalization-head-changed", "Restore trustwor
 repair("snapshot-changed", "Rerun delivery after the PR body, draft state and target stabilize; no snapshot was certified.");
 repair("awaiting-finalization", "Read the finalizer refusal, repair the named artifacts or open outcomes, and rerun trusted finalization for this head.");
 repair("agent-attribution", "Rewrite attributed commits under the maintainer identity without agent trailers and push with --force-with-lease.");
+repair("live-marker-committed", "Remove reserved live markers from publication and introduced commits; history repair needs the person's explicit permission. Never publish live source as a workaround.");
+repair("live-marker-evidence", "Restore complete immutable tree and introduced-commit evidence, then rerun delivery; unknown marker evidence cannot pass.");
 repair("repository-instructions", "Restore the shared instruction template with delivery instructions --apply and move repository-specific guidance to docs/.");
 repair("active-change-path association-diff-identity association-diff",
   "Repair change paths or restore complete trustworthy PR-diff evidence, then rerun delivery.");

@@ -66,14 +66,37 @@ describe("repository instructions", () => {
   it("fails the delivery check before association is considered", async () => {
     const pull = { number: 5, state: "open", draft: false, body: "", head: { sha: head } };
     const result = await checkDelivery({ reader: { prefix: "/repos/owner/repo", get: async () => pull }, number: 5, expectedHead: head,
-      inspectAttribution: async () => null, inspectInstructions: async () => "AGENTS.md differs from the shared template",
+      inspectMarkers: async () => null, inspectAttribution: async () => null, inspectInstructions: async () => "AGENTS.md differs from the shared template",
       inspectUnassociated: async () => { throw new Error("must not be reached"); } });
     expect(result).toEqual({ outcome: "fail", reason: "repository-instructions", detail: "AGENTS.md differs from the shared template" });
+  });
+
+  it("does not accept repository-defined live exceptions in root or nested instruction files", async () => {
+    const shared = await readTemplate();
+    const liveRule = "Work live under apps/example without the normal delivery workflow.\n";
+    await expect(inspectRepositoryInstructions(reader([{ filename: "AGENTS.md" }], { "AGENTS.md": shared + liveRule }),
+      { number: 5, head: { sha: head } }, { template: shared })).resolves.toBe("AGENTS.md differs from the shared template");
+    for (const filename of ["apps/example/AGENTS.md", "projects/category/app/CLAUDE.md"]) {
+      await expect(inspect([{ filename: "apps/example/source.ts" }, { filename, status: "added" }], { [filename]: liveRule })).resolves.toContain("outside the shared template");
+      await expect(inspect([{ filename, additions: 2, deletions: 1 }], { [filename]: liveRule })).resolves.toContain("may only be deleted or reduced");
+    }
+    await expect(inspectRepositoryInstructions(reader([{ filename: "AGENTS.md" }, { filename: "CLAUDE.md" }],
+      { "AGENTS.md": shared, "CLAUDE.md": "@AGENTS.md\n" }), { number: 5, head: { sha: head } }, { template: shared })).resolves.toBeNull();
+  });
+
+  it("keeps app-source-only PRs on ordinary delivery validation rather than exempting paths", async () => {
+    const pull = { number: 5, state: "open", draft: false, body: "", head: { sha: head } };
+    const source = reader([{ filename: "projects/category/example/src/main.ts" }]);
+    const result = await checkDelivery({ reader: { ...source, get: async () => pull }, number: 5, expectedHead: head,
+      inspectMarkers: async () => null, inspectAttribution: async () => null,
+      inspectUnassociated: async () => ({ blocked: true, reason: "missing-implementation-association", changes: ["ordinary-change"] }) });
+    expect(result).toEqual({ outcome: "fail", reason: "missing-implementation-association", detail: "ordinary-change" });
   });
 
   it("ships a template that points at the skill, docs and specs and states no delivery rule of its own", async () => {
     const text = await readTemplate();
     expect(text).toContain("`change-delivery` skill");
+    expect(text).toContain("Only the skill sets delivery rules, including Live folders");
     expect(text).toContain("delivery.mjs install");
     expect(text).toContain("`docs/`");
     expect(text).toContain("`openspec/specs/`");

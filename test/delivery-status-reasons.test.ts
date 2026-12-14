@@ -34,6 +34,8 @@ const repairs: [string, string][] = [
   ["snapshot-changed", "Rerun delivery after the PR body, draft state and target stabilize; no snapshot was certified."],
   ["awaiting-finalization", "Read the finalizer refusal, repair the named artifacts or open outcomes, and rerun trusted finalization for this head."],
   ["agent-attribution", "Rewrite attributed commits under the maintainer identity without agent trailers and push with --force-with-lease."],
+  ["live-marker-committed", "Remove reserved live markers from publication and introduced commits; history repair needs the person's explicit permission. Never publish live source as a workaround."],
+  ["live-marker-evidence", "Restore complete immutable tree and introduced-commit evidence, then rerun delivery; unknown marker evidence cannot pass."],
   ["repository-instructions", "Restore the shared instruction template with delivery instructions --apply and move repository-specific guidance to docs/."],
   ["delivery-artifact-missing delta-missing delta-path delivery-spec-missing delivery-content-missing", "Restore the named linked-change artifact/spec or correct its path, then rerun pinned validation."],
   ["openspec-operation", "Fix the reported OpenSpec diagnostic, rerun delivery openspec validate with --type change --strict --no-interactive, then rerun delivery."],

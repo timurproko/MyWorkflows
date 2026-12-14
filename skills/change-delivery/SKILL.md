@@ -45,6 +45,31 @@ starting a task so the rules you follow are current. The command works in any re
 Never mark a PR ready yourself. Never arm auto-merge. Never push to the default
 branch. Implementation approval is not merge permission.
 
+## Live folders
+
+Before `delivery start`, check whether the current brief explicitly says **live** and names one exact folder in
+its primary checkout. Only on the person's explicit request (directly or through a coordinator) may
+`delivery live on <folder> [--for 8h]` enable it; default 8 hours, maximum 24. This creates a local ignored
+`.delivery-live` marker and matching receipt, not a repository delivery rule. `delivery live status <folder>`
+must report **active** with the correct canonical folder, owner and expiry. A found marker alone grants nothing;
+expired, unexplained, redirected or mismatched state means normal delivery. Never create/renew one just to skip it.
+
+The person/coordinator enables the request once. Fresh or parallel workers whose briefs name that folder as
+live may share it until expiry or `delivery live off <folder>`; no agent-session token or reactivation is needed.
+For that subtree only, this section replaces steps 1–7: edit directly in the verified primary checkout with
+**no task worktree, branch, plan, PR or OpenSpec change**. Outside it, normal delivery still applies; split mixed work.
+No `git add`, `commit`, `push`, `reset`, `stash`, `checkout` or equivalent switch/restore/clean/merge/rebase/ref/index
+mutation. The owner/coordinator commits checkpoints. Only the live command's marker/receipt/local-exclude writes
+are permitted metadata exceptions. Never commit a marker; publication checks reject it even if later deleted.
+
+Recheck active status and canonical path-component containment before edits/commands; never cross links, nested
+repositories or brief exclusions. Keep tests/builds and scratch inside the allowed subtree; preserve unrelated work.
+Do not stop/restart an existing live server/panel without separate explicit permission. Report **live**, the exact
+folder, changed files, behavior, commands/results, uncommitted state and gaps; no fabricated PR/commit requirement.
+Expiry ends permission immediately; stale files are removed by a later mutating live operation or cleanup apply.
+`delivery cleanup` previews revocation; `--apply` revokes owned markers (even active ones), never source. Report
+out-of-scope dependencies instead of editing them. All other safety rules and the ban on repository delivery rules remain.
+
 ## 1. Start
 
 - Keep the primary checkout on the default branch. Do the work in its own worktree and branch:
