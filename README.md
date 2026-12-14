@@ -3,6 +3,11 @@
 One implementation of the agent change-delivery workflow, shared by every repository that adopts it.
 A repository keeps its code and specs; the workflow lives here and is updated here.
 
+The shared skill's [Live folders](skills/change-delivery/SKILL.md#live-folders) section narrowly exempts an
+explicitly requested local folder from normal delivery while its request-owned marker is valid. It works in any
+repository, is not a repository-defined rule, and is shared by workers whose briefs name that folder as live.
+See [live-folder commands, expiry and coordinator briefs](docs/delivery-live.md); all other work uses the flow below.
+
 ## The workflow
 
 1. An agent opens a **draft** pull request whose body has `## Proposal`, `## Implementation` (checkboxes),
@@ -263,6 +268,9 @@ instead; run `delivery install` again to return to the managed copy.
 | `delivery labels --repo <owner/name>` | Read-only base-label diff; explicit `--apply` syncs definitions; `--prune-unused-defaults` instead reports defaults eligible for separately authorized pruning |
 | `delivery labels-sweep --repo <owner/name> [--apply]` | Report managed assignments on closed/merged PRs; explicit apply removes them with fresh closure checks, never automatically |
 | `delivery labels-reference [--apply]` | Read-only reconciliation from MyWorkflows' live reference labels; explicit apply publishes a protected manifest PR, never writes labels |
+| `delivery live on <folder> [--for 8h]` | Enable an explicitly requested primary-checkout live folder for 8 hours by default, at most 24; ignored local marker, no source/index/ref changes |
+| `delivery live off <folder>` | Revoke the request and remove only its verified owned marker/receipt, never source |
+| `delivery live status [<folder>] [--json]` | Inspect request owner, canonical scope and expiry; fresh or parallel workers need no session token or renewal |
 | `delivery start <type>/<short-name>` | Start, or return to, one task's checkout and print its folder: `.worktrees/<short-name>`, or a pool slot when pooled worktrees are on |
 | `delivery cleanup` | Preview repository maintenance: merged clean worktrees, stale branches with verified pull-request heads, the primary default's fast-forward, idle slots beyond the warm reserve and stale registrations; `--apply` acts, `--path` limits it to one task, `--json` prints the version 1 report ([details](docs/delivery-cleanup.md)) |
 | `delivery pending` | List what cleanup has left alone across runs, with first-seen age and what needs a person |

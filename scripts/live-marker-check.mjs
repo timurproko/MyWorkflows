@@ -17,7 +17,7 @@ export async function inspectLiveMarkers(reader, pull) {
     if (!cache.has(sha)) {
       const response = await reader.get(`${reader.prefix}/git/trees/${sha}?recursive=1`);
       if (response?.truncated !== false || !SHA.test(response.sha ?? "") || !Array.isArray(response.tree)
-        || response.tree.length > 100000 || response.tree.some(entry => typeof entry?.path !== "string" || !SHA.test(entry.sha ?? "") || !["blob", "tree", "commit"].includes(entry.type))) return failEvidence();
+        || response.tree.length > 100000 || response.tree.some(entry => typeof entry?.path !== "string" || !SHA.test(entry.sha ?? "") || !["blob", "tree", "commit"].includes(entry.type) || !/^(?:040000|100644|100755|120000|160000)$/.test(entry.mode ?? ""))) return failEvidence();
       cache.set(sha, new Map(response.tree.filter(entry => isLiveMarkerPath(entry.path)).map(entry => [entry.path, `${entry.mode}:${entry.sha}`])));
     }
     return cache.get(sha);

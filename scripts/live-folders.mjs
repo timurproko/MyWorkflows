@@ -46,23 +46,27 @@ export async function liveContext({ cwd = process.cwd(), git = liveGit } = {}) {
   const stat = await directory(gitDir);
   const actual = resolve((await git(root, ["rev-parse", "--absolute-git-dir"])).trim());
   const common = resolve(root, (await git(root, ["rev-parse", "--git-common-dir"])).trim());
-  const listing = await git(root, ["worktree", "list", "--porcelain"]);
-  const primary = /^worktree (.+)$/m.exec(listing)?.[1];
+  const listing = await git(root, ["worktree", "list", "--porcelain", "-z"]);
+  const primary = listing.split("\0").find(line => line.startsWith("worktree "))?.slice("worktree ".length);
   if (!primary || !same(resolve(primary.trim()), root) || !same(actual, gitDir) || !same(common, gitDir)) {
     throw new Error("live commands require the primary checkout and its own Git metadata");
   }
   return { root, gitDir, repositoryId: identity(stat), stateDir: join(gitDir, "delivery-live"), git };
 }
 
-/** Validate every component; never follow a junction, a nested repo or a sibling-prefix path. */
-async function folderPath(ctx, folder, cwd = ctx.root) {
+function lexicalFolder(ctx, folder, cwd = ctx.root) {
   if (typeof folder !== "string" || folder.split(/[\\/]/).includes("..")) throw new Error("name a folder without traversal");
   const path = resolve(cwd, folder);
   if (!inside(ctx.root, path)) throw new Error("a live folder must be a proper descendant of the primary checkout");
-  const parts = relative(ctx.root, path).split(sep);
+  if (relative(ctx.root, path).split(sep).some(part => [".git", LIVE_MARKER].includes(part.toLowerCase()))) throw new Error("Git metadata and reserved marker paths cannot be live folders");
+  return path;
+}
+
+/** Validate every component; never follow a junction, a nested repo or a sibling-prefix path. */
+async function folderPath(ctx, folder, cwd = ctx.root) {
+  const path = lexicalFolder(ctx, folder, cwd);
   let current = ctx.root;
-  for (const part of parts) {
-    if ([".git", LIVE_MARKER].includes(part.toLowerCase())) throw new Error("Git metadata and reserved marker paths cannot be live folders");
+  for (const part of relative(ctx.root, path).split(sep)) {
     current = join(current, part);
     await directory(current);
     if (await present(join(current, ".git"))) throw new Error("live scope cannot cross a nested Git repository or linked worktree");
@@ -117,10 +121,11 @@ async function locked(ctx, action) {
 function validReceipt(ctx, entry) {
   const created = Date.parse(entry.createdAt), expires = Date.parse(entry.expiresAt);
   return isAbsolute(entry.folder) && inside(ctx.root, entry.folder) && same(resolve(entry.folder), entry.folder)
-    && entry.version === 1 && typeof entry.id === "string" && /^[0-9a-f-]{36}$/.test(entry.id)
+    && entry.version === 1 && typeof entry.id === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(entry.id)
     && same(entry.repository ?? "", ctx.root) && same(entry.commonDir ?? "", ctx.gitDir) && entry.repositoryId === ctx.repositoryId
     && typeof entry.owner?.name === "string" && typeof entry.owner?.host === "string"
-    && Number.isFinite(created) && Number.isFinite(expires) && expires > created && expires - created <= MAX_LIVE_MS;
+    && Number.isFinite(created) && Number.isFinite(expires) && expires > created && expires - created <= MAX_LIVE_MS
+    && new Date(created).toISOString() === entry.createdAt && new Date(expires).toISOString() === entry.expiresAt;
 }
 const markerData = entry => Object.fromEntries(Object.entries(entry).filter(([key]) => key !== "revoked"));
 
@@ -195,6 +200,7 @@ export async function liveOn({ cwd = process.cwd(), folder, duration, now = Date
   const ctx = await liveContext({ cwd, git });
   const path = await folderPath(ctx, folder, cwd);
   return locked(ctx, async state => {
+    if (state.entries.some(entry => !validReceipt(ctx, entry))) throw new Error("unverified live registry; inspect status before any new activation");
     for (const entry of [...state.entries]) if (validReceipt(ctx, entry) && (entry.revoked || Date.parse(entry.expiresAt) <= now)) await revoke(ctx, state, entry);
     for (const entry of state.entries) if (same(entry.folder, path) || inside(entry.folder, path) || inside(path, entry.folder)) throw new Error("overlapping live authorization already exists; status/off before a new explicit request");
     let ancestor = path;
@@ -218,11 +224,14 @@ export async function liveOn({ cwd = process.cwd(), folder, duration, now = Date
 
 export async function liveOff({ cwd = process.cwd(), folder, now = Date.now(), git = liveGit } = {}) {
   const ctx = await liveContext({ cwd, git });
-  const path = await folderPath(ctx, folder, cwd);
+  const path = lexicalFolder(ctx, folder, cwd);
   return locked(ctx, async state => {
     const entry = state.entries.find(candidate => same(candidate.folder, path));
     if (entry) await revoke(ctx, state, entry);
-    else if (await present(join(path, LIVE_MARKER))) throw new Error("unexplained marker; left for a person");
+    else {
+      await folderPath(ctx, path);
+      if (await present(join(path, LIVE_MARKER))) throw new Error("unexplained marker; left for a person");
+    }
     return { version: 1, repository: ctx.root, folders: [await inspect(ctx, path, null, now)] };
   });
 }

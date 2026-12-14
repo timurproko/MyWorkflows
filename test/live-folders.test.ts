@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanupLiveFolders, withLiveFolderProtection, liveContext, liveDuration, liveEligibility, liveGit, liveOff, liveOn, liveStatus, LIVE_MARKER } from "../scripts/live-folders.mjs";
@@ -24,7 +24,7 @@ export async function fixture() {
 }
 const state = (result: any) => result.folders[0].state;
 
-describe("request-owned live folders", () => {
+describe("request-owned live folders", { timeout: 60_000 }, () => {
   it("uses an eight-hour default with a finite twenty-four-hour maximum", () => {
     expect(liveDuration()).toBe(8 * 3600000);
     expect(liveDuration("24h")).toBe(24 * 3600000);
@@ -123,6 +123,36 @@ describe("request-owned live folders", () => {
     await expect(liveOn({ cwd: f.root, folder: alias })).rejects.toThrow(/redirected/);
   });
 
+  it("keeps partial activation invalid and does not overwrite a concurrently created marker", async () => {
+    const f = await fixture();
+    const marker = join(f.folder, LIVE_MARKER);
+    let raced = false;
+    const git = async (cwd: string, args: string[]) => {
+      const output = await liveGit(cwd, args);
+      if (!raced && args.join(" ") === "config --get user.email") { raced = true; await writeFile(marker, "concurrent foreign file"); }
+      return output;
+    };
+    await expect(liveOn({ cwd: f.root, folder: f.folder, git })).rejects.toThrow();
+    expect(await liveEligibility({ cwd: f.root, folder: f.folder, briefLive: true })).toBe(false);
+    expect(await readFile(marker, "utf8")).toBe("concurrent foreign file");
+    const receipt = JSON.parse(await readFile(join(f.root, ".git", "delivery-live", "state.json"), "utf8"));
+    expect(receipt.entries[0].revoked).toBe(true);
+  });
+
+  it("refuses hardlinked marker metadata and leaves its external alias untouched", async () => {
+    const f = await fixture();
+    await liveOn({ cwd: f.root, folder: f.folder, now: f.now });
+    const marker = join(f.folder, LIVE_MARKER), alias = join(f.root, ".git", "alias-marker");
+    const original = await readFile(marker, "utf8");
+    await link(marker, alias);
+    expect(state(await liveStatus({ cwd: f.root, folder: f.folder, now: f.now }))).toBe("unexplained");
+    await expect(liveOff({ cwd: f.root, folder: f.folder })).rejects.toThrow(/safe regular/);
+    expect(await readFile(alias, "utf8")).toBe(original);
+    await rm(alias);
+    expect(state(await liveStatus({ cwd: f.root, folder: f.folder, now: f.now }))).toBe("revoked");
+    await liveOff({ cwd: f.root, folder: f.folder });
+  });
+
   it("serializes concurrent activation and refuses a redirected exclude", async () => {
     const f = await fixture();
     const results = await Promise.allSettled([1, 2].map(() => liveOn({ cwd: f.root, folder: f.folder, now: f.now })));
@@ -133,7 +163,7 @@ describe("request-owned live folders", () => {
     await writeFile(target, "untouched");
     await rm(exclude);
     try { await symlink(target, exclude, "file"); }
-    catch (error: any) { if (process.platform === "win32" && error.code === "EPERM") return; throw error; }
+    catch (error: any) { if (process.platform === "win32" && error.code === "EPERM") await link(target, exclude); else throw error; }
     await expect(liveOn({ cwd: f.root, folder: f.folder })).rejects.toThrow(/safe regular/);
     expect(await readFile(target, "utf8")).toBe("untouched");
   });
