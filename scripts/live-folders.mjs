@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { lstat, mkdir, open, realpath, rename, rmdir, unlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, opendir, realpath, rename, rmdir, unlink, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { hostname, userInfo } from "node:os";
 import { randomUUID } from "node:crypto";
@@ -63,13 +63,26 @@ function lexicalFolder(ctx, folder, cwd = ctx.root) {
 }
 
 /** Validate every component; never follow a junction, a nested repo or a sibling-prefix path. */
-async function folderPath(ctx, folder, cwd = ctx.root) {
+async function folderPath(ctx, folder, cwd = ctx.root, { allowMissing = false } = {}) {
   const path = lexicalFolder(ctx, folder, cwd);
+  await directory(ctx.root);
+  const ancestors = [ctx.root];
   let current = ctx.root;
   for (const part of relative(ctx.root, path).split(sep)) {
     current = join(current, part);
+    if (allowMissing && !(await present(current))) {
+      // Only lstat ENOENT qualifies. Recheck every existing ancestor before trusting absence;
+      // a dangling junction, nested repo, ENOTDIR or permission/read error must never qualify.
+      for (const ancestor of ancestors) {
+        await directory(ancestor);
+        if (!same(ancestor, ctx.root) && await present(join(ancestor, ".git"))) throw new Error("live scope cannot cross a nested Git repository or linked worktree");
+      }
+      if (await present(current)) throw new Error("live scope changed while verifying absence");
+      return null;
+    }
     await directory(current);
     if (await present(join(current, ".git"))) throw new Error("live scope cannot cross a nested Git repository or linked worktree");
+    ancestors.push(current);
   }
   return path;
 }
@@ -132,7 +145,7 @@ const markerData = entry => Object.fromEntries(Object.entries(entry).filter(([ke
 async function inspect(ctx, folder, entry, now) {
   const base = { folder, state: "unexplained", owner: null, createdAt: null, expiresAt: null };
   try {
-    await folderPath(ctx, folder);
+    if (await folderPath(ctx, folder, ctx.root, { allowMissing: true }) === null) return { ...base, state: entry ? "missing" : "off" };
     const path = join(folder, LIVE_MARKER);
     if (!(await present(path))) return { ...base, state: entry ? "missing" : "off" };
     if (!entry || !validReceipt(ctx, entry)) return base;
@@ -151,7 +164,7 @@ async function inspect(ctx, folder, entry, now) {
 export async function liveStatus({ cwd = process.cwd(), folder = null, now = Date.now(), git = liveGit } = {}) {
   const ctx = await liveContext({ cwd, git });
   const state = await load(ctx);
-  const paths = folder === null ? state.entries.map(entry => entry.folder) : [await folderPath(ctx, folder, cwd)];
+  const paths = folder === null ? state.entries.map(entry => entry.folder) : [lexicalFolder(ctx, folder, cwd)];
   const folders = await Promise.all(paths.map(path => inspect(ctx, path, state.entries.find(entry => same(entry.folder, path)), now)));
   if (folder === null) for (const marker of await discoveredMarkers(ctx)) {
     const scope = dirname(marker);
@@ -181,15 +194,17 @@ async function revoke(ctx, state, entry) {
   if (!validReceipt(ctx, entry)) throw new Error("unverified live receipt; no file removed");
   entry.revoked = true;
   await save(ctx, state);
-  await folderPath(ctx, entry.folder);
-  const path = join(entry.folder, LIVE_MARKER);
-  const file = await present(path) ? await regularText(path) : null;
-  if (file && file.text !== json(markerData(entry))) throw new Error("unexplained or replaced marker; no file removed");
-  if (file) {
-    const current = await regularText(path);
-    if (current.identity !== file.identity || current.text !== file.text) throw new Error("marker changed during revocation; no file removed");
-    await unlink(path);
+  if (await folderPath(ctx, entry.folder, ctx.root, { allowMissing: true }) !== null) {
+    const path = join(entry.folder, LIVE_MARKER);
+    const file = await present(path) ? await regularText(path) : null;
+    if (file && file.text !== json(markerData(entry))) throw new Error("unexplained or replaced marker; no file removed");
+    if (file) {
+      const current = await regularText(path);
+      if (current.identity !== file.identity || current.text !== file.text) throw new Error("marker changed during revocation; no file removed");
+      await unlink(path);
+    }
   }
+  // A verified-absent scope needs only receipt removal, never directory recreation or source deletion.
   state.entries = state.entries.filter(other => other !== entry);
   await save(ctx, state);
 }
@@ -201,7 +216,9 @@ export async function liveOn({ cwd = process.cwd(), folder, duration, now = Date
   const path = await folderPath(ctx, folder, cwd);
   return locked(ctx, async state => {
     if (state.entries.some(entry => !validReceipt(ctx, entry))) throw new Error("unverified live registry; inspect status before any new activation");
-    for (const entry of [...state.entries]) if (validReceipt(ctx, entry) && (entry.revoked || Date.parse(entry.expiresAt) <= now)) await revoke(ctx, state, entry);
+    for (const entry of [...state.entries]) {
+      if (entry.revoked || Date.parse(entry.expiresAt) <= now || await folderPath(ctx, entry.folder, ctx.root, { allowMissing: true }) === null) await revoke(ctx, state, entry);
+    }
     for (const entry of state.entries) if (same(entry.folder, path) || inside(entry.folder, path) || inside(path, entry.folder)) throw new Error("overlapping live authorization already exists; status/off before a new explicit request");
     let ancestor = path;
     while (!same(ancestor, ctx.root)) {
@@ -229,8 +246,7 @@ export async function liveOff({ cwd = process.cwd(), folder, now = Date.now(), g
     const entry = state.entries.find(candidate => same(candidate.folder, path));
     if (entry) await revoke(ctx, state, entry);
     else {
-      await folderPath(ctx, path);
-      if (await present(join(path, LIVE_MARKER))) throw new Error("unexplained marker; left for a person");
+      if (await folderPath(ctx, path, ctx.root, { allowMissing: true }) !== null && await present(join(path, LIVE_MARKER))) throw new Error("unexplained marker; left for a person");
     }
     return { version: 1, repository: ctx.root, folders: [await inspect(ctx, path, null, now)] };
   });
@@ -243,13 +259,31 @@ export async function liveEligibility({ cwd = process.cwd(), folder, briefLive =
   return result.folders.length === 1 && result.folders[0].state === "active";
 }
 
-/** Local discovery includes unexplained markers, but never adopts or removes them. Git does not follow links. */
+/** Discover reserved components, including empty ignored directories, without adopting/removing them. */
 async function discoveredMarkers(ctx) {
-  const pattern = ":(glob,icase)**/.delivery-live";
+  const patterns = [":(glob,icase)**/.delivery-live", ":(glob,icase)**/.delivery-live/**"];
   const paths = new Set();
-  for (const flags of [["--cached", "--others"], ["--others", "--ignored"]]) {
-    const listed = await ctx.git(ctx.root, ["ls-files", "-z", ...flags, "--exclude-standard", "--", pattern]);
-    for (const path of listed.split("\0").filter(Boolean)) paths.add(resolve(ctx.root, path));
+  const cached = await ctx.git(ctx.root, ["ls-files", "-z", "--cached", "--", ...patterns]);
+  for (const path of cached.split("\0").filter(Boolean)) {
+    const parts = path.split("/");
+    const marker = parts.findIndex(part => part.toLowerCase() === LIVE_MARKER);
+    if (marker !== -1) paths.add(resolve(ctx.root, parts.slice(0, marker + 1).join("/")));
+  }
+  // Git can collapse empty ignored parents before pathspec matching. Walk directory names, not file contents,
+  // to cover that gap. Never descend into marker directories, links, Git metadata or separate repositories.
+  const pending = [ctx.root];
+  let directories = 0, entries = 0;
+  while (pending.length) {
+    if (++directories > 100000) throw new Error("local live-marker discovery exceeded its directory bound");
+    const path = pending.pop();
+    await directory(path);
+    if (!same(path, ctx.root) && await present(join(path, ".git"))) continue;
+    for await (const entry of await opendir(path)) {
+      if (++entries > 1000000) throw new Error("local live-marker discovery exceeded its entry bound");
+      const child = join(path, entry.name);
+      if (entry.name.toLowerCase() === LIVE_MARKER) paths.add(child);
+      else if (entry.name.toLowerCase() !== ".git" && entry.isDirectory() && !entry.isSymbolicLink()) pending.push(child);
+    }
   }
   return paths;
 }

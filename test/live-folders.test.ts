@@ -1,4 +1,4 @@
-import { link, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { link, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanupLiveFolders, withLiveFolderProtection, liveContext, liveDuration, liveEligibility, liveGit, liveOff, liveOn, liveStatus, LIVE_MARKER } from "../scripts/live-folders.mjs";
@@ -255,5 +255,125 @@ describe("live-folder cleanup", { timeout: 60_000 }, () => {
       expect(encountered).toBe(false);
       await expect(liveOn({ cwd: f.root, folder: f.folder })).rejects.toThrow(/locked/);
     });
+  });
+});
+
+const receiptEntries = async (root: string) => JSON.parse(await readFile(join(root, ".git", "delivery-live", "state.json"), "utf8")).entries;
+
+describe("live-folder review regressions", { timeout: 60_000 }, () => {
+  it.each([false, true])("off retires only the receipt when the scope or its ancestor is absent (ancestor=%s)", async ancestor => {
+    const f = await fixture();
+    const other = join(f.root, "other");
+    await mkdir(other);
+    await liveOn({ cwd: f.root, folder: f.folder, now: f.now });
+    await liveOn({ cwd: f.root, folder: other, now: f.now });
+    const index = await readFile(join(f.root, ".git", "index"));
+    const head = await liveGit(f.root, ["rev-parse", "HEAD"]);
+    const removed = ancestor ? join(f.root, "apps") : f.folder;
+    await rm(removed, { recursive: true });
+    expect(state(await liveStatus({ cwd: f.root, folder: f.folder, now: f.now }))).toBe("missing");
+    expect(state(await liveOff({ cwd: f.root, folder: f.folder, now: f.now }))).toBe("off");
+    expect(state(await liveOff({ cwd: f.root, folder: f.folder, now: f.now }))).toBe("off");
+    expect((await receiptEntries(f.root)).map((entry: any) => entry.folder)).toEqual([other]);
+    expect(await liveEligibility({ cwd: f.root, folder: other, now: f.now, briefLive: true })).toBe(true);
+    await expect(lstat(removed)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await readFile(join(f.root, ".git", "index"))).toEqual(index);
+    expect(await liveGit(f.root, ["rev-parse", "HEAD"])).toBe(head);
+  });
+
+  it.each([false, true])("an unrelated activation reclaims a deleted scope without waiting for expiry (expired=%s)", async expired => {
+    const f = await fixture();
+    const other = join(f.root, "other");
+    await mkdir(other);
+    await writeFile(join(other, "source.txt"), "preserve this work");
+    await liveOn({ cwd: f.root, folder: f.folder, now: f.now, duration: "1m" });
+    await rm(join(f.root, "apps"), { recursive: true });
+    const now = f.now + (expired ? 60001 : 1);
+    const activated = await liveOn({ cwd: f.root, folder: other, now });
+    expect(state(activated)).toBe("active");
+    expect((await receiptEntries(f.root)).map((entry: any) => entry.folder)).toEqual([other]);
+    expect(await readFile(join(other, "source.txt"), "utf8")).toBe("preserve this work");
+    await expect(lstat(join(f.root, "apps"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("cleanup previews a deleted scope, clears its owned receipt and releases later advancement", async () => {
+    const f = await fixture();
+    await liveOn({ cwd: f.root, folder: f.folder, now: f.now });
+    const receipt = await readFile(join(f.root, ".git", "delivery-live", "state.json"), "utf8");
+    await rm(f.folder, { recursive: true });
+    const preview = await clean(f.root, { now: f.now });
+    expect(preview.items.find((item: any) => item.kind === "live-marker")).toMatchObject({ action: "remove", result: "planned" });
+    expect(await readFile(join(f.root, ".git", "delivery-live", "state.json"), "utf8")).toBe(receipt);
+    const applied = await clean(f.root, { apply: true, now: f.now });
+    expect(applied.items.find((item: any) => item.kind === "live-marker")).toMatchObject({ action: "remove", result: "applied" });
+    expect(applied.pending.items.some((item: any) => item.kind === "live-marker")).toBe(false);
+    expect(await receiptEntries(f.root)).toEqual([]);
+    await withLiveFolderProtection({ cwd: f.root, apply: true }, ({ encountered }: any) => { expect(encountered).toBe(false); });
+    await expect(lstat(f.folder)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it.each(["file", "junction", "dangling-junction"])("does not mistake an unsafe ancestor for absence (%s)", async kind => {
+    const f = await fixture();
+    await liveOn({ cwd: f.root, folder: f.folder, now: f.now });
+    const apps = join(f.root, "apps"), saved = join(f.root, ".git", "saved-apps"), target = join(f.root, ".git", "redirect-target");
+    await rename(apps, saved);
+    if (kind === "file") await writeFile(apps, "not a directory");
+    else {
+      await mkdir(target);
+      await symlink(target, apps, process.platform === "win32" ? "junction" : "dir");
+      if (kind === "dangling-junction") await rm(target, { recursive: true });
+    }
+    await expect(liveOff({ cwd: f.root, folder: f.folder, now: f.now })).rejects.toThrow();
+    expect((await receiptEntries(f.root))[0].revoked).toBe(true);
+    const other = join(f.root, "other");
+    await mkdir(other);
+    await expect(liveOn({ cwd: f.root, folder: other, now: f.now + 24 * 3600000 })).rejects.toThrow();
+    const cleanup = await cleanupLiveFolders({ cwd: f.root, apply: true, now: f.now });
+    expect(cleanup.items[0]).toMatchObject({ reasonCode: "live-revocation-failed", result: "failed" });
+    expect(await readFile(join(saved, "demo", "source.txt"), "utf8")).toBe("owner work\n");
+    expect(await readFile(join(saved, "demo", LIVE_MARKER), "utf8")).toContain("Fixture Person");
+  });
+
+  it("does not search through directory links or separate repositories during marker discovery", async () => {
+    const f = await fixture();
+    const target = join(f.root, ".git", "outside-scope");
+    await mkdir(join(target, LIVE_MARKER), { recursive: true });
+    await writeFile(join(target, LIVE_MARKER, "sentinel.txt"), "preserve linked target");
+    await symlink(target, join(f.root, "alias"), process.platform === "win32" ? "junction" : "dir");
+    const nested = join(f.root, "nested-repository");
+    await mkdir(nested);
+    await liveGit(nested, ["init", "--quiet"]);
+    await mkdir(join(nested, LIVE_MARKER));
+    await writeFile(join(nested, LIVE_MARKER, "sentinel.txt"), "preserve nested repository");
+    const result = await cleanupLiveFolders({ cwd: f.root, apply: true });
+    expect(result).toEqual({ encountered: false, items: [] });
+    expect(await readFile(join(target, LIVE_MARKER, "sentinel.txt"), "utf8")).toBe("preserve linked target");
+    expect(await readFile(join(nested, LIVE_MARKER, "sentinel.txt"), "utf8")).toBe("preserve nested repository");
+  });
+
+  it.each(["unignored", "ignored", "empty", "ignored-parent", "empty-ignored-parent", "mixed-case"])("discovers reserved directory components without removing them (%s)", async kind => {
+    const f = await fixture();
+    if (kind !== "unignored") {
+      await liveOn({ cwd: f.root, folder: f.folder, now: f.now });
+      await liveOff({ cwd: f.root, folder: f.folder, now: f.now });
+    }
+    let scope = f.folder;
+    if (kind.endsWith("ignored-parent")) {
+      scope = join(f.root, "generated", "app");
+      await mkdir(scope, { recursive: true });
+      const exclude = join(f.root, ".git", "info", "exclude");
+      await writeFile(exclude, `${await readFile(exclude, "utf8")}\ngenerated/\n`);
+    }
+    const marker = join(scope, kind === "mixed-case" ? ".DELIVERY-LIVE" : LIVE_MARKER);
+    await mkdir(marker);
+    const sentinel = join(marker, "sentinel.txt");
+    if (!kind.startsWith("empty")) await writeFile(sentinel, "never remove this file");
+    const result = await cleanupLiveFolders({ cwd: f.root, apply: true });
+    expect(result.encountered).toBe(true);
+    expect(result.items).toEqual([expect.objectContaining({ path: marker, reasonCode: "live-unexplained", result: "kept" })]);
+    await withLiveFolderProtection({ cwd: f.root, apply: true }, ({ encountered }: any) => { expect(encountered).toBe(true); });
+    expect((await liveStatus({ cwd: f.root })).folders).toContainEqual(expect.objectContaining({ folder: scope, state: "unexplained" }));
+    expect((await lstat(marker)).isDirectory()).toBe(true);
+    if (!kind.startsWith("empty")) expect(await readFile(sentinel, "utf8")).toBe("never remove this file");
   });
 });

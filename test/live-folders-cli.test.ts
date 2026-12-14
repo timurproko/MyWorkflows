@@ -40,6 +40,19 @@ describe("delivery live CLI", () => {
     expect((await invoke("off", "demo")).code).toBe(0);
   });
 
+  it("off recovers a deleted scope without recreation and permits a later unrelated activation", async () => {
+    const { root, invoke } = await fixture();
+    expect((await invoke("on", "demo")).code).toBe(0);
+    await rm(join(root, "demo"), { recursive: true });
+    const off = await invoke("off", "demo");
+    expect(off.code).toBe(0);
+    expect(JSON.parse(off.stdout).folders[0].state).toBe("off");
+    expect(JSON.parse((await invoke("status", "demo")).stdout).folders[0].state).toBe("off");
+    await mkdir(join(root, "other"));
+    expect((await invoke("on", "other")).code).toBe(0);
+    expect(JSON.parse((await invoke("status")).stdout).folders.map((item: any) => item.folder)).toEqual([join(root, "other")]);
+  });
+
   it("returns one JSON error for invalid arguments and an unexplained marker", async () => {
     const { root, invoke } = await fixture();
     for (const args of [["on"], ["on", "demo", "--for", "25h"], ["off", "demo", "--for", "1h"], ["oops"]]) {

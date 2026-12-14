@@ -46,7 +46,10 @@ Expiry ends live permission immediately whenever status/eligibility is checked. 
 later mutating live operation removes expired owned registrations, or cleanup apply removes them. There is no
 background daemon or exact-time deletion promise. Stop live edits when status is no longer active; obtain a new
 person request or return to normal delivery. `off` is idempotent when already absent, and revokes before deleting
-so failed deletion cannot leave a valid authorization behind.
+so failed deletion cannot leave a valid authorization behind. If the owner already deleted the scope or an
+ancestor, off/expiry cleanup retires only its owned receipt after verifying absence through safe ancestors; it
+never recreates folders or treats a redirect, non-directory or ambiguous read error as absence. A later unrelated
+activation can reclaim that absent scope without waiting for expiry.
 
 ## Local storage and containment
 
@@ -78,8 +81,11 @@ commands/results, uncommitted state and known gaps; do not create a PR or checkp
 
 `delivery cleanup` previews revocation; `--apply` revokes/removes all verified registered markers in that
 repository, including unexpired ones, never source. `--path <worktree>` leaves primary live state out of scope.
-Unknown markers and failed removals are listed with reasons. The `live` phase and extensible `live-marker` items
-retain the existing cleanup JSON version/keys and pending-journal retry rules. A marker encountered in a cleanup
+Unknown markers (including empty directory-shaped markers inside ignored parents) and failed removals are
+listed with reasons. Local discovery examines directory names without following links, entering nested Git
+repositories, or reading marker-directory contents. It is bounded at 100,000 directories and 1,000,000 entries;
+unreadable or over-limit discovery refuses primary advancement rather than certifying absence. The `live` phase
+and extensible `live-marker` items retain the existing cleanup JSON version/keys and pending-journal retry rules. A marker encountered in a cleanup
 run vetoes primary fast-forward even after removal; advancement also holds the activation lock across a fresh
 scan and the Git operation. See [cleanup details](delivery-cleanup.md).
 
