@@ -10,6 +10,16 @@ import {
 import { archiveFailure, parseImplementation } from "./openspec-archive-policy.mjs";
 import { inspectPlainBody } from "./plain-delivery.mjs";
 import { checkLocalOpenSpec, checkPullOpenSpec } from "./openspec-preflight.mjs";
+import { checkLocalLiveMarkers, checkPullLiveMarkers } from "./live-marker-check.mjs";
+
+async function checkLocalPublication(body) {
+  await checkLocalLiveMarkers();
+  await checkLocalOpenSpec(body);
+}
+async function checkPullPublication(body, number) {
+  await checkPullLiveMarkers(number);
+  await checkPullOpenSpec(body, number);
+}
 
 /** Check every Implementation item so `--final` validates the body the author is about to complete. */
 function withImplementationChecked(body) {
@@ -44,7 +54,7 @@ export function inspectDeliveryBody(body, { final = false } = {}) {
 }
 
 export async function main(args = process.argv.slice(2), { readPullBody = defaultReadPullBody,
-  checkLocal = checkLocalOpenSpec, checkPull = checkPullOpenSpec } = {}) {
+  checkLocal = checkLocalPublication, checkPull = checkPullPublication } = {}) {
   const { values } = parseArgs({ args, options: { "body-file": { type: "string" }, pr: { type: "string" }, final: { type: "boolean" } } });
   if (Boolean(values["body-file"]) === Boolean(values.pr)) throw new Error("pass exactly one of --body-file <path> or --pr <number>");
   if (values.pr && !/^[1-9]\d*$/.test(values.pr)) throw new Error("--pr must be a pull request number");

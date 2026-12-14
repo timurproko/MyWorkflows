@@ -44,8 +44,10 @@ refinalization, not a forged acceptance record.
 
 **Delivery check** runs **after** finalization. Its explicit status-function guard still runs it when finalization
 fails or is intentionally skipped (for example Dependabot); failed dependencies cannot silently skip the merge gate.
-The existing ready-event/default-target conditions and required check name remain. Check jobs retain latest-run
-cancellation; the serialized publication job is not cancelled between branch push and body update.
+The default-target conditions and required check name remain. Open drafts also run the reserved live-marker
+check: `live-marker-committed` is red even before readiness; a marker-free draft returns successful `wait: draft`,
+certifying neither its other delivery inputs nor permission to merge. Check jobs retain latest-run cancellation;
+the serialized publication job is not cancelled between branch push and body update.
 
 The check pins one PR/head/body/target snapshot, including the validator's otherwise independent PR read, and
 re-reads before returning either success or refusal:
@@ -67,6 +69,7 @@ A required-check success for a deliverable candidate still means that exact head
 
 | Refusal | One-line fix |
 | --- | --- |
+| Committed live marker | Remove `.delivery-live` from publication and introduced commits with explicit permission for any history repair. |
 | Missing/unpublished planning files | Restore the named files, stage the entire change directory including metadata, and run `delivery check-body`. |
 | Missing ready archive artifact | Restore the named artifact and rerun trusted finalization; do not remove the archive guard. |
 | Body or Automation layout/JSON | Repair the shared body format and run `delivery check-body`. |

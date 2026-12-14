@@ -23,6 +23,7 @@ const boundaries = {
   files: "/pulls/1/files?per_page=100&page=1",
   content: `/contents/AGENTS.md?ref=${replay.head}`,
   tree: `/git/trees/${replay.head}?recursive=1`,
+  "live-history": `/compare/${"b".repeat(40)}...${replay.head}?per_page=100&page=1`,
   "producer-run": `/actions/runs/${replay.ciRun.id}`,
   "producer-jobs": `/actions/runs/${replay.ciRun.id}/attempts/1/jobs?per_page=100&page=1`,
 };
@@ -64,7 +65,8 @@ async function fixture(boundary?: keyof typeof boundaries, { protectedRepository
     }] };
     if (path.startsWith("/pulls/1/commits?")) return [];
     if (path.startsWith("/pulls/1/files?")) return [{ filename: boundary === "content" ? "AGENTS.md" : "src/example.js", status: "modified" }];
-    if (path.startsWith("/git/trees/")) return { truncated: false, tree: [] };
+    if (path.startsWith("/git/trees/")) return { sha: "c".repeat(40), truncated: false, tree: [] };
+    if (path.startsWith("/compare/")) return { status: "ahead", base_commit: { sha: pull.base.sha }, merge_base_commit: { sha: pull.base.sha }, total_commits: 1, commits: [{ sha: pull.head.sha }] };
     throw new Error(`unexpected evidence GET ${route}`);
   }
   const reader = vi.fn(async (method: string, route: string) => {

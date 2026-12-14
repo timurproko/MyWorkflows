@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { inspectAgentAttribution } from "./agent-attribution.mjs";
 import { inspectRepositoryInstructions } from "./repository-instructions.mjs";
+import { inspectLiveMarkers } from "./live-marker-check.mjs";
 import { inspectUnassociatedPull } from "./openspec-association-policy.mjs";
 import { createArchiveReader, validateVersion3Candidate } from "./openspec-archive-github.mjs";
 import { parseImplementation, SHA } from "./openspec-archive-policy.mjs";
@@ -14,12 +15,12 @@ import { deliveryRepairAction, safeStatusText } from "./delivery-status.mjs";
  * exact pull-request head: is this a deliverable candidate? Repository CI then only runs tests.
  *
  * `pass` means deliverable, `fail` means a blocker the author must act on, and `wait` means trusted
- * automation still has to finalize this head; `wait` also fails the check so the head cannot merge.
+ * automation still has to finalize this head; `wait` fails the check except a marker-free draft (which cannot merge).
  * `superseded` retires only an obsolete event with a notice; it certifies neither the old nor replacement head.
  */
 export async function checkDelivery({ reader, number, expectedHead,
   inspectUnassociated = inspectUnassociatedPull, validateFinalized = validateVersion3Candidate,
-  inspectAttribution = inspectAgentAttribution, inspectInstructions = inspectRepositoryInstructions }) {
+  inspectAttribution = inspectAgentAttribution, inspectInstructions = inspectRepositoryInstructions, inspectMarkers = inspectLiveMarkers }) {
   if (!Number.isSafeInteger(number) || number < 1 || !SHA.test(expectedHead ?? "")) return fail("event-identity");
   const pull = await reader.get(`${reader.prefix}/pulls/${number}`);
   // Invariant: a decision certifies only the head this event named; a newer push receives its own run.
@@ -44,6 +45,9 @@ export async function checkDelivery({ reader, number, expectedHead,
 
   async function inspect(pull) {
     if (pull.state !== "open") return pass("closed");
+    // Local live authority is never publishable, including in an unfinished draft.
+    const markers = await inspectMarkers(reader, pull);
+    if (markers) return fail("live-marker-committed", markers);
     if (pull.draft) return wait("draft");
     // Invariant: attribution is refused before anything else can pass, because a merge makes it permanent.
     const attribution = await inspectAttribution(reader, pull);
@@ -84,7 +88,8 @@ function superseded(pull, reader, number, expectedHead) {
   return { outcome: "superseded", reason: "head-replaced", expectedHead, replacementHead: pull.head.sha };
 }
 
-export const deliveryCheckExitCode = result => result.outcome === "pass" || result.outcome === "superseded"
+export const deliveryCheckExitCode = result => result.outcome === "pass" || result.outcome === "wait" && result.reason === "draft"
+  || result.outcome === "superseded"
   && result.reason === "head-replaced" && SHA.test(result.expectedHead ?? "") && SHA.test(result.replacementHead ?? "")
   && result.expectedHead !== result.replacementHead ? 0 : 1;
 
@@ -94,13 +99,14 @@ const fail = (reason, detail) => ({ outcome: "fail", reason, ...(detail ? { deta
 const codeOf = error => typeof error?.archiveCode === "string" ? error.archiveCode : "metadata-invalid";
 
 const EXPLANATION = {
-  draft: "The pull request is still a draft. It becomes ready once every Implementation item is ticked.",
+  draft: "The pull request is still a draft. Only live-marker absence was checked; this is not deliverability certification. It becomes ready once every Implementation item is ticked.",
   "awaiting-finalization": "This head still holds the active change. The delivery bot finalizes ready pull requests and pushes the finalized head, which receives its own check.",
   unlinked: "The pull request links no OpenSpec change and adds no active change, so nothing needs finalizing.",
   finalized: "The linked change is archived and its specifications are synchronized at this exact head.",
   closed: "The pull request is no longer open.",
   "head-replaced": "This event's head is no longer the PR tip. Its result certifies neither head; the replacement receives its own required check.",
   "snapshot-changed": "The PR body, draft state or target changed during validation; a coherent snapshot must be rechecked.",
+  "live-marker-committed": "A reserved .delivery-live marker was committed. Live authorization belongs only in ignored primary-checkout state, never in a pull request or its introduced history.",
   "repository-instructions": "The pull request adds to what this repository tells agents. AGENTS.md is the shared template unchanged (delivery instructions --apply writes it), CLAUDE.md contains only @AGENTS.md, and no other agent instruction file is added or extended. Put what is specific to the repository in docs/, and propose a delivery rule in timurproko/MyWorkflows.",
   "agent-attribution": "A commit, the title or the body names an AI agent as author or co-author. Rewrite those commits under the maintainer identity without the trailer (git rebase, then git push --force-with-lease), so the squash merge cannot copy the agent into the contributors.",
 };

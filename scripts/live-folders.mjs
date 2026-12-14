@@ -133,6 +133,9 @@ async function inspect(ctx, folder, entry, now) {
     if (!entry || !validReceipt(ctx, entry)) return base;
     const file = await regularText(path);
     if (file.text !== json(markerData(entry))) return base;
+    const rel = relative(ctx.root, path).split(sep).join("/");
+    if ((await ctx.git(ctx.root, ["ls-files", "--", rel])).trim()) return base;
+    await ctx.git(ctx.root, ["check-ignore", "--no-index", "--quiet", "--", rel]);
     const detail = { ...base, owner: entry.owner, createdAt: entry.createdAt, expiresAt: entry.expiresAt };
     if (entry.revoked) return { ...detail, state: "revoked" };
     if (!Number.isFinite(now) || Date.parse(entry.createdAt) > now) return base;
@@ -144,7 +147,12 @@ export async function liveStatus({ cwd = process.cwd(), folder = null, now = Dat
   const ctx = await liveContext({ cwd, git });
   const state = await load(ctx);
   const paths = folder === null ? state.entries.map(entry => entry.folder) : [await folderPath(ctx, folder, cwd)];
-  return { version: 1, repository: ctx.root, folders: await Promise.all(paths.map(path => inspect(ctx, path, state.entries.find(entry => same(entry.folder, path)), now))) };
+  const folders = await Promise.all(paths.map(path => inspect(ctx, path, state.entries.find(entry => same(entry.folder, path)), now)));
+  if (folder === null) for (const marker of await discoveredMarkers(ctx)) {
+    const scope = dirname(marker);
+    if (!paths.some(path => same(path, scope))) folders.push({ folder: scope, state: "unexplained", owner: null, createdAt: null, expiresAt: null });
+  }
+  return { version: 1, repository: ctx.root, folders };
 }
 
 async function ignoreMarker(ctx, path) {

@@ -66,7 +66,7 @@ describe("repository instructions", () => {
   it("fails the delivery check before association is considered", async () => {
     const pull = { number: 5, state: "open", draft: false, body: "", head: { sha: head } };
     const result = await checkDelivery({ reader: { prefix: "/repos/owner/repo", get: async () => pull }, number: 5, expectedHead: head,
-      inspectAttribution: async () => null, inspectInstructions: async () => "AGENTS.md differs from the shared template",
+      inspectMarkers: async () => null, inspectAttribution: async () => null, inspectInstructions: async () => "AGENTS.md differs from the shared template",
       inspectUnassociated: async () => { throw new Error("must not be reached"); } });
     expect(result).toEqual({ outcome: "fail", reason: "repository-instructions", detail: "AGENTS.md differs from the shared template" });
   });

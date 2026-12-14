@@ -55,7 +55,7 @@ sufficient authorization. Outside the selected subtree, the existing worktree/br
 ## Outcome 1: a local-only, bounded live-folder lifecycle
 
 Implement CLI routing in `bin/delivery.mjs` and an isolated module, proposed `scripts/live-folders.mjs`, with
-injectable filesystem/Git/clock/session providers. No daemon, package install hook, global Git config or consumer
+injectable Git, clock and request-owner inputs. No daemon, package install hook, global Git config or consumer
 repository file is required.
 
 - Marker schema v1 records canonical repository/common-dir and folder identity, random authorization ID,
@@ -119,7 +119,8 @@ called by `scripts/delivery-check.mjs` with a dedicated `live-marker-committed` 
   already in the base is allowed once the proposed head is clean. Incomplete/truncated API trees, missing commits
   or failed reads block, never silently certify absence. Use existing reader/credential boundaries; no new grants.
 - Run the check for open drafts as well as ready PRs, before the draft waiting shortcut, so a committed marker
-  produces an actual failure rather than a green waiting notice. Closed-PR behavior remains unchanged. Preserve
+  produces an actual failure rather than a green waiting notice. A clean draft waits successfully without
+  certifying deliverability; the shared check job now also admits open drafts. Closed-PR behavior remains unchanged. Preserve
   exact-head/body snapshot coherency and superseded-event handling.
 - Reuse the local predicate in `scripts/check-delivery-body.mjs` publication preflight (local and remote forms)
   to refuse staged/tracked reserved marker paths without requiring a valid marker or enabling live mode.
