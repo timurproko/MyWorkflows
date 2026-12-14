@@ -1,9 +1,9 @@
-import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
-import { liveContext, liveDuration, liveEligibility, liveGit, liveOff, liveOn, liveStatus, LIVE_MARKER } from "../scripts/live-folders.mjs";
+import { cleanupLiveFolders, withLiveFolderProtection, liveContext, liveDuration, liveEligibility, liveGit, liveOff, liveOn, liveStatus, LIVE_MARKER } from "../scripts/live-folders.mjs";
+
+import { cleanupRepository } from "../scripts/repository-cleanup.mjs";
 
 const roots: string[] = [];
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true, maxRetries: 3 }); });
@@ -136,5 +136,94 @@ describe("request-owned live folders", () => {
     catch (error: any) { if (process.platform === "win32" && error.code === "EPERM") return; throw error; }
     await expect(liveOn({ cwd: f.root, folder: f.folder })).rejects.toThrow(/safe regular/);
     expect(await readFile(target, "utf8")).toBe("untouched");
+  });
+});
+
+const clean = async (root: string, extra = {}) => {
+  const settingsFile = join(root, ".git", "fixture-settings.json");
+  await writeFile(settingsFile, JSON.stringify({ pooledWorktrees: false }));
+  return cleanupRepository({ cwd: root, settingsFile, pendingFile: join(root, ".git", "fixture-pending.json"),
+    pool: { available: async () => false, slots: async () => [], inspect: async () => ({}) }, ...extra });
+};
+
+describe("live-folder cleanup", { timeout: 60_000 }, () => {
+  it("previews without changes, then revokes even an unexpired marker without network", async () => {
+    const f = await fixture();
+    await liveOn({ cwd: f.root, folder: f.folder, now: f.now });
+    const marker = await readFile(join(f.folder, LIVE_MARKER), "utf8");
+    const preview = await clean(f.root, { now: f.now });
+    expect(preview.phases.live).toBe("done");
+    expect(preview.items.find((item: any) => item.kind === "live-marker")).toMatchObject({ action: "remove", result: "planned" });
+    expect(await readFile(join(f.folder, LIVE_MARKER), "utf8")).toBe(marker);
+    const applied = await clean(f.root, { apply: true, now: f.now });
+    expect(applied.items.find((item: any) => item.kind === "live-marker")).toMatchObject({ result: "applied" });
+    expect(state(await liveStatus({ cwd: f.root, folder: f.folder }))).toBe("off");
+    expect(await readFile(join(f.folder, "source.txt"), "utf8")).toBe("owner work\n");
+  });
+
+  it("keeps primary live markers out of task-scoped cleanup", async () => {
+    const f = await fixture();
+    await liveOn({ cwd: f.root, folder: f.folder, now: f.now });
+    const task = join(f.root, ".worktrees", "task");
+    await liveGit(f.root, ["worktree", "add", "--quiet", "-b", "feature/task", task]);
+    const result = await clean(f.root, { apply: true, only: task, findMergedPull: async () => null });
+    expect(result.phases.live).toBe("out-of-scope");
+    expect(state(await liveStatus({ cwd: f.root, folder: f.folder, now: f.now }))).toBe("active");
+  });
+
+  it("invalidates a failed revocation, retains its pending record and retries safely", async () => {
+    const f = await fixture();
+    await liveOn({ cwd: f.root, folder: f.folder, now: f.now });
+    const marker = join(f.folder, LIVE_MARKER);
+    const original = await readFile(marker, "utf8");
+    await writeFile(marker, "replacement");
+    const failed = await clean(f.root, { apply: true, now: f.now });
+    expect(failed.status).toBe("partial");
+    expect(failed.pending.items).toContainEqual(expect.objectContaining({ kind: "live-marker", reasonCode: "live-revocation-failed" }));
+    await writeFile(marker, original);
+    expect(state(await liveStatus({ cwd: f.root, folder: f.folder, now: f.now }))).toBe("revoked");
+    const retried = await clean(f.root, { apply: true, now: f.now });
+    expect(retried.pending.items.some((item: any) => item.kind === "live-marker")).toBe(false);
+    expect(state(await liveStatus({ cwd: f.root, folder: f.folder }))).toBe("off");
+  });
+
+  it("reports an unregistered marker without adopting or deleting it", async () => {
+    const f = await fixture();
+    const marker = join(f.folder, LIVE_MARKER);
+    await writeFile(marker, "unexplained");
+    const result = await cleanupLiveFolders({ cwd: f.root, apply: true });
+    expect(result.encountered).toBe(true);
+    expect(result.items[0]).toMatchObject({ reasonCode: "live-unexplained", result: "kept" });
+    expect(await readFile(marker, "utf8")).toBe("unexplained");
+  });
+
+  it("blocks default fast-forward in the revocation run, even after removing a clean marker", async () => {
+    const f = await fixture();
+    const origin = join(f.root, ".git", "fixture-origin.git");
+    const publisher = join(f.root, ".git", "fixture-publisher");
+    await liveGit(f.root, ["init", "--quiet", "--bare", "--initial-branch=main", origin]);
+    await liveGit(f.root, ["remote", "add", "origin", origin]);
+    await liveGit(f.root, ["push", "--quiet", "origin", "main"]);
+    await liveGit(f.root, ["clone", "--quiet", origin, publisher]);
+    await writeFile(join(publisher, "remote-only.txt"), "new default");
+    await liveGit(publisher, ["add", "."]);
+    await liveGit(publisher, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "advance"]);
+    await liveGit(publisher, ["push", "--quiet", "origin", "main"]);
+    const before = await liveGit(f.root, ["rev-parse", "HEAD"]);
+    await liveOn({ cwd: f.root, folder: f.folder, now: f.now });
+    const result = await clean(f.root, { apply: true, now: f.now });
+    expect(result.items.find((item: any) => item.kind === "default")).toMatchObject({ reasonCode: "live-primary" });
+    expect(await liveGit(f.root, ["rev-parse", "HEAD"])).toBe(before);
+    const next = await clean(f.root, { apply: true, now: f.now });
+    expect(next.items.find((item: any) => item.kind === "default")).toMatchObject({ result: "applied" });
+    expect(await readFile(join(f.root, "remote-only.txt"), "utf8")).toBe("new default");
+  });
+
+  it("holds the activation lock across a primary-advancement decision", async () => {
+    const f = await fixture();
+    await withLiveFolderProtection({ cwd: f.root, apply: true }, async ({ encountered }: any) => {
+      expect(encountered).toBe(false);
+      await expect(liveOn({ cwd: f.root, folder: f.folder })).rejects.toThrow(/locked/);
+    });
   });
 });

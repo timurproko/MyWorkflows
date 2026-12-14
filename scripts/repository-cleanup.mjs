@@ -7,11 +7,12 @@ import { misplacedWorktrees } from "./worktree-guard.mjs";
 import { canonical, cleanupWorktrees, defaultGit, parseWorktrees, samePath } from "./worktree-cleanup.mjs";
 import { trimIdleSlots } from "./pool-cleanup.mjs";
 import { defaultPool, poolState, readCleanupIdleSlots, SETTINGS_FILE } from "./worktree-pool.mjs";
+import { cleanupLiveFolders, withLiveFolderProtection } from "./live-folders.mjs";
 
 /**
  * `delivery cleanup`: safe maintenance of one repository on this machine.
  *
- * Phases, in order: merged task worktrees, local branches whose upstream is gone, the primary default branch,
+ * Phases, in order: local live-marker revocation, merged task worktrees, local branches whose upstream is gone, the primary default branch,
  * idle pool slots beyond the warm reserve, stale worktree registrations and the empty legacy `.worktrees/` folder. Preview is the default;
  * `apply` acts. Every resource that is looked at becomes one item with an action, a result and a reason, so
  * what is left alone is always named.
@@ -29,6 +30,18 @@ export async function cleanupRepository({ cwd = process.cwd(), apply = false, on
     scope: { worktree: only ? slash(await canonical(resolve(cwd, only))) : null }, status: "ok", phases: {}, items: [], errors: [],
   };
   const error = (phase, message) => { report.errors.push({ phase, message }); report.phases[phase] = "error"; };
+
+  // Phase: local live requests, independent of fetch/GitHub. A marker seen now vetoes advancement for this run.
+  let liveEncountered = false;
+  if (only) report.phases.live = "out-of-scope";
+  else {
+    try {
+      const live = await cleanupLiveFolders({ cwd: primary.path, apply, git, now });
+      liveEncountered = live.encountered;
+      report.items.push(...live.items);
+      report.phases.live = "done";
+    } catch (failure) { liveEncountered = true; error("live", firstLine(failure)); }
+  }
 
   // Phase: task worktrees (today's merged-worktree cleanup), always scoped by `only`.
   try {
@@ -61,7 +74,7 @@ export async function cleanupRepository({ cwd = process.cwd(), apply = false, on
   else if (!remote.available) report.phases.default = remote.failed ? "skipped" : "unavailable";
   else {
     try {
-      report.items.push(await updateDefault({ primary, defaultBranch: remote.defaultBranch, apply, git }));
+      report.items.push(await updateDefault({ primary, defaultBranch: remote.defaultBranch, apply, git, liveEncountered }));
       report.phases.default = "done";
     } catch (failure) { error("default", firstLine(failure)); }
   }
@@ -112,7 +125,7 @@ export async function cleanupRepository({ cwd = process.cwd(), apply = false, on
 
 /** The phases that inspect each kind of item; a record is re-inspected only when all of them finished. */
 const KIND_PHASES = { branch: ["branches"], default: ["default"], worktree: ["worktrees"], slot: ["worktrees", "pool"],
-  registration: ["registrations"], folder: ["registrations"] };
+  registration: ["registrations"], folder: ["registrations"], "live-marker": ["live"] };
 
 /** The JSON contract, version 1: every key is always present, in this order. */
 function envelope(report) {
@@ -272,7 +285,15 @@ function mergeSlotItems(report, slotItems) {
  * Otherwise the counts and the refusal are reported. Never stash, switch, reset or rebase; a task checkout
  * is never touched.
  */
-export async function updateDefault({ primary, defaultBranch, apply, git }) {
+export async function updateDefault(options) {
+  const { primary, defaultBranch, apply, git, liveEncountered = false } = options;
+  const blocked = () => cleanupItem({ kind: "default", name: defaultBranch, path: slash(primary.path), upstream: `origin/${defaultBranch}`,
+    action: "keep", result: "kept", reasonCode: "live-primary", reason: "a live marker or unreadable live state was encountered; no primary advancement in this run", policy: true });
+  if (liveEncountered) return blocked();
+  return withLiveFolderProtection({ cwd: primary.path, git, apply }, ({ encountered }) => encountered ? blocked() : updateUnmarkedDefault(options));
+}
+
+async function updateUnmarkedDefault({ primary, defaultBranch, apply, git }) {
   const base = { kind: "default", name: defaultBranch, path: slash(primary.path), upstream: `origin/${defaultBranch}` };
   const keep = (reasonCode, reason, extra = {}) => cleanupItem({ ...base, action: "keep", result: "kept", reasonCode, reason, ...extra });
   const origin = await revParse(git, primary.path, `refs/remotes/origin/${defaultBranch}`);

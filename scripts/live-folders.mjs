@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { managedGitEnvironment } from "./git-environment.mjs";
+import { cleanupItem } from "./cleanup-items.mjs";
 
 export const LIVE_MARKER = ".delivery-live";
 export const MAX_LIVE_MS = 24 * 60 * 60 * 1000;
@@ -39,15 +40,15 @@ async function directory(path) {
 export async function liveContext({ cwd = process.cwd(), git = liveGit } = {}) {
   const input = resolve(cwd);
   if (!same(await realpath(input), input)) throw new Error("live commands refuse a redirected checkout path");
-  const root = resolve(await git(input, ["rev-parse", "--show-toplevel"]));
+  const root = resolve((await git(input, ["rev-parse", "--show-toplevel"])).trim());
   await directory(root);
   const gitDir = join(root, ".git");
   const stat = await directory(gitDir);
-  const actual = resolve(await git(root, ["rev-parse", "--absolute-git-dir"]));
-  const common = resolve(root, await git(root, ["rev-parse", "--git-common-dir"]));
+  const actual = resolve((await git(root, ["rev-parse", "--absolute-git-dir"])).trim());
+  const common = resolve(root, (await git(root, ["rev-parse", "--git-common-dir"])).trim());
   const listing = await git(root, ["worktree", "list", "--porcelain"]);
   const primary = /^worktree (.+)$/m.exec(listing)?.[1];
-  if (!primary || !same(resolve(primary), root) || !same(actual, gitDir) || !same(common, gitDir)) {
+  if (!primary || !same(resolve(primary.trim()), root) || !same(actual, gitDir) || !same(common, gitDir)) {
     throw new Error("live commands require the primary checkout and its own Git metadata");
   }
   return { root, gitDir, repositoryId: identity(stat), stateDir: join(gitDir, "delivery-live"), git };
@@ -195,7 +196,7 @@ export async function liveOn({ cwd = process.cwd(), folder, duration, now = Date
     }
     const marker = join(path, LIVE_MARKER);
     await ignoreMarker(ctx, marker);
-    const configured = async key => { try { return await git(ctx.root, ["config", "--get", key]); } catch { return ""; } };
+    const configured = async key => { try { return (await git(ctx.root, ["config", "--get", key])).trim(); } catch { return ""; } };
     const entry = { version: 1, id: randomUUID(), repository: ctx.root, commonDir: ctx.gitDir, repositoryId: ctx.repositoryId, folder: path,
       owner: owner ?? { name: await configured("user.name") || userInfo().username, email: await configured("user.email"), host: hostname() },
       createdAt: new Date(now).toISOString(), expiresAt: new Date(now + ms).toISOString() };
@@ -223,6 +224,52 @@ export async function liveEligibility({ cwd = process.cwd(), folder, briefLive =
   if (!briefLive) return false;
   const result = await liveStatus({ cwd, folder, ...options });
   return result.folders.length === 1 && result.folders[0].state === "active";
+}
+
+/** Local discovery includes unexplained markers, but never adopts or removes them. Git does not follow links. */
+async function discoveredMarkers(ctx) {
+  const pattern = ":(glob,icase)**/.delivery-live";
+  const paths = new Set();
+  for (const flags of [["--cached", "--others"], ["--others", "--ignored"]]) {
+    const listed = await ctx.git(ctx.root, ["ls-files", "-z", ...flags, "--exclude-standard", "--", pattern]);
+    for (const path of listed.split("\0").filter(Boolean)) paths.add(resolve(ctx.root, path));
+  }
+  return paths;
+}
+
+/** Preview is read-only. Apply revokes even unexpired requests; source/index/refs are never touched. */
+export async function cleanupLiveFolders({ cwd = process.cwd(), apply = false, now = Date.now(), git = liveGit } = {}) {
+  const ctx = await liveContext({ cwd, git });
+  const discovered = await discoveredMarkers(ctx);
+  const preview = await load(ctx);
+  const encountered = discovered.size > 0 || preview.entries.length > 0;
+  const collect = async state => {
+    const items = [];
+    for (const entry of [...state.entries]) {
+      const marker = join(entry.folder, LIVE_MARKER);
+      for (const found of discovered) if (same(found, marker)) discovered.delete(found);
+      const base = { kind: "live-marker", name: relative(ctx.root, entry.folder), path: marker };
+      try {
+        if (!validReceipt(ctx, entry)) throw new Error("unverified live receipt; no file removed");
+        if (apply) await revoke(ctx, state, entry);
+        else if (!["active", "expired", "revoked", "missing"].includes((await inspect(ctx, entry.folder, entry, now)).state)) throw new Error("unexplained marker");
+        items.push(cleanupItem({ ...base, action: "remove", result: apply ? "applied" : "planned", reasonCode: "live-revoked", reason: "explicit live request revoked; only its local marker and receipt removed" }));
+      } catch {
+        items.push(cleanupItem({ ...base, action: "keep", result: "failed", reasonCode: "live-revocation-failed", reason: "live marker could not be safely removed; inspect live status and the local receipt, then retry" }));
+      }
+    }
+    for (const path of discovered) items.push(cleanupItem({ kind: "live-marker", name: relative(ctx.root, path), path,
+      action: "keep", result: "kept", reasonCode: "live-unexplained", reason: "unexplained marker; not adopted or removed, a person must inspect it" }));
+    return { items, encountered };
+  };
+  return apply && preview.entries.length ? locked(ctx, collect) : collect(preview);
+}
+
+/** Serialize default-branch advancement with activation, including the final fresh marker scan. */
+export async function withLiveFolderProtection({ cwd, git = liveGit, apply = false }, action) {
+  const ctx = await liveContext({ cwd, git });
+  const check = async state => action({ encountered: state.entries.length > 0 || (await discoveredMarkers(ctx)).size > 0 });
+  return apply ? locked(ctx, check) : check(await load(ctx));
 }
 
 export function formatLive(result) {

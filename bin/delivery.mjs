@@ -20,7 +20,8 @@ const USAGE = `Usage: delivery <command>
   start --detach <name> [--base <branch>]   The same for a checkout without a branch, for reading only.
                                             --json prints path, branch, created and pooled as one JSON line
   cleanup [--apply] [--path <worktree>] [--json]
-                                            Report, or with --apply act on: merged clean worktrees (a pool slot
+                                            Preview, or with --apply revoke local live-folder markers (never source),
+                                            then act on: merged clean worktrees (a pool slot
                                             is returned to its pool instead) and local branches whose upstream
                                             is gone, deleted only when their pull request keeps every commit;
                                             a clean primary checkout on the default branch is fast-forwarded;
