@@ -29,8 +29,8 @@ const USAGE = `Usage: delivery <command>
                                             verified stale registrations and an empty .worktrees/ are cleared.
                                             --path limits it to one task; nothing else is touched.
                                             Prints one summary line and a reasoned "Left alone" list, or with
-                                            --json one version 1 JSON object. Exit 0 complete, 1 an error or a
-                                            partial apply, 2 a usage error before anything was done
+                                            --json one version 1 JSON object. Exit 0 complete, 1 deferred,
+                                            failed or partial, 2 a usage error before anything was done
   pending [--json]                          List what cleanup left alone, per repository, with first-seen age;
                                             read-only
   finish <worktree> [--force]               Remove one task's worktree and its merged branch; the worktree is

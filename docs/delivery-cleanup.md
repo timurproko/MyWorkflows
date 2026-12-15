@@ -11,8 +11,9 @@
    receipts for retry. A marker encountered in this run prevents primary fast-forward even if it was just removed;
    a final scan and the shared activation lock also protect against a new live request during advancement.
 1. **Task worktrees.** A linked worktree and its branch go only when the branch's pull request merged and the
-   checkout holds nothing else (today's rule). A pool slot is returned instead, unless a process still runs in it
-   (`slot-in-use`): `treehouse return` would terminate it, so `delivery finish` is the explicit way.
+   checkout holds nothing else (today's rule). A pool slot is returned instead, unless it is in use.
+   A busy keep (`slot-in-use`) is deferred and counted as pending. After the holders exit, a later
+   `delivery cleanup --apply` retries the ordinary cleanup checks; nothing retries in the background.
 2. **Fetch.** `git fetch --prune origin` (remote-tracking metadata only). The default branch is origin's `HEAD`
    symref. A failed fetch is an error, never proof that an upstream is gone: the branch and default phases are
    skipped and the run exits 1. A repository without `origin` reports those phases as unavailable.
@@ -62,7 +63,7 @@ Then the actions, and a **Left alone** list with one reason per item.
 `--json` prints exactly one object, also for a usage error:
 
 ```text
-version 1, repository{root,defaultBranch}, mode (preview|apply), scope{worktree}, status (ok|partial|error),
+version 1, repository{root,defaultBranch}, mode (preview|apply), scope{worktree}, status (ok|deferred|partial|error),
 worktreeSolution{mode,source,available,reason,legacyCount,outsideCount,exclusive}, pool, summary{...,planned{...}},
 pending{available,total,needsPerson,oldestAgeSeconds,warning,deferred,items}, phases, items[], errors[]
 ```
@@ -70,8 +71,10 @@ pending{available,total,needsPerson,oldestAgeSeconds,warning,deferred,items}, ph
 Every item carries `kind, name, path, head, upstream, lastCommitAt, pull, extraCommits, action, result, reasonCode,
 reason, ahead, behind, bytes`; unknown is `null`. The extensible version-1 item kinds include `live-marker`;
 its `remove` action appears in detailed items, not the existing folder/worktree counters. The `live` phase and
-pending-journal mapping preserve failed/deferred marker revocations without changing existing summary keys. Exit codes: 0 complete (ordinary keeps are normal), 1 an
-operational or verification error or a partial apply, 2 a usage or configuration error before anything was done.
+pending-journal mapping preserve failed/deferred marker revocations without changing existing summary keys.
+A busy keep has `result: deferred`, `reasonCode: slot-in-use` and `processes` with any observed `{pid,name}`
+entries, never raw arguments. Exit codes: 0 complete (ordinary keeps are normal), 1 deferred, failed or
+partial, 2 a usage or configuration error before anything was done.
 
 ## Pending journal
 
@@ -82,4 +85,8 @@ not re-inspected, so they stay as they were and count as `deferred`. An item nee
 kept on purpose (warm reserve, an unpublished branch, a keep marker); a warning shows once the oldest is 3 days old.
 `--path` and `delivery finish` update only that task's records and count the rest as `deferred`. A journal that
 cannot be read is never overwritten: the run reports an error and exits 1. `delivery pending [--json]` lists it.
+Busy records describe the latest verified observation of the task. Reusing the slot for a different branch
+replaces the old task and its process details, even if reuse happens between the worktree and pool scans.
+If the pool cannot verify the slot, its deferred record stays pending. If a preview plans to return or trim a
+verified slot for the same task, its retry stays pending but the old process details are dropped.
 `delivery start` does not replay pending work.

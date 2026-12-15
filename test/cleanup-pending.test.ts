@@ -59,6 +59,18 @@ describe("cleanup pending journal", () => {
     expect(Object.keys((await readPending(file)).repositories).sort()).toEqual(["/elsewhere", "/r"]);
   });
 
+  it("does not preserve a deferred task or its holder when the same slot is observed for another branch", async () => {
+    const file = await journal();
+    const base = { kind: "slot", path: "/r/pool/1", result: "deferred", reasonCode: "slot-in-use" };
+    await recordPending({ file, root: "/r", items: [kept({ ...base, name: "fix/old", processes: [{ pid: 7, name: "old" }] })], now: start });
+    const summary = await recordPending({ file, root: "/r", preview: true,
+      items: [kept({ ...base, name: "fix/new", processes: [{ pid: 24, name: "new" }] })], now: start + DAY });
+    expect(summary.items).toMatchObject([{ name: "fix/new", observations: 1, ageSeconds: 0, processes: [{ pid: 24, name: "new" }] }]);
+    expect(summary.total).toBe(1);
+    expect((await recordPending({ file, root: "/r", preview: true, now: start + 2 * DAY,
+      items: [cleanupItem({ ...base, name: "fix/another", action: "return", result: "planned" })] })).items).toEqual([]);
+  });
+
   it("never overwrites a journal it cannot read", async () => {
     const file = await journal();
     await recordPending({ file, root: "/r", items: [], now: start });

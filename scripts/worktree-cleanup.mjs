@@ -4,6 +4,7 @@ import { lstat, readdir, rm } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { defaultPool } from "./worktree-pool.mjs";
+import { busySlot } from "./cleanup-items.mjs";
 
 const run = promisify(execFile);
 export const KEEP_MARKER = join(".artifacts", "KEEP");
@@ -32,10 +33,13 @@ export async function cleanupWorktrees({ cwd = process.cwd(), apply = false, onl
     if (only && !samePath(await canonical(worktree.path), await canonical(resolve(cwd, only)))) continue;
     const slot = await slotOf(slots, worktree);
     const decision = await inspectWorktree({ worktree, primary, here, git, findMergedPull, slot });
-    if (decision.action === "remove" && slot?.processes?.length) {
-      const names = slot.processes.map(process => process.name ?? process.pid).join(", ");
-      Object.assign(decision, { action: "keep", reasonCode: "slot-in-use", policy: true,
-        reason: `${decision.reason}, but ${slot.processes.length} process${slot.processes.length === 1 ? "" : "es"} still run in the slot (${names}); \`delivery finish\` returns it` });
+    const processes = Array.isArray(slot?.processes) ? slot.processes : [];
+    if (decision.action === "remove" && processes.length) {
+      const busy = busySlot(processes);
+      Object.assign(decision, busy, { reason: `${decision.reason}, but ${busy.reason}` });
+    } else if (only && decision.reasonCode === "idle-slot" && (slot.status === "in-use" || slot.status === "available" && processes.length)) {
+      // Bulk cleanup reports these through the pool phase; a scoped run doesn't have that phase.
+      Object.assign(decision, busySlot(processes));
     }
     if (decision.action === "remove" && apply) {
       try {

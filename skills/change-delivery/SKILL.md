@@ -406,8 +406,10 @@ stop; a new attempt needs a new request.
   stale registrations and removes an empty `.worktrees/`. It never pushes. `--path <worktree>` limits it to one
   task and leaves every other branch, slot and the default untouched. Its first line summarizes the run; the
   **Left alone** list names every kept item with its reason. Report those reasons; never work around them.
-  `--json` prints one version 1 object; exit 0 is complete, 1 an error or partial apply, 2 a usage error.
-  `delivery pending` lists what has been left alone across runs and what needs a person.
+  `--json` prints one version 1 object; exit 0 is complete, 1 deferred, failed or partial, 2 a usage error.
+  A busy slot is deferred and listed in `delivery pending` with observed PIDs and names, not command lines.
+  Once the holders exit, rerun ordinary `delivery cleanup --apply` (with the same `--path` for one task).
+  The journal does not retry in the background. Never automatically fall back to `finish`.
 - Both remove a worktree and its local branch only when its PR merged and the checkout holds nothing else.
   They keep anything with uncommitted or untracked files, unmerged commits, a `.artifacts/KEEP` marker or a
   separate Git repository inside it, and say why. Never delete a kept worktree by hand; report the reason

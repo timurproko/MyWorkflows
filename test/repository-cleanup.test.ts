@@ -5,9 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
-import { cleanupRepository, formatCleanup, summaryLine } from "../scripts/repository-cleanup.mjs";
+import { cleanupRepository, exitCode, formatCleanup, summaryLine } from "../scripts/repository-cleanup.mjs";
+import { listPending } from "../scripts/cleanup-pending.mjs";
 import { defaultGit } from "../scripts/worktree-cleanup.mjs";
-import { readCleanupIdleSlots, writeCleanupIdleSlots, writePoolSetting } from "../scripts/worktree-pool.mjs";
+import { defaultPool, readCleanupIdleSlots, writeCleanupIdleSlots, writePoolSetting } from "../scripts/worktree-pool.mjs";
 import { existsSync } from "node:fs";
 
 const run = promisify(execFile);
@@ -220,7 +221,7 @@ async function fakePool(root: string, primary: string, count: number, { leased =
       await git(primary, "worktree", "remove", path);
       slots.splice(slots.findIndex(slot => slot.path === path), 1);
     } };
-  return { pool, paths: slots.map(slot => slot.path) };
+  return { pool, slots, paths: slots.map(slot => slot.path) };
 }
 
 describe("repository cleanup: idle pool slots", { timeout: 60_000 }, () => {
@@ -265,6 +266,9 @@ describe("repository cleanup: idle pool slots", { timeout: 60_000 }, () => {
     const report = await clean({ cwd: primary, apply: true, findPulls: none, pool, settingsFile, findMergedPull: async () => null });
     const codes = report.items.filter((item: any) => item.kind === "slot").map((item: any) => [item.name, item.reasonCode]);
     expect(codes).toEqual(expect.arrayContaining([["1", "uncommitted"], ["2", "slot-in-use"], ["3", "keep-marker"]]));
+    expect(report.status).toBe("deferred");
+    expect(exitCode(report)).toBe(1);
+    expect(item(report, "2")).toMatchObject({ result: "deferred", policy: false, processes: [{ pid: 1, name: "node.exe" }] });
     expect(pool.calls).toEqual([]);
 
     await writeFile(settingsFile, JSON.stringify({ cleanupIdleSlots: 1.5 }));
@@ -278,16 +282,109 @@ describe("repository cleanup: idle pool slots", { timeout: 60_000 }, () => {
     expect(pool.calls).toEqual([]);
   });
 
-  it("keeps a merged leased slot while a process still runs in it", async () => {
+  it("defers the current busy task, refreshes the journal when a slot is reused, and retries on a later apply", async () => {
     const { root, primary } = await repository();
-    const settingsFile = join(root, "settings.json");
-    const { pool, paths } = await fakePool(root, primary, 1, { leased: [1], busy: [1] });
-    await git(paths[0], "checkout", "--quiet", "-b", "feature/held");
-    const head = await git(paths[0], "rev-parse", "HEAD");
-    const report = await clean({ cwd: primary, apply: true, findPulls: none, pool, settingsFile,
-      findMergedPull: async () => ({ number: 9, head }) });
-    expect(report.items.find((item: any) => item.name === "feature/held")).toMatchObject({ kind: "slot", action: "keep", reasonCode: "slot-in-use", holder: "crew" });
-    expect(existsSync(paths[0])).toBe(true);
+    const pendingFile = join(root, "pending.json");
+    const { pool, paths: [path], slots: [slot] } = await fakePool(root, primary, 1, { leased: [1], busy: [1] });
+    const adapter = { ...pool, async giveBack(target: string) {
+      pool.calls.push(["return", target]);
+      await git(target, "checkout", "--quiet", "--detach");
+      slot.status = "available";
+    } };
+    await git(path, "checkout", "--quiet", "-b", "feature/old");
+    slot.branch = "feature/old";
+    const head = await git(path, "rev-parse", "HEAD");
+    const options = { cwd: primary, findPulls: none, pool: adapter, pendingFile, findMergedPull: async () => ({ number: 9, head }) };
+    const first = await clean({ ...options, apply: true, only: path });
+    expect(first).toMatchObject({ status: "deferred", pending: { total: 1 }, summary: { slotsReturned: 0 } });
+    expect(item(first, "feature/old")).toMatchObject({ kind: "slot", result: "deferred", reasonCode: "slot-in-use", processes: [{ pid: 1, name: "node.exe" }] });
+    expect(exitCode(first)).toBe(1);
+    expect(await exists(primary, "feature/old")).toBe(true);
+
+    await git(path, "checkout", "--quiet", "-b", "feature/current");
+    slot.branch = "feature/current";
+    slot.processes = [{ pid: 22, name: "C:/some/path/runner.exe\n", argv: ["private argument"] }];
+    const busy = await clean({ ...options, apply: true });
+    expect(busy).toMatchObject({ status: "deferred", pending: { total: 1 }, summary: { slotsReturned: 0 } });
+    expect(item(busy, "feature/current")).toMatchObject({ kind: "slot", action: "keep", result: "deferred", policy: false,
+      reasonCode: "slot-in-use", holder: "crew", processes: [{ pid: 22, name: "runner.exe" }] });
+    expect(formatCleanup(busy)).toContain("runner.exe (PID 22)");
+    expect(formatCleanup(busy)).not.toContain("[object Object]");
+    const pending = (await listPending({ file: pendingFile })).repositories[0].items.find(item => item.kind === "slot");
+    expect(pending).toMatchObject({ name: "feature/current", result: "deferred", processes: [{ pid: 22, name: "runner.exe" }], observations: 1 });
+    expect(JSON.stringify({ busy, pending })).not.toContain("private argument");
+    expect(pool.calls).toEqual([]);
+
+    slot.processes = [];
+    const preview = await clean({ ...options });
+    expect(item(preview, "feature/current")).toMatchObject({ action: "return", result: "planned" });
+    expect(preview.pending.items.find(item => item.kind === "slot")).toMatchObject({ result: "deferred", name: "feature/current", processes: [] });
+    expect(pool.calls).toEqual([]);
+    const applied = await clean({ ...options, apply: true, only: path });
+    expect(applied).toMatchObject({ status: "ok", pending: { total: 0 }, summary: { slotsReturned: 1 } });
+    expect(pool.calls).toEqual([["return", path]]);
+    expect(await exists(primary, "feature/current")).toBe(false);
+    expect(await exists(primary, "feature/old")).toBe(true);
+  });
+
+  it("keeps a busy retry record when a scoped preview cannot read the pool", async () => {
+    const { root, primary } = await repository();
+    const pendingFile = join(root, "pending.json");
+    const { pool, paths: [path], slots: [slot] } = await fakePool(root, primary, 1, { leased: [1], busy: [1] });
+    await git(path, "checkout", "--quiet", "-b", "fix/held");
+    slot.branch = "fix/held";
+    const head = await git(path, "rev-parse", "HEAD");
+    const options = { cwd: primary, only: path, pendingFile, findMergedPull: async () => ({ number: 9, head }) };
+    const first = await clean({ ...options, pool, apply: true });
+    expect(first).toMatchObject({ status: "deferred", pending: { total: 1 } });
+    const before = await readFile(pendingFile, "utf8");
+    const broken = { ...pool, slots: defaultPool.slots, async inspect() { throw new Error("Treehouse status unreadable"); } };
+    const preview = await clean({ ...options, pool: broken });
+    expect(preview.pending).toMatchObject({ total: 1, deferred: 1, items: [{ kind: "slot", name: "fix/held", result: "deferred",
+      reasonCode: "slot-in-use", processes: [{ pid: 1, name: "node.exe" }] }] });
+    expect(await readFile(pendingFile, "utf8")).toBe(before);
+    expect(await git(path, "branch", "--show-current")).toBe("fix/held");
+    expect(pool.calls).toEqual([]);
+  });
+
+  it("journals the current task and holders when a slot is reused between bulk scans", async () => {
+    const { root, primary } = await repository();
+    const pendingFile = join(root, "pending.json");
+    const { pool, paths: [path], slots: [slot] } = await fakePool(root, primary, 1, { leased: [1] });
+    await git(path, "checkout", "--quiet", "-b", "fix/old");
+    Object.assign(slot, { branch: "fix/old", processes: [{ pid: 11, name: "old.exe" }] });
+    const head = await git(path, "rev-parse", "HEAD");
+    const findMergedPull = async (_primary: string, branch: string) => {
+      expect(branch).toBe("fix/old");
+      return { number: 9, head };
+    };
+    const options = { cwd: primary, pendingFile, findPulls: none, findMergedPull, apply: true };
+    await clean({ ...options, pool, only: path });
+    const neverReturn = async (target: string) => { pool.calls.push(["return", target]); throw new Error("must not return a replacement"); };
+    const report = await clean({ ...options, pool: { ...pool, giveBack: neverReturn, async inspect() {
+      await git(path, "checkout", "--quiet", "-b", "fix/new");
+      Object.assign(slot, { branch: "fix/new", processes: [{ pid: 22, name: "new.exe", argv: ["private argument"] }] });
+      return pool.inspect();
+    } } });
+    expect(report).toMatchObject({ status: "deferred", pending: { total: 1 }, summary: { slotsReturned: 0 } });
+    expect(report.items.filter(item => item.kind === "slot")).toMatchObject([{ name: "fix/new", action: "keep", result: "deferred",
+      reasonCode: "slot-in-use", pull: null, processes: [{ pid: 22, name: "new.exe" }] }]);
+    const pending = (await listPending({ file: pendingFile })).repositories[0].items.filter(item => item.kind === "slot");
+    expect(pending).toMatchObject([{ name: "fix/new", result: "deferred", observations: 1, processes: [{ pid: 22, name: "new.exe" }] }]);
+    expect(JSON.stringify(pending)).not.toMatch(/old\.exe|private argument/);
+    expect(pool.calls).toEqual([]);
+    expect(await git(path, "branch", "--show-current")).toBe("fix/new");
+    expect(await exists(primary, "fix/old")).toBe(true);
+  });
+
+  it("defers an unleased in-use slot even without process details", async () => {
+    const { root, primary } = await repository();
+    const { pool, slots: [slot] } = await fakePool(root, primary, 1);
+    slot.status = "in-use";
+    const report = await clean({ cwd: primary, apply: true, findPulls: none, pool, findMergedPull: none });
+    expect(report).toMatchObject({ status: "deferred", pending: { total: 1 } });
+    expect(item(report, "1")).toMatchObject({ result: "deferred", reasonCode: "slot-in-use", processes: [] });
+    expect(pool.calls).toEqual([]);
   });
 
   it("path scope leaves excess idle slots unchanged", async () => {

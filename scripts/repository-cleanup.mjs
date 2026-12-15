@@ -1,7 +1,7 @@
 import { lstat, readdir, rmdir } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import { cleanupLocalBranches, defaultFindPulls } from "./branch-cleanup.mjs";
-import { cleanupItem, firstLine, slash } from "./cleanup-items.mjs";
+import { busySlot, cleanupItem, firstLine, slash } from "./cleanup-items.mjs";
 import { PENDING_FILE, recordPending } from "./cleanup-pending.mjs";
 import { misplacedWorktrees } from "./worktree-guard.mjs";
 import { canonical, cleanupWorktrees, defaultGit, parseWorktrees, samePath } from "./worktree-cleanup.mjs";
@@ -90,7 +90,7 @@ export async function cleanupRepository({ cwd = process.cwd(), apply = false, on
       const trimmed = await trimIdleSlots({ worktrees: parseWorktrees(await git(cwd, ["worktree", "list", "--porcelain"])), apply, pool, keepIdle, git, now });
       report.pool = trimmed.summary;
       poolSlotPaths = trimmed.summary.inspected ? trimmed.slots.map(slot => slot.path) : [];
-      mergeSlotItems(report, trimmed.items);
+      mergeSlotItems(report, trimmed.items, trimmed.slots);
       report.phases.pool = trimmed.summary.inspected ? "done" : "not-used";
     } catch (failure) { error("pool", firstLine(failure)); }
   }
@@ -110,10 +110,16 @@ export async function cleanupRepository({ cwd = process.cwd(), apply = false, on
   try {
     const scope = only ? { paths: report.items.filter(item => item.kind !== "branch").map(item => item.path).concat(report.scope.worktree),
       branches: report.items.map(item => item.name).filter(Boolean) } : null;
-    // Invariant: a record whose phase did not finish was not re-inspected, so this run never resolves it.
+    // The lenient worktree scan can report a plain worktree on pool failure. Neither that result nor
+    // a missing row can settle a deferred slot; require a positive observation of that pathname as a slot.
+    const reportedSlots = report.items.filter(item => item.kind === "slot" && item.path);
     const settled = phase => ["done", "not-used"].includes(report.phases[phase]);
-    const unsettled = record => !(KIND_PHASES[record.kind] ?? ["worktrees"]).every(settled);
-    report.pending = await recordPending({ file: pendingFile, root: report.repository.root, items: report.items, scope, ...(only ? {} : { unsettled }), now });
+    const unsettled = record => (record.kind === "slot" && record.result === "deferred"
+      && !reportedSlots.some(item => record.path && samePath(item.path, record.path)))
+      || (only ? record.result === "deferred" && !settled("worktrees")
+        : !(KIND_PHASES[record.kind] ?? ["worktrees"]).every(settled));
+    report.pending = await recordPending({ file: pendingFile, root: report.repository.root, items: report.items,
+      scope, unsettled, preview: !apply, now });
   } catch (failure) {
     report.pending = { available: false, total: null, needsPerson: null, oldestAgeSeconds: null, warning: false, deferred: null, items: [] };
     error("pending", firstLine(failure));
@@ -267,13 +273,30 @@ async function worktreeSolution({ cwd, git, pool, settingsFile }) {
  * The pool phase knows each slot; the worktree phase already named the leased ones by their task. A leased slot's
  * holder, lease time, age and processes are added to its worktree item; an idle slot is the pool phase's alone.
  */
-function mergeSlotItems(report, slotItems) {
-  const samePlace = (left, right) => left && right && (process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right);
+function mergeSlotItems(report, slotItems, slots) {
+  const samePlace = (left, right) => left && right && samePath(left, right);
   report.items = report.items.filter(item => !(item.reasonCode === "idle-slot" && slotItems.some(slot => samePlace(slot.path, item.path))));
   for (const slot of slotItems) {
-    const task = slot.reasonCode === "leased" && report.items.find(item => item.kind === "slot" && samePlace(item.path, slot.path));
-    if (task) Object.assign(task, { holder: slot.holder, leasedAt: slot.leasedAt, ageSeconds: slot.ageSeconds, processes: slot.processes });
-    else report.items.push(slot);
+    const index = slot.reasonCode === "leased" ? report.items.findIndex(item => item.kind === "slot" && samePlace(item.path, slot.path)) : -1;
+    if (index < 0) { report.items.push(slot); continue; }
+    const task = report.items[index];
+    if (task.result !== "deferred") {
+      Object.assign(task, { holder: slot.holder, leasedAt: slot.leasedAt, ageSeconds: slot.ageSeconds, processes: slot.processes });
+      continue;
+    }
+    const latest = slots.find(row => samePlace(slash(row.path), slot.path));
+    if (!slot.branch || latest?.branch_error) continue; // Can't safely attribute these holders to a task.
+    const currentTask = { ...slot, name: slot.branch };
+    const sameTask = task.name === slot.branch;
+    if (Array.isArray(latest?.processes) && latest.processes.length) {
+      // This is a new diagnosis, not permission to retry against the later lease or branch.
+      report.items[index] = { ...currentTask, ...busySlot(latest.processes), pull: sameTask ? task.pull : null };
+    } else if (!sameTask) {
+      report.items[index] = currentTask;
+    } else if (Array.isArray(latest?.processes)) {
+      report.items[index] = { ...currentTask, ...busySlot([]), pull: task.pull,
+        reason: "the slot was held during the worktree pass; no holders reported now, run cleanup again" };
+    }
   }
 }
 
@@ -386,9 +409,9 @@ function worktreeItem(result) {
   const removing = result.action === "remove";
   return cleanupItem({ kind: result.pooled ? "slot" : "worktree", name: result.branch, path: slash(result.path), pull: result.pull ?? null,
     action: removing ? (result.pooled ? "return" : "remove") : "keep",
-    result: removing ? (result.removed ? "applied" : "planned") : result.failed ? "failed" : "kept",
+    result: removing ? (result.removed ? "applied" : "planned") : result.failed ? "failed" : result.result === "deferred" ? "deferred" : "kept",
     reasonCode: result.reasonCode ?? null, reason: result.reason, policy: Boolean(result.policy),
-    prunable: Boolean(result.prunable), locked: Boolean(result.locked) });
+    ...(result.processes ? { processes: result.processes } : {}), prunable: Boolean(result.prunable), locked: Boolean(result.locked) });
 }
 
 function finishStatus(report) {
@@ -396,7 +419,7 @@ function finishStatus(report) {
   if (report.errors.length || failed) {
     const acted = report.items.some(item => item.result === "applied");
     report.status = acted || failed ? "partial" : "error";
-  }
+  } else if (report.items.some(item => item.result === "deferred")) report.status = "deferred";
 }
 
 const ACTED = {
@@ -408,7 +431,7 @@ const ACTED = {
 function lease(item) {
   if (!item.leasedAt) return "";
   const age = item.ageSeconds == null ? "for an unknown time" : `for ${duration(item.ageSeconds)}`;
-  const processes = item.processes?.length ? `, running ${item.processes.join(", ")}` : "";
+  const processes = item.result !== "deferred" && item.processes?.length ? `, running ${item.processes.join(", ")}` : "";
   return ` [leased by ${item.holder ?? "an unnamed holder"} ${age} since ${item.leasedAt}${processes}]`;
 }
 
@@ -444,7 +467,7 @@ export function formatCleanup(report) {
   const kept = report.items.filter(item => item.action === "keep");
   if (kept.length) {
     lines.push("Left alone:");
-    for (const item of kept) lines.push(`  ${name(item)}: ${item.reason}${item.result === "failed" ? " (failed)" : ""}${lease(item)}`);
+    for (const item of kept) lines.push(`  ${name(item)}: ${item.reason}${item.result === "failed" || item.result === "deferred" ? ` (${item.result})` : ""}${lease(item)}`);
   }
   for (const failure of report.errors) lines.push(`error (${failure.phase}): ${failure.message}`);
   const outOfScope = Object.entries(report.phases).filter(([, state]) => state === "out-of-scope").map(([phase]) => phase);
@@ -456,7 +479,7 @@ export function formatCleanup(report) {
   return lines.join("\n");
 }
 
-/** Exit code: 0 complete (ordinary keeps are normal), 1 an operational or verification error, or a partial apply. */
+/** Exit code: 0 complete (ordinary keeps are normal), 1 deferred, failed or partial. */
 export function exitCode(report) {
   return report.status === "ok" ? 0 : 1;
 }
