@@ -52,10 +52,9 @@ export async function cleanupRepository({ cwd = process.cwd(), apply = false, on
     for (const result of worktreeReport.results) {
       if (!only && result.prunable) continue;
       report.items.push(worktreeItem(result));
-      if (waitForIdle && result.pooled && result.removed) report.items.push(cleanupItem({ kind: "branch", name: result.branch,
-        action: result.branchRetained ? "keep" : "delete", result: result.branchRetained ? "failed" : "applied",
-        reasonCode: result.branchRetained ? "branch-delete-unverified" : "pull-merged", pull: result.pull,
-        reason: result.branchRetained ? "the slot returned; branch deletion could not be verified" : `pull request #${result.pull} merged` }));
+      if (waitForIdle && result.removed) report.items.push(cleanupItem({ kind: "branch", name: result.branch,
+        action: "keep", policy: true, reasonCode: "branch-retained-after-return", pull: result.pull,
+        reason: "the slot returned; scoped completion cannot guard the ref and concurrent checkouts together" }));
     }
     report.phases.worktrees = "done";
   } catch (failure) { error("worktrees", firstLine(failure)); }
@@ -111,8 +110,10 @@ export async function cleanupRepository({ cwd = process.cwd(), apply = false, on
       report.phases.registrations = "done";
     } catch (failure) { error("registrations", firstLine(failure)); }
   }
-  try { report.worktreeSolution = await worktreeSolution({ cwd, git, pool, settingsFile }); } catch (failure) { error("worktree-solution", firstLine(failure)); }
-  if (!waitForIdle) await annotateMisplaced(report, { cwd, git, pool, mode: report.worktreeSolution?.mode ?? null });
+  if (!waitForIdle) {
+    try { report.worktreeSolution = await worktreeSolution({ cwd, git, pool, settingsFile }); } catch (failure) { error("worktree-solution", firstLine(failure)); }
+    await annotateMisplaced(report, { cwd, git, pool, mode: report.worktreeSolution?.mode ?? null });
+  }
 
   // The journal: every kept or failed item, so what is left alone stays visible across runs.
   try {

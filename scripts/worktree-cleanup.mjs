@@ -24,9 +24,7 @@ export async function cleanupWorktrees({ cwd = process.cwd(), apply = false, onl
   clock = { now: () => performance.now(), sleep } } = {}) {
   if (waitForIdle) {
     if (!apply || !only?.trim()) throw new Error("--wait-for-idle requires --apply and --path");
-    const result = await completeScoped({ cwd, only, git, findMergedPull, pool, clock });
-    if (result) return result;
-    // The target was positively identified as a plain worktree. No pool status is needed for it.
+    return completeScoped({ cwd, only, git, findMergedPull, pool, clock });
   }
   // Rationale: `treehouse return` terminates the processes still running in a slot, so cleanup leaves a slot
   // in use for its holder; `finish` names one task on purpose and still returns it.
@@ -34,14 +32,10 @@ export async function cleanupWorktrees({ cwd = process.cwd(), apply = false, onl
   const primary = worktrees[0];
   if (!primary) throw new Error("not inside a Git repository");
   const here = await canonical(cwd);
-  const slots = waitForIdle ? [] : await poolSlots(pool, worktrees);
+  const slots = await poolSlots(pool, worktrees);
   const results = [];
   for (const worktree of worktrees.slice(1)) {
     if (only && !samePath(await canonical(worktree.path), await canonical(resolve(cwd, only)))) continue;
-    if (waitForIdle) {
-      const plain = (await canonical(join(primary.path, ".worktrees"))) + sep;
-      if (!samePath((await canonical(worktree.path)).slice(0, plain.length), plain)) continue;
-    }
     const slot = await slotOf(slots, worktree);
     const decision = await inspectWorktree({ worktree, primary, here, git, findMergedPull, slot });
     if (decision.action === "remove" && slot?.processes?.length) {
@@ -90,23 +84,22 @@ async function completeScoped({ cwd, only, git, findMergedPull, pool, clock }) {
     return null;
   };
   const initial = await match(linked);
-  const plain = (await canonical(join(primary.path, ".worktrees"))) + sep;
-  const inPlain = samePath(path.slice(0, plain.length), plain);
-  if (initial && !initial.prunable && inPlain) return null;
+  // Location is not ownership: TREEHOUSE_ROOT can put slots inside .worktrees/.
+  let leaseId;
   const report = result => ({ primary: primary.path, apply: true, results: [{ path: initial?.path ?? path,
-    branch: initial?.branch ?? null, pooled: Boolean(initial), prunable: Boolean(initial?.prunable), locked: Boolean(initial?.locked), ...result }] });
+    branch: initial?.branch ?? null, pooled: Boolean(leaseId), prunable: Boolean(initial?.prunable), locked: Boolean(initial?.locked), ...result }] });
   const changed = () => report(deferred("changed-during-cleanup", "the slot's lease, branch or worktree changed; nothing was returned"));
-  const unverified = () => report(deferred("slot-unverified", "could not verify the selected slot or the lease-guarded Treehouse operation; nothing was returned"));
+  const unverified = () => report(deferred("slot-unverified", "could not verify the selected slot or the guarded Treehouse operation; nothing was returned"));
   if (!initial || initial.prunable) return report(deferred("folder-missing", "no live linked worktree at the requested path; nothing was returned"));
   const here = await canonical(cwd);
   if (samePath(here, path) || samePath(here.slice(0, path.length + 1), path + sep)) {
     return report({ action: "keep", reasonCode: "current-worktree", reason: "the command is running inside this worktree", policy: true });
   }
-  if (initial.locked || initial.bare || initial.detached || !initial.branch) {
-    return report(await inspectWorktree({ worktree: initial, primary, here, git, findMergedPull }));
-  }
+  // Do not turn a detached registration (including one left by a prior failed return) into a success.
+  if (initial.bare || initial.detached || !initial.branch) return unverified();
+  if (initial.locked) return report(await inspectWorktree({ worktree: initial, primary, here, git, findMergedPull }));
 
-  let scoped, expected, leaseId, pull, decision;
+  let scoped, expected, pull, decision;
   const readCheckout = async () => {
     const [top, gitDir, common, head] = (await git(path, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir", "HEAD"])).trim().split(/\r?\n/);
     const branch = (await git(path, ["symbolic-ref", "--quiet", "HEAD"])).trim();
@@ -115,7 +108,7 @@ async function completeScoped({ cwd, only, git, findMergedPull, pool, clock }) {
   };
   const scan = async timeout => {
     const slot = await scoped.status(path, timeout);
-    if (!slot) return { refusal: changed() };
+    if (!slot) return { refusal: leaseId ? changed() : unverified() };
     if (typeof slot.lease_id !== "string" || !slot.lease_id.trim() || slot.recovery_reason || slot.branch_error || slot.lock_error || slot.detached) return { refusal: unverified() };
     if (slot.status !== "leased" || slot.branch !== initial.branch || (leaseId && slot.lease_id !== leaseId)) return { refusal: changed() };
     const processes = holders(slot.processes);
@@ -123,10 +116,12 @@ async function completeScoped({ cwd, only, git, findMergedPull, pool, clock }) {
     return { lease: slot.lease_id, processes };
   };
   try {
+    scoped = await pool.scopedReturn?.(primary.path);
+    if (!scoped) return report(deferred("scoped-return-unavailable",
+      "no supported read-only slot probe and guarded return; checkout ownership is unverified and nothing was removed"));
     expected = await readCheckout();
     const common = (await git(primary.path, ["rev-parse", "--path-format=absolute", "--git-common-dir"])).trim();
     if (!common || !samePath(expected.top, path) || !samePath(expected.common, await canonical(common)) || expected.branch !== `refs/heads/${initial.branch}`) return changed();
-    scoped = await pool.scopedReturn(primary.path);
     const first = await scan();
     if (first.refusal) return first.refusal;
     leaseId = first.lease;
@@ -158,9 +153,9 @@ async function completeScoped({ cwd, only, git, findMergedPull, pool, clock }) {
     const final = await scan();
     if (final.refusal) return final.refusal;
     if (final.processes.length) return report(busy(final.processes));
-    // Deliberately do not touch ignored scratch here or at the reusable path after return.
-    // Ordinary Treehouse return is lease-guarded, but a newcomer after this scan can still be terminated.
-    try { await scoped.giveBack(path, leaseId); } catch {
+    // Only the scoped backend can authorize a destructive return under its own checkout guards.
+    // No scratch deletion here or later against the reusable pathname.
+    try { await scoped.giveBack(path, { leaseId, ...expected }); } catch {
       const after = await scan().catch(() => null);
       if (after?.refusal) return after.refusal;
       if (after?.processes.length) return report(busy(after.processes));
@@ -168,15 +163,8 @@ async function completeScoped({ cwd, only, git, findMergedPull, pool, clock }) {
     }
   } catch { return unverified(); }
 
-  // Do not delete a changed branch or one that another worktree checked out between return and deletion.
-  try {
-    if ((await list()).some(entry => entry.branch === initial.branch)) throw new Error("branch is checked out");
-    await git(primary.path, ["update-ref", "-d", expected.branch, expected.head]);
-    return report({ ...decision, removed: true });
-  } catch {
-    return report({ ...decision, removed: true, branchRetained: true,
-      reason: `${decision.reason}; slot returned but branch deletion could not be verified` });
-  }
+  // An OID compare cannot enforce the checkout guard; a list before deletion is not atomic with it.
+  return report({ ...decision, removed: true });
 }
 
 /**

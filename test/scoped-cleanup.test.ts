@@ -6,6 +6,7 @@ import { cleanupWorktrees } from "../scripts/worktree-cleanup.mjs";
 import { cleanupRepository, exitCode, formatCleanup } from "../scripts/repository-cleanup.mjs";
 import { formatPending, listPending, recordPending } from "../scripts/cleanup-pending.mjs";
 import { slash } from "../scripts/cleanup-items.mjs";
+import { defaultPool } from "../scripts/worktree-pool.mjs";
 
 const head = "a".repeat(40);
 const branch = "fix/completed";
@@ -14,24 +15,24 @@ const busy = { ...idle, processes: [{ pid: 1729, name: "Runner.exe", argv: ["pri
 const roots: string[] = [];
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
 
-async function fixture() {
+async function fixture({ inPlainDir = false } = {}) {
   const artifacts = join(process.cwd(), ".artifacts");
   await mkdir(artifacts, { recursive: true });
   const root = realpathSync.native(await mkdtemp(join(artifacts, "scoped-cleanup-")));
   roots.push(root);
-  const primary = join(root, "primary"), path = join(root, "slot");
+  const primary = join(root, "primary"), path = inPlainDir ? join(primary, ".worktrees", "slot") : join(root, "slot");
   await mkdir(primary);
   await mkdir(join(path, ".artifacts"), { recursive: true });
   const common = join(primary, ".git"), gitDir = join(common, "worktrees", "slot");
   let time = 0;
-  const state = { head, stale: false, locked: false, dirty: false, returned: false, retainBranch: false };
+  const state = { head, stale: false, locked: false, dirty: false, returned: false, detached: false };
   const clock = { now: () => time, sleep: vi.fn(async ms => { time += ms; }) };
   const status = vi.fn(async (_path, _timeout) => idle);
-  const giveBack = vi.fn(async (_path, _lease) => { state.returned = true; });
+  const giveBack = vi.fn(async (_path, _expectedCheckout) => { state.returned = true; });
   const remove = vi.fn();
   const pool = { scopedReturn: vi.fn(async () => ({ status, giveBack })), slots: vi.fn(async () => []) };
   const git = vi.fn(async (cwd, args) => {
-    if (args[0] === "worktree") return `worktree ${primary}\nbranch refs/heads/main\n\nworktree ${path}\n${state.returned && !state.retainBranch ? "detached" : `branch refs/heads/${branch}`}\n${state.stale ? "prunable folder missing\n" : ""}${state.locked ? "locked in use\n" : ""}\n`;
+    if (args[0] === "worktree") return `worktree ${primary}\nbranch refs/heads/main\n\nworktree ${path}\n${state.detached || state.returned ? "detached" : `branch refs/heads/${branch}`}\n${state.stale ? "prunable folder missing\n" : ""}${state.locked ? "locked in use\n" : ""}\n`;
     if (args[0] === "status") return state.dirty ? "?? new-file\n" : "";
     if (args[0] === "symbolic-ref") return `refs/heads/${branch}\n`;
     if (args[0] === "update-ref") return "";
@@ -48,14 +49,14 @@ async function fixture() {
 }
 
 describe("scoped slot retry", () => {
-  it("returns the original lease once its holder exits, then deletes only the verified branch tip", async () => {
+  it("passes the pinned lease and checkout to a supported backend and leaves the branch alone", async () => {
     const f = await fixture();
     f.status.mockResolvedValueOnce(busy).mockResolvedValueOnce(busy);
     expect(await f.cleanup()).toMatchObject({ removed: true, reasonCode: "pull-merged" });
     expect(f.clock.sleep).toHaveBeenCalledExactlyOnceWith(250);
     expect(f.status.mock.calls.map(([path]) => path)).toEqual(Array(4).fill(f.path));
-    expect(f.giveBack).toHaveBeenCalledExactlyOnceWith(f.path, "old-lease");
-    expect(f.git).toHaveBeenCalledWith(f.primary, ["update-ref", "-d", `refs/heads/${branch}`, head]);
+    expect(f.giveBack).toHaveBeenCalledExactlyOnceWith(f.path, expect.objectContaining({ leaseId: "old-lease", branch: `refs/heads/${branch}`, head }));
+    expect(f.git.mock.calls.some(([, args]) => args[0] === "update-ref" || args[0] === "branch")).toBe(false);
     expect(f.findMergedPull).toHaveBeenCalledTimes(1);
     expect(f.pool.slots).not.toHaveBeenCalled();
     expect(f.remove).not.toHaveBeenCalled();
@@ -112,11 +113,27 @@ describe("scoped slot retry", () => {
     expect(f.pool.scopedReturn).not.toHaveBeenCalled();
   });
 
-  it("keeps the branch when it is already checked out again after return", async () => {
+  it("defers a detached registration rather than reporting completion or attempting recovery", async () => {
     const f = await fixture();
-    f.state.retainBranch = true;
-    expect(await f.cleanup()).toMatchObject({ removed: true, branchRetained: true });
-    expect(f.git.mock.calls.some(([, args]) => args.includes("-d"))).toBe(false);
+    f.state.detached = true;
+    expect(await f.cleanup()).toMatchObject({ deferred: true, reasonCode: "slot-unverified" });
+    expect(f.giveBack).not.toHaveBeenCalled();
+    expect(f.pool.scopedReturn).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("defers without a supported backend, including .worktrees/ paths (%s)", async inPlainDir => {
+    const f = await fixture({ inPlainDir });
+    const forbidden = vi.fn(() => { throw new Error("must not invoke legacy Treehouse"); });
+    const report = await cleanupRepository({ ...f.options,
+      pool: { ...defaultPool, version: forbidden, probe: forbidden, slots: forbidden, inspect: forbidden, giveBack: forbidden },
+      pendingFile: join(f.root, "pending.json"), settingsFile: join(f.root, "settings.json") });
+    expect(report).toMatchObject({ status: "deferred", summary: { worktreesRemoved: 0, slotsReturned: 0, branchesDeleted: 0 },
+      pending: { total: 1 }, items: [{ result: "deferred", reasonCode: "scoped-return-unavailable" }] });
+    expect(exitCode(report)).toBe(1);
+    expect(forbidden).not.toHaveBeenCalled();
+    expect(f.remove).not.toHaveBeenCalled();
+    expect(f.findMergedPull).not.toHaveBeenCalled();
+    expect(f.git.mock.calls.map(([, args]) => args)).toEqual([["worktree", "list", "--porcelain"], ["worktree", "list", "--porcelain"]]);
   });
 });
 
@@ -147,16 +164,9 @@ describe("scoped deferral reporting", () => {
 
     f.status.mockResolvedValue(idle);
     const again = await cleanupRepository({ ...f.options, pendingFile, settingsFile });
-    expect(again).toMatchObject({ status: "ok", summary: { slotsReturned: 1, branchesDeleted: 1 }, pending: { total: 1, deferred: 1 } });
-    expect(again.pending.items.map(item => item.name)).toEqual(["other"]);
-  });
-
-  it("reports partial apply when the slot returned but the branch remains checked out", async () => {
-    const f = await fixture();
-    f.state.retainBranch = true;
-    const report = await cleanupRepository({ ...f.options, pendingFile: join(f.root, "pending.json"), settingsFile: join(f.root, "settings.json") });
-    expect(report).toMatchObject({ status: "partial", summary: { slotsReturned: 1, branchesDeleted: 0 }, pending: { total: 1 },
-      items: [{ kind: "slot", result: "applied" }, { kind: "branch", result: "failed", reasonCode: "branch-delete-unverified" }] });
+    expect(again).toMatchObject({ status: "ok", summary: { slotsReturned: 1, branchesDeleted: 0 }, pending: { total: 1, deferred: 1 },
+      items: [{ kind: "slot", result: "applied" }, { kind: "branch", result: "kept", reasonCode: "branch-retained-after-return" }] });
+    expect(again.pending.items.filter(item => !item.policy).map(item => item.name)).toEqual(["other"]);
   });
 
   it("rejects retry without both apply and a nonempty path before running Git", async () => {

@@ -28,9 +28,9 @@ const USAGE = `Usage: delivery <command>
                                             idle pool slots beyond the warm reserve are destroyed safely;
                                             verified stale registrations and an empty .worktrees/ are cleared.
                                             --path limits it to one task; nothing else is touched.
-                                            --wait-for-idle requires --apply and --path; wait briefly for slot
-                                            holders, then reverify before a lease-guarded return. A process
-                                            entering just after the final scan may still be terminated.
+                                            --wait-for-idle requires --apply and --path and a supported
+                                            read-only slot probe and guarded return backend. Without that
+                                            backend it defers without changing the checkout or lease.
                                             Prints a summary and a "Left alone" list, or one version 1 JSON
                                             object. Exit 0 complete, 1 deferred/error/partial, 2 usage error
   pending [--json]                          List what cleanup left alone, per repository, with first-seen age;

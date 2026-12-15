@@ -408,15 +408,14 @@ stop; a new attempt needs a new request.
   **Left alone** list names every kept item with its reason. Report those reasons; never work around them.
   `--json` prints one version 1 object; exit 0 is complete, 1 deferred/error/partial, 2 a usage error.
   `delivery pending` lists what has been left alone across runs and what needs a person.
-- To opt in for a single verified completion, A1's declaration should pass
-  `delivery cleanup --apply --path "{worktree}" --wait-for-idle` from the primary checkout after detaching.
-  It waits about ten seconds for holders and rechecks the lease, branch, HEAD, and removal guards. A busy final
-  scan leaves the slot alone with PID/name diagnostics (no argv), exit 1 and a visible pending record. The
-  journal does not retry it. Do not automatically fall back to `finish`.
-  The lease-guarded Treehouse return is not atomic with the last idle scan: a process entering just after it
-  can still be terminated by ordinary Treehouse return. An advertised refuse-if-busy mode is preferred when
-  available. Scoped pooled return deliberately leaves ignored `.artifacts/` intact; it cannot safely remove
-  scratch outside the lease gate.
+- `delivery cleanup --apply --path "{worktree}" --wait-for-idle` is the A1 completion invocation once a
+  supported backend exists; run it from the primary checkout after detaching. **Do not enable it in A1 yet.**
+  The current Treehouse adapter defers with exit 1 and a pending record. Ordinary Treehouse status can mutate
+  other leases, and ordinary return can erase writes made during detach or strand a detached lease on failure.
+  A path under `.worktrees/` does not prove a checkout is outside the pool.
+  With a supported backend, the retry waits about ten seconds and rechecks lease, branch, HEAD, file guards and
+  holders. If still busy, it reports PID/name (no argv). The journal does not retry it. Do not automatically fall
+  back to `finish`. Scoped pooled return retains the branch and ignored `.artifacts/`.
 - Both remove a worktree and its local branch only when its PR merged and the checkout holds nothing else.
   They keep anything with uncommitted or untracked files, unmerged commits, a `.artifacts/KEEP` marker or a
   separate Git repository inside it, and say why. Never delete a kept worktree by hand; report the reason

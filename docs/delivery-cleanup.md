@@ -47,22 +47,24 @@ reported as `out-of-scope`; primary live requests are not revoked by task-scoped
 
 ### Opt in to waiting for one verified completion
 
-From the primary checkout after detaching, A1's completion declaration should pass
-`delivery cleanup --apply --path "{worktree}" --wait-for-idle`. The flag requires both `--apply` and `--path`;
-plain worktrees and unflagged/bulk cleanup keep their existing behavior. For a pooled task, Delivery rechecks
-only the selected lease and waits about ten seconds for holders to exit. Treehouse v3.1.8 only provides
-pool-wide status, so Delivery reads that listing but uses only the selected entry for each decision. A missing
-or unverified entry is not an idle slot. Before return, Delivery checks registration, lease, branch, HEAD, merge
-proof and the existing file guards again, then makes one final process check. A holder in that check means no
-return. The result is `deferred` (exit 1) and `delivery pending` retains the reason and the last verified holder
-PIDs and names for a busy slot, without raw argv. Rerun scoped cleanup after the holders exit; the journal
-schedules nothing and the caller must not fall back automatically to `finish`.
+The flag requires both `--apply` and `--path`. **The current Treehouse adapter always defers**, leaving a pending
+record and returning exit 1. Treehouse v3.1.8 can release an unrelated lease while listing status. Its ordinary
+lease-guarded return can discard files written by checkout hooks during detach, and a failure after detach can
+strand the lease on a detached HEAD. The caller must not automatically fall back to `finish`. A `.worktrees/`
+path may also be a slot, so the flagged path will not delete it as a plain worktree on the basis of location.
+Unflagged cleanup and manual `finish` keep their existing behavior.
 
-The final scan and ordinary Treehouse `return --if-lease-id` are not atomic. A process entering the slot
-just after that scan **may still be terminated**. Delivery does not force the return, and prefers
-`--refuse-if-busy` if Treehouse advertises it; adding that mode and true single-slot status are separate
-Treehouse follow-ups, not prerequisites. Ignored `.artifacts/` is left in the pooled slot by this opt-in path:
-clearing it outside the lease guard could remove files belonging to a replacement lease.
+A supported backend must provide a non-mutating selected-slot probe and a return that revalidates the pinned
+lease, branch, HEAD and cleanliness after detach/hooks and before any cleanup, without stranding a changed
+lease on failure. Delivery's retry logic then waits about ten seconds, rechecks its existing guards and runs
+one last process check before asking to return. A busy final scan yields `deferred` with PID/name (no argv).
+An advertised refuse-if-busy flag alone cannot satisfy the write and rollback guards. The branch and ignored
+`.artifacts/` are retained: neither branch checkout checks plus ref deletion nor scratch deletion are atomic
+with the corresponding guards here. The journal schedules nothing.
+
+Once an adapter for that backend exists, A1's completion declaration should pass
+`delivery cleanup --apply --path "{worktree}" --wait-for-idle` from the primary checkout after detaching.
+Do not enable it in A1 with the current adapter.
 
 ## One worktree solution
 
