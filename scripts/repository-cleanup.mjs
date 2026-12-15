@@ -20,8 +20,9 @@ import { cleanupLiveFolders, withLiveFolderProtection } from "./live-folders.mjs
  * Invariant: `only` (`--path`) limits every destructive phase to that one task. Repository-wide phases are
  * then reported as `out-of-scope` and act on nothing.
  */
-export async function cleanupRepository({ cwd = process.cwd(), apply = false, only = null, git = defaultGit,
-  findPulls = defaultFindPulls, findMergedPull, remove, pool = defaultPool, settingsFile = SETTINGS_FILE, pendingFile = PENDING_FILE, now = Date.now() } = {}) {
+export async function cleanupRepository({ cwd = process.cwd(), apply = false, only = null, waitForIdle = false, git = defaultGit,
+  findPulls = defaultFindPulls, findMergedPull, remove, pool = defaultPool, settingsFile = SETTINGS_FILE, pendingFile = PENDING_FILE, now = Date.now(), clock } = {}) {
+  if (waitForIdle && (!apply || !only?.trim())) throw new Error("--wait-for-idle requires --apply and --path");
   const worktrees = parseWorktrees(await git(cwd, ["worktree", "list", "--porcelain"]));
   const primary = worktrees[0];
   if (!primary) throw new Error("not inside a Git repository");
@@ -45,10 +46,17 @@ export async function cleanupRepository({ cwd = process.cwd(), apply = false, on
 
   // Phase: task worktrees (today's merged-worktree cleanup), always scoped by `only`.
   try {
-    const worktreeReport = await cleanupWorktrees({ cwd, apply, only, git, pool,
+    const worktreeReport = await cleanupWorktrees({ cwd, apply, only, git, pool, waitForIdle, clock,
       ...(findMergedPull ? { findMergedPull } : {}), ...(remove ? { remove } : {}) });
     // A registration whose folder is gone is the registration phase's item, unless --path limits the run.
-    for (const result of worktreeReport.results) if (only || !result.prunable) report.items.push(worktreeItem(result));
+    for (const result of worktreeReport.results) {
+      if (!only && result.prunable) continue;
+      report.items.push(worktreeItem(result));
+      if (waitForIdle && result.pooled && result.removed) report.items.push(cleanupItem({ kind: "branch", name: result.branch,
+        action: result.branchRetained ? "keep" : "delete", result: result.branchRetained ? "failed" : "applied",
+        reasonCode: result.branchRetained ? "branch-delete-unverified" : "pull-merged", pull: result.pull,
+        reason: result.branchRetained ? "the slot returned; branch deletion could not be verified" : `pull request #${result.pull} merged` }));
+    }
     report.phases.worktrees = "done";
   } catch (failure) { error("worktrees", firstLine(failure)); }
 
@@ -104,7 +112,7 @@ export async function cleanupRepository({ cwd = process.cwd(), apply = false, on
     } catch (failure) { error("registrations", firstLine(failure)); }
   }
   try { report.worktreeSolution = await worktreeSolution({ cwd, git, pool, settingsFile }); } catch (failure) { error("worktree-solution", firstLine(failure)); }
-  await annotateMisplaced(report, { cwd, git, pool, mode: report.worktreeSolution?.mode ?? null });
+  if (!waitForIdle) await annotateMisplaced(report, { cwd, git, pool, mode: report.worktreeSolution?.mode ?? null });
 
   // The journal: every kept or failed item, so what is left alone stays visible across runs.
   try {
@@ -112,8 +120,10 @@ export async function cleanupRepository({ cwd = process.cwd(), apply = false, on
       branches: report.items.map(item => item.name).filter(Boolean) } : null;
     // Invariant: a record whose phase did not finish was not re-inspected, so this run never resolves it.
     const settled = phase => ["done", "not-used"].includes(report.phases[phase]);
-    const unsettled = record => !(KIND_PHASES[record.kind] ?? ["worktrees"]).every(settled);
-    report.pending = await recordPending({ file: pendingFile, root: report.repository.root, items: report.items, scope, ...(only ? {} : { unsettled }), now });
+    const unsettled = record => only ? record.result === "deferred" && !settled("worktrees")
+      : !(KIND_PHASES[record.kind] ?? ["worktrees"]).every(settled);
+    report.pending = await recordPending({ file: pendingFile, root: report.repository.root, items: report.items,
+      scope, unsettled, preview: !apply, now });
   } catch (failure) {
     report.pending = { available: false, total: null, needsPerson: null, oldestAgeSeconds: null, warning: false, deferred: null, items: [] };
     error("pending", firstLine(failure));
@@ -386,9 +396,9 @@ function worktreeItem(result) {
   const removing = result.action === "remove";
   return cleanupItem({ kind: result.pooled ? "slot" : "worktree", name: result.branch, path: slash(result.path), pull: result.pull ?? null,
     action: removing ? (result.pooled ? "return" : "remove") : "keep",
-    result: removing ? (result.removed ? "applied" : "planned") : result.failed ? "failed" : "kept",
+    result: removing ? (result.removed ? "applied" : "planned") : result.failed ? "failed" : result.deferred ? "deferred" : "kept",
     reasonCode: result.reasonCode ?? null, reason: result.reason, policy: Boolean(result.policy),
-    prunable: Boolean(result.prunable), locked: Boolean(result.locked) });
+    ...(result.processes ? { processes: result.processes } : {}), prunable: Boolean(result.prunable), locked: Boolean(result.locked) });
 }
 
 function finishStatus(report) {
@@ -396,7 +406,7 @@ function finishStatus(report) {
   if (report.errors.length || failed) {
     const acted = report.items.some(item => item.result === "applied");
     report.status = acted || failed ? "partial" : "error";
-  }
+  } else if (report.items.some(item => item.result === "deferred")) report.status = "deferred";
 }
 
 const ACTED = {
@@ -444,7 +454,7 @@ export function formatCleanup(report) {
   const kept = report.items.filter(item => item.action === "keep");
   if (kept.length) {
     lines.push("Left alone:");
-    for (const item of kept) lines.push(`  ${name(item)}: ${item.reason}${item.result === "failed" ? " (failed)" : ""}${lease(item)}`);
+    for (const item of kept) lines.push(`  ${name(item)}: ${item.reason}${item.result === "failed" || item.result === "deferred" ? ` (${item.result})` : ""}${lease(item)}`);
   }
   for (const failure of report.errors) lines.push(`error (${failure.phase}): ${failure.message}`);
   const outOfScope = Object.entries(report.phases).filter(([, state]) => state === "out-of-scope").map(([phase]) => phase);
@@ -456,7 +466,7 @@ export function formatCleanup(report) {
   return lines.join("\n");
 }
 
-/** Exit code: 0 complete (ordinary keeps are normal), 1 an operational or verification error, or a partial apply. */
+/** Exit code: 0 complete (ordinary keeps are normal), 1 deferred, failed or partial. */
 export function exitCode(report) {
   return report.status === "ok" ? 0 : 1;
 }

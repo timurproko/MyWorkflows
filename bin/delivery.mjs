@@ -103,8 +103,9 @@ try {
     let report;
     // Invariant: with --json every exit path prints exactly one envelope; 2 means nothing was done.
     try {
-      ({ values } = parseArgs({ args, options: { apply: { type: "boolean" }, path: { type: "string" }, json: { type: "boolean" } } }));
-      report = await cleanupRepository({ apply: Boolean(values.apply), only: values.path ?? null });
+      ({ values } = parseArgs({ args, options: { apply: { type: "boolean" }, path: { type: "string" },
+        "wait-for-idle": { type: "boolean" }, json: { type: "boolean" } } }));
+      report = await cleanupRepository({ apply: Boolean(values.apply), only: values.path ?? null, waitForIdle: Boolean(values["wait-for-idle"]) });
     } catch (failure) {
       if (!json) throw failure;
       report = usageEnvelope({ message: failure.message, apply: args.includes("--apply") });

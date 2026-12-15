@@ -3,6 +3,9 @@ import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanupWorktrees } from "../scripts/worktree-cleanup.mjs";
+import { cleanupRepository, exitCode, formatCleanup } from "../scripts/repository-cleanup.mjs";
+import { formatPending, listPending, recordPending } from "../scripts/cleanup-pending.mjs";
+import { slash } from "../scripts/cleanup-items.mjs";
 
 const head = "a".repeat(40);
 const branch = "fix/completed";
@@ -114,5 +117,53 @@ describe("scoped slot retry", () => {
     f.state.retainBranch = true;
     expect(await f.cleanup()).toMatchObject({ removed: true, branchRetained: true });
     expect(f.git.mock.calls.some(([, args]) => args.includes("-d"))).toBe(false);
+  });
+});
+
+describe("scoped deferral reporting", () => {
+  it("reports deferred/exit 1, keeps safe holder details pending, and settles the record on successful retry", async () => {
+    const f = await fixture();
+    const pendingFile = join(f.root, "pending.json"), settingsFile = join(f.root, "settings.json");
+    const root = slash(f.primary);
+    const other = { kind: "slot", action: "keep", name: "other", path: `${root}/other`, result: "kept", reasonCode: "uncommitted" };
+    await recordPending({ file: pendingFile, root, items: [other] });
+    await writeFile(settingsFile, "{}\n");
+    f.status.mockResolvedValue(busy);
+    const report = await cleanupRepository({ ...f.options, pendingFile, settingsFile });
+    expect(report).toMatchObject({ status: "deferred", summary: { slotsReturned: 0 }, pending: { total: 2, deferred: 1 },
+      phases: { branches: "out-of-scope", pool: "out-of-scope", registrations: "out-of-scope", default: "out-of-scope" },
+      items: [{ kind: "slot", result: "deferred", reasonCode: "slot-in-use", processes: [{ pid: 1729, name: "Runner.exe" }] }] });
+    expect(exitCode(report)).toBe(1);
+    expect(formatCleanup(report)).toMatch(/deferred;[\s\S]*Runner\.exe \(PID 1729\)/);
+    const pending = await listPending({ file: pendingFile });
+    expect(formatPending(pending, String)).toContain("Runner.exe (PID 1729)");
+    expect(JSON.stringify(pending)).not.toContain("private");
+    expect(f.pool.slots).not.toHaveBeenCalled();
+    const deferral = report.items[0];
+    await recordPending({ file: pendingFile, root, preview: true, items: [{ ...deferral, action: "return", result: "planned" }] });
+    await recordPending({ file: pendingFile, root, items: [other, { ...deferral, result: "kept", policy: true }] });
+    expect((await listPending({ file: pendingFile })).repositories[0]).toMatchObject({ total: 2,
+      items: expect.arrayContaining([expect.objectContaining({ result: "deferred", reasonCode: "slot-in-use" })]) });
+
+    f.status.mockResolvedValue(idle);
+    const again = await cleanupRepository({ ...f.options, pendingFile, settingsFile });
+    expect(again).toMatchObject({ status: "ok", summary: { slotsReturned: 1, branchesDeleted: 1 }, pending: { total: 1, deferred: 1 } });
+    expect(again.pending.items.map(item => item.name)).toEqual(["other"]);
+  });
+
+  it("reports partial apply when the slot returned but the branch remains checked out", async () => {
+    const f = await fixture();
+    f.state.retainBranch = true;
+    const report = await cleanupRepository({ ...f.options, pendingFile: join(f.root, "pending.json"), settingsFile: join(f.root, "settings.json") });
+    expect(report).toMatchObject({ status: "partial", summary: { slotsReturned: 1, branchesDeleted: 0 }, pending: { total: 1 },
+      items: [{ kind: "slot", result: "applied" }, { kind: "branch", result: "failed", reasonCode: "branch-delete-unverified" }] });
+  });
+
+  it("rejects retry without both apply and a nonempty path before running Git", async () => {
+    const git = vi.fn();
+    for (const options of [{ apply: true }, { only: "somewhere" }, { apply: true, only: "" }]) {
+      await expect(cleanupRepository({ ...options, waitForIdle: true, git })).rejects.toThrow("--wait-for-idle requires --apply and --path");
+    }
+    expect(git).not.toHaveBeenCalled();
   });
 });
