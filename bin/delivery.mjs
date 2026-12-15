@@ -19,7 +19,7 @@ const USAGE = `Usage: delivery <command>
                                             .worktrees/ and refuses to continue a checkout in the other place
   start --detach <name> [--base <branch>]   The same for a checkout without a branch, for reading only.
                                             --json prints path, branch, created and pooled as one JSON line
-  cleanup [--apply] [--path <worktree>] [--json]
+  cleanup [--apply] [--path <worktree>] [--wait-for-idle] [--json]
                                             Preview, or with --apply revoke local live-folder markers (never source),
                                             then act on: merged clean worktrees (a pool slot
                                             is returned to its pool instead) and local branches whose upstream
@@ -28,9 +28,11 @@ const USAGE = `Usage: delivery <command>
                                             idle pool slots beyond the warm reserve are destroyed safely;
                                             verified stale registrations and an empty .worktrees/ are cleared.
                                             --path limits it to one task; nothing else is touched.
-                                            Prints one summary line and a reasoned "Left alone" list, or with
-                                            --json one version 1 JSON object. Exit 0 complete, 1 an error or a
-                                            partial apply, 2 a usage error before anything was done
+                                            --wait-for-idle requires --apply and --path; wait briefly for slot
+                                            holders, then reverify before a lease-guarded return. A process
+                                            entering just after the final scan may still be terminated.
+                                            Prints a summary and a "Left alone" list, or one version 1 JSON
+                                            object. Exit 0 complete, 1 deferred/error/partial, 2 usage error
   pending [--json]                          List what cleanup left alone, per repository, with first-seen age;
                                             read-only
   finish <worktree> [--force]               Remove one task's worktree and its merged branch; the worktree is

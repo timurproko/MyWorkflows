@@ -406,14 +406,23 @@ stop; a new attempt needs a new request.
   stale registrations and removes an empty `.worktrees/`. It never pushes. `--path <worktree>` limits it to one
   task and leaves every other branch, slot and the default untouched. Its first line summarizes the run; the
   **Left alone** list names every kept item with its reason. Report those reasons; never work around them.
-  `--json` prints one version 1 object; exit 0 is complete, 1 an error or partial apply, 2 a usage error.
+  `--json` prints one version 1 object; exit 0 is complete, 1 deferred/error/partial, 2 a usage error.
   `delivery pending` lists what has been left alone across runs and what needs a person.
+- To opt in for a single verified completion, A1's declaration should pass
+  `delivery cleanup --apply --path "{worktree}" --wait-for-idle` from the primary checkout after detaching.
+  It waits about ten seconds for holders and rechecks the lease, branch, HEAD, and removal guards. A busy final
+  scan leaves the slot alone with PID/name diagnostics (no argv), exit 1 and a visible pending record. The
+  journal does not retry it. Do not automatically fall back to `finish`.
+  The lease-guarded Treehouse return is not atomic with the last idle scan: a process entering just after it
+  can still be terminated by ordinary Treehouse return. An advertised refuse-if-busy mode is preferred when
+  available. Scoped pooled return deliberately leaves ignored `.artifacts/` intact; it cannot safely remove
+  scratch outside the lease gate.
 - Both remove a worktree and its local branch only when its PR merged and the checkout holds nothing else.
   They keep anything with uncommitted or untracked files, unmerged commits, a `.artifacts/KEEP` marker or a
   separate Git repository inside it, and say why. Never delete a kept worktree by hand; report the reason
   instead. Put a `.artifacts/KEEP` file in a worktree whose ignored files must survive.
-- A pool slot is returned to its pool, not deleted: its `.artifacts/` is cleared and the next task reuses the
-  folder. Never return, prune or destroy a slot with treehouse yourself, and never switch pooled worktrees on
+- A pool slot is returned to its pool, not deleted: the next task reuses the folder. Ordinary cleanup and
+  `finish` clear its `.artifacts/`; scoped `--wait-for-idle` does not. Never return, prune or destroy a slot with treehouse yourself, and never switch pooled worktrees on
   or off (`delivery pool on|off`) or change the warm reserve (`delivery pool --keep-idle`); that choice is the
   maintainer's. A pooled machine uses only the pool: `delivery start` refuses when treehouse fails, and
   refuses to continue a `.worktrees/` checkout; finish that one where it is.

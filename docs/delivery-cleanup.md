@@ -45,6 +45,25 @@
 `--path <worktree>` limits every destructive phase to that task: the live-folder phase and phases 2 to 6 are
 reported as `out-of-scope`; primary live requests are not revoked by task-scoped cleanup.
 
+### Opt in to waiting for one verified completion
+
+From the primary checkout after detaching, A1's completion declaration should pass
+`delivery cleanup --apply --path "{worktree}" --wait-for-idle`. The flag requires both `--apply` and `--path`;
+plain worktrees and unflagged/bulk cleanup keep their existing behavior. For a pooled task, Delivery rechecks
+only the selected lease and waits about ten seconds for holders to exit. Treehouse v3.1.8 only provides
+pool-wide status, so Delivery reads that listing but uses only the selected entry for each decision. A missing
+or unverified entry is not an idle slot. Before return, Delivery checks registration, lease, branch, HEAD, merge
+proof and the existing file guards again, then makes one final process check. A holder in that check means no
+return. The result is `deferred` (exit 1) and `delivery pending` retains the reason and the last verified holder
+PIDs and names for a busy slot, without raw argv. Rerun scoped cleanup after the holders exit; the journal
+schedules nothing and the caller must not fall back automatically to `finish`.
+
+The final scan and ordinary Treehouse `return --if-lease-id` are not atomic. A process entering the slot
+just after that scan **may still be terminated**. Delivery does not force the return, and prefers
+`--refuse-if-busy` if Treehouse advertises it; adding that mode and true single-slot status are separate
+Treehouse follow-ups, not prerequisites. Ignored `.artifacts/` is left in the pooled slot by this opt-in path:
+clearing it outside the lease guard could remove files belonging to a replacement lease.
+
 ## One worktree solution
 
 `pooledWorktrees: false` in `~/.workflow/settings.local.json` means plain worktrees. `true` means pooled, even
@@ -62,7 +81,7 @@ Then the actions, and a **Left alone** list with one reason per item.
 `--json` prints exactly one object, also for a usage error:
 
 ```text
-version 1, repository{root,defaultBranch}, mode (preview|apply), scope{worktree}, status (ok|partial|error),
+version 1, repository{root,defaultBranch}, mode (preview|apply), scope{worktree}, status (ok|deferred|partial|error),
 worktreeSolution{mode,source,available,reason,legacyCount,outsideCount,exclusive}, pool, summary{...,planned{...}},
 pending{available,total,needsPerson,oldestAgeSeconds,warning,deferred,items}, phases, items[], errors[]
 ```
@@ -70,8 +89,10 @@ pending{available,total,needsPerson,oldestAgeSeconds,warning,deferred,items}, ph
 Every item carries `kind, name, path, head, upstream, lastCommitAt, pull, extraCommits, action, result, reasonCode,
 reason, ahead, behind, bytes`; unknown is `null`. The extensible version-1 item kinds include `live-marker`;
 its `remove` action appears in detailed items, not the existing folder/worktree counters. The `live` phase and
-pending-journal mapping preserve failed/deferred marker revocations without changing existing summary keys. Exit codes: 0 complete (ordinary keeps are normal), 1 an
-operational or verification error or a partial apply, 2 a usage or configuration error before anything was done.
+pending-journal mapping preserve failed/deferred marker revocations without changing existing summary keys. A
+scoped busy slot has `result: deferred`, `reasonCode: slot-in-use` and `processes` with `{pid,name}` entries.
+Exit codes: 0 complete (ordinary keeps are normal), 1 deferred, failed or partial, 2 a usage or configuration
+error before anything was done.
 
 ## Pending journal
 
@@ -82,4 +103,5 @@ not re-inspected, so they stay as they were and count as `deferred`. An item nee
 kept on purpose (warm reserve, an unpublished branch, a keep marker); a warning shows once the oldest is 3 days old.
 `--path` and `delivery finish` update only that task's records and count the rest as `deferred`. A journal that
 cannot be read is never overwritten: the run reports an error and exits 1. `delivery pending [--json]` lists it.
-`delivery start` does not replay pending work.
+A preview does not clear a scoped deferred record, and a later bulk observation that only repeats the ordinary
+busy policy keep does not hide it. `delivery start` does not replay pending work.
