@@ -85,6 +85,8 @@ not re-inspected, so they stay as they were and count as `deferred`. An item nee
 kept on purpose (warm reserve, an unpublished branch, a keep marker); a warning shows once the oldest is 3 days old.
 `--path` and `delivery finish` update only that task's records and count the rest as `deferred`. A journal that
 cannot be read is never overwritten: the run reports an error and exits 1. `delivery pending [--json]` lists it.
-Busy records describe the latest observation of the task. Reusing the slot for a different branch replaces the
-old task and its process details. If a preview plans to return or trim a previously busy slot for the same task,
-its retry stays pending but the old process details are dropped. `delivery start` does not replay pending work.
+Busy records describe the latest verified observation of the task. Reusing the slot for a different branch
+replaces the old task and its process details, even if reuse happens between the worktree and pool scans.
+If the pool cannot verify the slot, its deferred record stays pending. If a preview plans to return or trim a
+verified slot for the same task, its retry stays pending but the old process details are dropped.
+`delivery start` does not replay pending work.
