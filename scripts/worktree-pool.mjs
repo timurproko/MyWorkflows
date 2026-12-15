@@ -230,6 +230,39 @@ export const defaultPool = {
       return { ...slot, path: await canonical(slot.path) };
     }));
   },
+  /** Strict, target-only view for scoped completion. Older Treehouse can only LIST the pool. */
+  async scopedReturn(cwd) {
+    const invoke = (args, timeout) => run("treehouse", args, {
+      cwd, timeout, windowsHide: true, maxBuffer: 16 * 1024 * 1024,
+      env: { ...process.env, TREEHOUSE_NO_UPDATE_CHECK: "1" },
+    });
+    const help = async command => (await invoke([command, "--help"], 3000)).stdout;
+    const [statusHelp, returnHelp] = await Promise.all([help("status"), help("return")]);
+    const flag = (helpText, name) => new RegExp(`^\\s*--${name}(?:\\s|$)`, "m").test(helpText);
+    if (!flag(returnHelp, "if-lease-id")) throw new Error("Treehouse does not support lease-guarded return");
+    const targeted = flag(statusHelp, "path");
+    const refuseBusy = flag(returnHelp, "refuse-if-busy");
+    return {
+      async status(path, timeout = 3000) {
+        const { stdout, stderr } = await invoke(["status", "--json", ...(targeted ? ["--path", path] : [])], timeout);
+        // v3.1.8 warns on stderr when a process scan fails, but a leased row can still have processes: [].
+        if (stderr.trim()) throw new Error("Treehouse status warned; process scan is unverified");
+        const value = JSON.parse(stdout);
+        const rows = Array.isArray(value) ? value : targeted && value ? [value] : null;
+        if (!rows || rows.some(row => typeof row?.path !== "string")) throw new Error("invalid Treehouse status");
+        const hits = [];
+        for (const row of rows) if (samePath(await canonical(row.path), path)) hits.push(row);
+        if (hits.length > 1) throw new Error("ambiguous Treehouse slot path");
+        return hits[0] ?? null;
+      },
+      async giveBack(path, leaseId) {
+        const child = invoke(["return", "--if-lease-id", leaseId, ...(refuseBusy ? ["--refuse-if-busy"] : []), path]);
+        // No force, and never consent to a dirty-checkout prompt.
+        child.child.stdin.end();
+        await child;
+      },
+    };
+  },
   async lease(cwd, { branch = null, base = null } = {}) {
     const { stdout } = await treehouse(cwd, ["get", "--lease", "--json", ...(branch ? ["-b", branch] : []), ...(base ? ["--base", base] : [])]);
     const path = JSON.parse(stdout).path;

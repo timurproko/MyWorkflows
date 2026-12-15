@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { lstat, readdir, rm } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import { defaultPool } from "./worktree-pool.mjs";
 
@@ -18,18 +19,29 @@ const SKIPPED_DIRECTORIES = new Set(["node_modules", ".git"]);
  * Everything else is kept and reported with the reason, so a blocker is never worked around.
  * Without `apply` nothing is deleted: the report says what would happen.
  */
-export async function cleanupWorktrees({ cwd = process.cwd(), apply = false, only = null,
-  git = defaultGit, findMergedPull = defaultFindMergedPull, remove = defaultRemove, pool = defaultPool } = {}) {
+export async function cleanupWorktrees({ cwd = process.cwd(), apply = false, only = null, waitForIdle = false,
+  git = defaultGit, findMergedPull = defaultFindMergedPull, remove = defaultRemove, pool = defaultPool,
+  clock = { now: () => performance.now(), sleep } } = {}) {
+  if (waitForIdle) {
+    if (!apply || !only?.trim()) throw new Error("--wait-for-idle requires --apply and --path");
+    const result = await completeScoped({ cwd, only, git, findMergedPull, pool, clock });
+    if (result) return result;
+    // The target was positively identified as a plain worktree. No pool status is needed for it.
+  }
   // Rationale: `treehouse return` terminates the processes still running in a slot, so cleanup leaves a slot
   // in use for its holder; `finish` names one task on purpose and still returns it.
   const worktrees = parseWorktrees(await git(cwd, ["worktree", "list", "--porcelain"]));
   const primary = worktrees[0];
   if (!primary) throw new Error("not inside a Git repository");
   const here = await canonical(cwd);
-  const slots = await poolSlots(pool, worktrees);
+  const slots = waitForIdle ? [] : await poolSlots(pool, worktrees);
   const results = [];
   for (const worktree of worktrees.slice(1)) {
     if (only && !samePath(await canonical(worktree.path), await canonical(resolve(cwd, only)))) continue;
+    if (waitForIdle) {
+      const plain = (await canonical(join(primary.path, ".worktrees"))) + sep;
+      if (!samePath((await canonical(worktree.path)).slice(0, plain.length), plain)) continue;
+    }
     const slot = await slotOf(slots, worktree);
     const decision = await inspectWorktree({ worktree, primary, here, git, findMergedPull, slot });
     if (decision.action === "remove" && slot?.processes?.length) {
@@ -50,6 +62,121 @@ export async function cleanupWorktrees({ cwd = process.cwd(), apply = false, onl
       locked: Boolean(worktree.locked), ...decision });
   }
   return { primary: primary.path, apply, results };
+}
+
+const IDLE_WAIT_MS = 10_000;
+
+function deferred(reasonCode, reason, extra = {}) {
+  return { action: "keep", deferred: true, reasonCode, reason, policy: false, ...extra };
+}
+
+function holders(processes) {
+  if (!Array.isArray(processes) || processes.some(p => !Number.isSafeInteger(p?.pid) || p.pid <= 0 || typeof p.name !== "string")) return null;
+  return processes.map(({ pid, name }) => ({ pid, name: name.replaceAll("\\", "/").split("/").at(-1)
+    .replace(/[\p{C}\p{Zl}\p{Zp}]/gu, "").slice(0, 120) || "unknown" }));
+}
+
+function busy(processes) {
+  return deferred("slot-in-use", `slot still held by ${processes.map(({ pid, name }) => `${name} (PID ${pid})`).join(", ")}; run scoped cleanup again after they exit`, { processes });
+}
+
+async function completeScoped({ cwd, only, git, findMergedPull, pool, clock }) {
+  const list = async () => parseWorktrees(await git(cwd, ["worktree", "list", "--porcelain"]));
+  const [primary, ...linked] = await list();
+  if (!primary) throw new Error("not inside a Git repository");
+  const path = await canonical(resolve(cwd, only));
+  const match = async entries => {
+    for (const entry of entries) if (samePath(await canonical(entry.path), path)) return entry;
+    return null;
+  };
+  const initial = await match(linked);
+  const plain = (await canonical(join(primary.path, ".worktrees"))) + sep;
+  const inPlain = samePath(path.slice(0, plain.length), plain);
+  if (initial && !initial.prunable && inPlain) return null;
+  const report = result => ({ primary: primary.path, apply: true, results: [{ path: initial?.path ?? path,
+    branch: initial?.branch ?? null, pooled: Boolean(initial), prunable: Boolean(initial?.prunable), locked: Boolean(initial?.locked), ...result }] });
+  const changed = () => report(deferred("changed-during-cleanup", "the slot's lease, branch or worktree changed; nothing was returned"));
+  const unverified = () => report(deferred("slot-unverified", "could not verify the selected slot or the lease-guarded Treehouse operation; nothing was returned"));
+  if (!initial || initial.prunable) return report(deferred("folder-missing", "no live linked worktree at the requested path; nothing was returned"));
+  const here = await canonical(cwd);
+  if (samePath(here, path) || samePath(here.slice(0, path.length + 1), path + sep)) {
+    return report({ action: "keep", reasonCode: "current-worktree", reason: "the command is running inside this worktree", policy: true });
+  }
+  if (initial.locked || initial.bare || initial.detached || !initial.branch) {
+    return report(await inspectWorktree({ worktree: initial, primary, here, git, findMergedPull }));
+  }
+
+  let scoped, expected, leaseId, pull, decision;
+  const readCheckout = async () => {
+    const [top, gitDir, common, head] = (await git(path, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir", "HEAD"])).trim().split(/\r?\n/);
+    const branch = (await git(path, ["symbolic-ref", "--quiet", "HEAD"])).trim();
+    if (!top || !gitDir || !common || !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(head ?? "")) throw new Error("invalid Git worktree identity");
+    return { top: await canonical(top), gitDir: await canonical(gitDir), common: await canonical(common), head, branch };
+  };
+  const scan = async timeout => {
+    const slot = await scoped.status(path, timeout);
+    if (!slot) return { refusal: changed() };
+    if (typeof slot.lease_id !== "string" || !slot.lease_id.trim() || slot.recovery_reason || slot.branch_error || slot.lock_error || slot.detached) return { refusal: unverified() };
+    if (slot.status !== "leased" || slot.branch !== initial.branch || (leaseId && slot.lease_id !== leaseId)) return { refusal: changed() };
+    const processes = holders(slot.processes);
+    if (!processes) return { refusal: unverified() };
+    return { lease: slot.lease_id, processes };
+  };
+  try {
+    expected = await readCheckout();
+    const common = (await git(primary.path, ["rev-parse", "--path-format=absolute", "--git-common-dir"])).trim();
+    if (!common || !samePath(expected.top, path) || !samePath(expected.common, await canonical(common)) || expected.branch !== `refs/heads/${initial.branch}`) return changed();
+    scoped = await pool.scopedReturn(primary.path);
+    const first = await scan();
+    if (first.refusal) return first.refusal;
+    leaseId = first.lease;
+    decision = await inspectWorktree({ worktree: initial, primary, here, git, findMergedPull: async (...args) => (pull = await findMergedPull(...args)) });
+    if (decision.action !== "remove") return report(decision);
+
+    const deadline = clock.now() + IDLE_WAIT_MS;
+    let delay = 250;
+    while (true) {
+      const sample = await scan(Math.max(1, Math.min(3000, Math.ceil(deadline - clock.now()))));
+      if (sample.refusal) return sample.refusal;
+      if (!sample.processes.length) break;
+      const remaining = deadline - clock.now();
+      if (remaining <= 0) return report(busy(sample.processes));
+      await clock.sleep(Math.min(delay, remaining));
+      if (clock.now() >= deadline) return report(busy(sample.processes));
+      delay = Math.min(delay * 2, 1000);
+    }
+
+    const [currentPrimary, ...currentLinked] = await list();
+    if (!currentPrimary || !samePath(currentPrimary.path, primary.path)) return changed();
+    const current = await match(currentLinked);
+    if (!current || current.prunable || current.branch !== initial.branch || !samePath(current.path, initial.path)) return changed();
+    decision = await inspectWorktree({ worktree: current, primary, here, git, findMergedPull: async () => pull });
+    if (decision.action !== "remove") return report(decision);
+    const tip = await readCheckout();
+    if (tip.head !== expected.head || tip.branch !== expected.branch || !samePath(tip.top, path)
+      || !samePath(tip.gitDir, expected.gitDir) || !samePath(tip.common, expected.common)) return changed();
+    const final = await scan();
+    if (final.refusal) return final.refusal;
+    if (final.processes.length) return report(busy(final.processes));
+    // Deliberately do not touch ignored scratch here or at the reusable path after return.
+    // Ordinary Treehouse return is lease-guarded, but a newcomer after this scan can still be terminated.
+    try { await scoped.giveBack(path, leaseId); } catch {
+      const after = await scan().catch(() => null);
+      if (after?.refusal) return after.refusal;
+      if (after?.processes.length) return report(busy(after.processes));
+      return report(deferred("treehouse-refused", "Treehouse did not confirm the guarded return; the branch was not deleted"));
+    }
+  } catch { return unverified(); }
+
+  // Do not delete a changed branch or one that another worktree checked out between return and deletion.
+  try {
+    if ((await list()).some(entry => entry.branch === initial.branch)) throw new Error("branch is checked out");
+    await git(primary.path, ["update-ref", "-d", expected.branch, expected.head]);
+    return report({ ...decision, removed: true });
+  } catch {
+    return report({ ...decision, removed: true, branchRetained: true,
+      reason: `${decision.reason}; slot returned but branch deletion could not be verified` });
+  }
 }
 
 /**
