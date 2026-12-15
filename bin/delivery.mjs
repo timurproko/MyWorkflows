@@ -19,7 +19,7 @@ const USAGE = `Usage: delivery <command>
                                             .worktrees/ and refuses to continue a checkout in the other place
   start --detach <name> [--base <branch>]   The same for a checkout without a branch, for reading only.
                                             --json prints path, branch, created and pooled as one JSON line
-  cleanup [--apply] [--path <worktree>] [--wait-for-idle] [--json]
+  cleanup [--apply] [--path <worktree>] [--json]
                                             Preview, or with --apply revoke local live-folder markers (never source),
                                             then act on: merged clean worktrees (a pool slot
                                             is returned to its pool instead) and local branches whose upstream
@@ -28,11 +28,9 @@ const USAGE = `Usage: delivery <command>
                                             idle pool slots beyond the warm reserve are destroyed safely;
                                             verified stale registrations and an empty .worktrees/ are cleared.
                                             --path limits it to one task; nothing else is touched.
-                                            --wait-for-idle requires --apply and --path and a supported
-                                            read-only slot probe and guarded return backend. Without that
-                                            backend it defers without changing the checkout or lease.
-                                            Prints a summary and a "Left alone" list, or one version 1 JSON
-                                            object. Exit 0 complete, 1 deferred/error/partial, 2 usage error
+                                            Prints one summary line and a reasoned "Left alone" list, or with
+                                            --json one version 1 JSON object. Exit 0 complete, 1 deferred,
+                                            failed or partial, 2 a usage error before anything was done
   pending [--json]                          List what cleanup left alone, per repository, with first-seen age;
                                             read-only
   finish <worktree> [--force]               Remove one task's worktree and its merged branch; the worktree is
@@ -105,9 +103,8 @@ try {
     let report;
     // Invariant: with --json every exit path prints exactly one envelope; 2 means nothing was done.
     try {
-      ({ values } = parseArgs({ args, options: { apply: { type: "boolean" }, path: { type: "string" },
-        "wait-for-idle": { type: "boolean" }, json: { type: "boolean" } } }));
-      report = await cleanupRepository({ apply: Boolean(values.apply), only: values.path ?? null, waitForIdle: Boolean(values["wait-for-idle"]) });
+      ({ values } = parseArgs({ args, options: { apply: { type: "boolean" }, path: { type: "string" }, json: { type: "boolean" } } }));
+      report = await cleanupRepository({ apply: Boolean(values.apply), only: values.path ?? null });
     } catch (failure) {
       if (!json) throw failure;
       report = usageEnvelope({ message: failure.message, apply: args.includes("--apply") });

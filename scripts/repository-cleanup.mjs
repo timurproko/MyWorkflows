@@ -20,9 +20,8 @@ import { cleanupLiveFolders, withLiveFolderProtection } from "./live-folders.mjs
  * Invariant: `only` (`--path`) limits every destructive phase to that one task. Repository-wide phases are
  * then reported as `out-of-scope` and act on nothing.
  */
-export async function cleanupRepository({ cwd = process.cwd(), apply = false, only = null, waitForIdle = false, git = defaultGit,
-  findPulls = defaultFindPulls, findMergedPull, remove, pool = defaultPool, settingsFile = SETTINGS_FILE, pendingFile = PENDING_FILE, now = Date.now(), clock } = {}) {
-  if (waitForIdle && (!apply || !only?.trim())) throw new Error("--wait-for-idle requires --apply and --path");
+export async function cleanupRepository({ cwd = process.cwd(), apply = false, only = null, git = defaultGit,
+  findPulls = defaultFindPulls, findMergedPull, remove, pool = defaultPool, settingsFile = SETTINGS_FILE, pendingFile = PENDING_FILE, now = Date.now() } = {}) {
   const worktrees = parseWorktrees(await git(cwd, ["worktree", "list", "--porcelain"]));
   const primary = worktrees[0];
   if (!primary) throw new Error("not inside a Git repository");
@@ -46,16 +45,10 @@ export async function cleanupRepository({ cwd = process.cwd(), apply = false, on
 
   // Phase: task worktrees (today's merged-worktree cleanup), always scoped by `only`.
   try {
-    const worktreeReport = await cleanupWorktrees({ cwd, apply, only, git, pool, waitForIdle, clock,
+    const worktreeReport = await cleanupWorktrees({ cwd, apply, only, git, pool,
       ...(findMergedPull ? { findMergedPull } : {}), ...(remove ? { remove } : {}) });
     // A registration whose folder is gone is the registration phase's item, unless --path limits the run.
-    for (const result of worktreeReport.results) {
-      if (!only && result.prunable) continue;
-      report.items.push(worktreeItem(result));
-      if (waitForIdle && result.removed) report.items.push(cleanupItem({ kind: "branch", name: result.branch,
-        action: "keep", policy: true, reasonCode: "branch-retained-after-return", pull: result.pull,
-        reason: "the slot returned; scoped completion cannot guard the ref and concurrent checkouts together" }));
-    }
+    for (const result of worktreeReport.results) if (only || !result.prunable) report.items.push(worktreeItem(result));
     report.phases.worktrees = "done";
   } catch (failure) { error("worktrees", firstLine(failure)); }
 
@@ -110,10 +103,8 @@ export async function cleanupRepository({ cwd = process.cwd(), apply = false, on
       report.phases.registrations = "done";
     } catch (failure) { error("registrations", firstLine(failure)); }
   }
-  if (!waitForIdle) {
-    try { report.worktreeSolution = await worktreeSolution({ cwd, git, pool, settingsFile }); } catch (failure) { error("worktree-solution", firstLine(failure)); }
-    await annotateMisplaced(report, { cwd, git, pool, mode: report.worktreeSolution?.mode ?? null });
-  }
+  try { report.worktreeSolution = await worktreeSolution({ cwd, git, pool, settingsFile }); } catch (failure) { error("worktree-solution", firstLine(failure)); }
+  await annotateMisplaced(report, { cwd, git, pool, mode: report.worktreeSolution?.mode ?? null });
 
   // The journal: every kept or failed item, so what is left alone stays visible across runs.
   try {
@@ -283,7 +274,12 @@ function mergeSlotItems(report, slotItems) {
   report.items = report.items.filter(item => !(item.reasonCode === "idle-slot" && slotItems.some(slot => samePlace(slot.path, item.path))));
   for (const slot of slotItems) {
     const task = slot.reasonCode === "leased" && report.items.find(item => item.kind === "slot" && samePlace(item.path, slot.path));
-    if (task) Object.assign(task, { holder: slot.holder, leasedAt: slot.leasedAt, ageSeconds: slot.ageSeconds, processes: slot.processes });
+    if (task) {
+      // A busy diagnosis belongs to its original task snapshot. Don't mix in holder data from a later scan of that pathname.
+      if (task.result !== "deferred" || task.name === slot.branch) {
+        Object.assign(task, { holder: slot.holder, leasedAt: slot.leasedAt, ageSeconds: slot.ageSeconds, processes: task.processes ?? slot.processes });
+      }
+    }
     else report.items.push(slot);
   }
 }
@@ -397,7 +393,7 @@ function worktreeItem(result) {
   const removing = result.action === "remove";
   return cleanupItem({ kind: result.pooled ? "slot" : "worktree", name: result.branch, path: slash(result.path), pull: result.pull ?? null,
     action: removing ? (result.pooled ? "return" : "remove") : "keep",
-    result: removing ? (result.removed ? "applied" : "planned") : result.failed ? "failed" : result.deferred ? "deferred" : "kept",
+    result: removing ? (result.removed ? "applied" : "planned") : result.failed ? "failed" : result.result === "deferred" ? "deferred" : "kept",
     reasonCode: result.reasonCode ?? null, reason: result.reason, policy: Boolean(result.policy),
     ...(result.processes ? { processes: result.processes } : {}), prunable: Boolean(result.prunable), locked: Boolean(result.locked) });
 }
@@ -419,7 +415,7 @@ const ACTED = {
 function lease(item) {
   if (!item.leasedAt) return "";
   const age = item.ageSeconds == null ? "for an unknown time" : `for ${duration(item.ageSeconds)}`;
-  const processes = item.processes?.length ? `, running ${item.processes.join(", ")}` : "";
+  const processes = item.result !== "deferred" && item.processes?.length ? `, running ${item.processes.join(", ")}` : "";
   return ` [leased by ${item.holder ?? "an unnamed holder"} ${age} since ${item.leasedAt}${processes}]`;
 }
 

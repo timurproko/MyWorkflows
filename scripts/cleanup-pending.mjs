@@ -26,7 +26,8 @@ const NEXT_STEP = {
   "pull-lookup-failed": "check `gh auth status` and the network, then run cleanup again",
   "treehouse-refused": "read treehouse's reason with `treehouse status`; only a person decides to force it",
   "unregistered-folder": "look inside; move anything needed, then delete the folder by hand",
-  "slot-in-use": "end the processes in the slot, or `delivery finish` the task",
+  "slot-in-use": "after the holders exit, run `delivery cleanup --apply` again",
+  "slot-retry-planned": "run `delivery cleanup --apply` to retry the slot",
 };
 
 export function pendingKey(item) {
@@ -67,18 +68,21 @@ export async function recordPending({ file = PENDING_FILE, root, items, scope = 
   const journal = await readPending(file);
   const before = journal.repositories[root]?.items ?? {};
   const inScope = record => !unsettled(record) && (!scope || (record.path && scope.paths?.includes(record.path)) || (record.kind === "branch" && scope.branches?.includes(record.name)));
-  const observed = new Map(items.map(item => [pendingKey(item), item]));
-  const preserve = new Set(Object.entries(before).filter(([key, record]) => record.result === "deferred"
-    && (preview || unsettled(record) || (observed.get(key)?.policy && observed.get(key)?.reasonCode === "slot-in-use"))).map(([key]) => key));
   const next = {};
-  for (const [key, record] of Object.entries(before)) if (!inScope(record) || preserve.has(key)) next[key] = record;
+  for (const [key, record] of Object.entries(before)) if (!inScope(record)) next[key] = record;
   const seen = new Set();
   const stamp = new Date(now).toISOString();
-  for (const item of items.filter(entry => entry.action === "keep" || entry.result === "failed")) {
-    const key = pendingKey(item);
-    if (preserve.has(key)) continue;
+  for (const observed of items) {
+    const key = pendingKey(observed);
+    // Slot paths are reused by other tasks. Replacing the task must replace its diagnostics and age.
+    const old = before[key]?.name === observed.name ? before[key] : null;
+    const plannedRetry = preview && old?.kind === "slot" && old.result === "deferred" && observed.result === "planned"
+      && (observed.action === "return" || observed.action === "destroy");
+    // An idle preview is not a return. Keep the pending record, but stop showing stale holder PIDs.
+    const item = plannedRetry ? { ...observed, action: "keep", result: "deferred", policy: false, processes: [],
+      reasonCode: "slot-retry-planned", reason: "idle in preview; run cleanup with --apply to retry" } : observed;
+    if (item.action !== "keep" && item.result !== "failed") continue;
     seen.add(key);
-    const old = before[key];
     next[key] = { key, kind: item.kind, name: item.name, path: item.path, reasonCode: item.reasonCode, reason: item.reason,
       result: item.result, policy: Boolean(item.policy), ...(item.result === "deferred" && item.processes ? { processes: item.processes } : {}),
       firstSeenAt: old?.firstSeenAt ?? stamp, lastSeenAt: stamp, observations: (old?.observations ?? 0) + 1 };
@@ -94,8 +98,7 @@ export function summarizePending(records, { now = Date.now(), deferred = [] } = 
   const items = Object.values(records).map(record => {
     const ageSeconds = Math.max(0, Math.round((now - Date.parse(record.firstSeenAt)) / 1000));
     const needsPerson = !record.policy && (record.observations >= NEEDS_PERSON_OBSERVATIONS || ageSeconds >= NEEDS_PERSON_SECONDS);
-    const nextStep = record.result === "deferred" && record.reasonCode === "slot-in-use" ? "run scoped cleanup with --wait-for-idle again after the holders exit"
-      : needsPerson ? NEXT_STEP[record.reasonCode] ?? "read the reason and decide; cleanup will not act on it" : null;
+    const nextStep = needsPerson ? NEXT_STEP[record.reasonCode] ?? "read the reason and decide; cleanup will not act on it" : null;
     return { ...record, ageSeconds, needsPerson, nextStep };
   });
   const open = items.filter(record => !record.policy);
@@ -116,7 +119,7 @@ export function formatPending(list, duration) {
   for (const repository of list.repositories) {
     lines.push(`${repository.root}: ${repository.total} pending, ${repository.needsPerson} need a person${repository.oldestAgeSeconds != null ? `, oldest ${duration(repository.oldestAgeSeconds)}` : ""}`);
     for (const item of repository.items) {
-      lines.push(`  ${item.needsPerson ? "NEEDS PERSON " : item.policy ? "kept on purpose " : ""}${item.kind} ${item.name ?? item.path}: ${item.reason} (seen ${item.observations}x since ${item.firstSeenAt})${item.nextStep ? `; next: ${item.nextStep}` : ""}`);
+      lines.push(`  ${item.needsPerson ? "NEEDS PERSON " : item.policy ? "kept on purpose " : item.result === "deferred" ? "deferred " : ""}${item.kind} ${item.name ?? item.path}: ${item.reason} (seen ${item.observations}x since ${item.firstSeenAt})${item.nextStep ? `; next: ${item.nextStep}` : ""}`);
     }
   }
   return lines.join("\n");

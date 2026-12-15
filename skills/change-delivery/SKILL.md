@@ -406,22 +406,16 @@ stop; a new attempt needs a new request.
   stale registrations and removes an empty `.worktrees/`. It never pushes. `--path <worktree>` limits it to one
   task and leaves every other branch, slot and the default untouched. Its first line summarizes the run; the
   **Left alone** list names every kept item with its reason. Report those reasons; never work around them.
-  `--json` prints one version 1 object; exit 0 is complete, 1 deferred/error/partial, 2 a usage error.
-  `delivery pending` lists what has been left alone across runs and what needs a person.
-- `delivery cleanup --apply --path "{worktree}" --wait-for-idle` is the A1 completion invocation once a
-  supported backend exists; run it from the primary checkout after detaching. **Do not enable it in A1 yet.**
-  The current Treehouse adapter defers with exit 1 and a pending record. Ordinary Treehouse status can mutate
-  other leases, and ordinary return can erase writes made during detach or strand a detached lease on failure.
-  A path under `.worktrees/` does not prove a checkout is outside the pool.
-  With a supported backend, the retry waits about ten seconds and rechecks lease, branch, HEAD, file guards and
-  holders. If still busy, it reports PID/name (no argv). The journal does not retry it. Do not automatically fall
-  back to `finish`. Scoped pooled return retains the branch and ignored `.artifacts/`.
+  `--json` prints one version 1 object; exit 0 is complete, 1 deferred, failed or partial, 2 a usage error.
+  A busy slot is deferred and listed in `delivery pending` with observed PIDs and names, not command lines.
+  Once the holders exit, rerun ordinary `delivery cleanup --apply` (with the same `--path` for one task).
+  The journal does not retry in the background. Never automatically fall back to `finish`.
 - Both remove a worktree and its local branch only when its PR merged and the checkout holds nothing else.
   They keep anything with uncommitted or untracked files, unmerged commits, a `.artifacts/KEEP` marker or a
   separate Git repository inside it, and say why. Never delete a kept worktree by hand; report the reason
   instead. Put a `.artifacts/KEEP` file in a worktree whose ignored files must survive.
-- A pool slot is returned to its pool, not deleted: the next task reuses the folder. Ordinary cleanup and
-  `finish` clear its `.artifacts/`; scoped `--wait-for-idle` does not. Never return, prune or destroy a slot with treehouse yourself, and never switch pooled worktrees on
+- A pool slot is returned to its pool, not deleted: its `.artifacts/` is cleared and the next task reuses the
+  folder. Never return, prune or destroy a slot with treehouse yourself, and never switch pooled worktrees on
   or off (`delivery pool on|off`) or change the warm reserve (`delivery pool --keep-idle`); that choice is the
   maintainer's. A pooled machine uses only the pool: `delivery start` refuses when treehouse fails, and
   refuses to continue a `.worktrees/` checkout; finish that one where it is.

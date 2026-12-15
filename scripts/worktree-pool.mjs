@@ -230,14 +230,6 @@ export const defaultPool = {
       return { ...slot, path: await canonical(slot.path) };
     }));
   },
-  /**
-   * No supported scoped backend yet. Treehouse status can heal/release unrelated slots, and ordinary
-   * conditional return can detach then discard a hook's writes or strand a detached lease on failure.
-   * A future adapter must opt in explicitly with a read-only selected-slot status and a checked return
-   * that revalidates the pinned checkout and cleanliness after detach/hooks, before cleaning, and never
-   * leaves a failed checkout detached. Flags advertised in help alone are not proof of those semantics.
-   */
-  async scopedReturn() { return null; },
   async lease(cwd, { branch = null, base = null } = {}) {
     const { stdout } = await treehouse(cwd, ["get", "--lease", "--json", ...(branch ? ["-b", branch] : []), ...(base ? ["--base", base] : [])]);
     const path = JSON.parse(stdout).path;

@@ -1,6 +1,6 @@
 import { lstat, readdir } from "node:fs/promises";
 import { join, sep } from "node:path";
-import { cleanupItem, firstLine, slash } from "./cleanup-items.mjs";
+import { busySlot, cleanupItem, firstLine, slash } from "./cleanup-items.mjs";
 import { canonical, exists, findNestedRepository, KEEP_MARKER, samePath } from "./worktree-cleanup.mjs";
 
 const SIZE_ENTRY_LIMIT = 200_000;
@@ -36,11 +36,12 @@ export async function trimIdleSlots({ worktrees, apply = false, pool, keepIdle, 
       items.push(cleanupItem({ ...base, holder: slot.lease_holder || null, leasedAt, branch: slot.branch || null,
         ageSeconds: Number.isNaN(started) ? null : Math.max(0, Math.round((now - started) / 1000)),
         action: "none", result: "unchanged", reasonCode: "leased", reason: "leased by a task; never returned or destroyed by trimming" }));
-    } else if (slot.status === "available" && processes.length === 0) {
+    } else if (slot.status === "in-use" || (slot.status === "available" && processes.length)) {
+      items.push(cleanupItem({ ...base, name: slot.branch || base.name, ...busySlot(processes) }));
+    } else if (slot.status === "available") {
       idle.push({ slot, base });
     } else {
-      const why = slot.status === "available" ? `idle, but ${processes.length} process${processes.length === 1 ? "" : "es"} still run in it` : `treehouse reports it as ${slot.status}`;
-      items.push(cleanupItem({ ...base, action: "keep", result: "kept", reasonCode: slot.status === "available" ? "slot-in-use" : `slot-${slot.status}`, reason: why, policy: slot.status === "available" }));
+      items.push(cleanupItem({ ...base, action: "keep", result: "kept", reasonCode: `slot-${slot.status}`, reason: `treehouse reports it as ${slot.status}` }));
     }
   }
   summary.idle = idle.length;
