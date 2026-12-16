@@ -14,6 +14,7 @@ import { classifySpecBase, replaySpecSnapshot } from "./spec-base-impact.mjs";
 import { archiveFailure, archivePaths, assertArchiveDiff, parseImplementation, SHA } from "./openspec-archive-policy.mjs";
 import { targetBranch } from "./delivery-target.mjs";
 import { promotePlainDraft } from "./plain-delivery.mjs";
+import { inspectSmallBatchBody, isSmallBatchPull, validateSmallBatchScope } from "./small-batch.mjs";
 import { assertSingleChange } from "./openspec-validation.mjs";
 
 const execute = promisify(execFile);
@@ -201,13 +202,22 @@ export async function reconcileFinalization({ reader, publisher, number, toolRoo
   const prefix = reader.prefix;
   const pull = await reader.get(`${prefix}/pulls/${number}`);
   if (pull.number !== number) throw archiveFailure("implementation-pr");
+  if (pull.state === "open" && await isSmallBatchPull(reader, pull)) {
+    // Never enter OpenSpec finalization on a batch branch, including a manually undrafted PR.
+    if (pull.draft === true) return promotePlainDraft({ reader, publisher, pull, number, batch: true });
+    if (pull.draft !== false) throw archiveFailure("batch-identity");
+    const body = inspectSmallBatchBody(pull.body ?? "", { final: true });
+    if (!body.ok) throw archiveFailure(body.reason.slice("draft-".length));
+    await validateSmallBatchScope(reader, pull);
+    return { disposition: "skipped", reason: "unassociated", head: pull.head.sha };
+  }
   const classified = classifyFinalizationCandidate(pull, reader.repository, { allowDraft: true });
   if (classified.skip) {
     if (classified.skip === "unassociated" && !pull.draft) {
       const association = await inspectUnassociatedPull(reader, pull);
       if (association.blocked) throw archiveFailure(association.reason, association.changes.join(","));
     }
-    if (classified.skip === "unassociated" && pull.draft) return await promotePlainDraft({ reader, publisher, pull, number });
+    if (classified.skip === "unassociated" && pull.draft) return await promotePlainDraft({ reader, publisher, pull, number, batch: false });
     return { disposition: "skipped", reason: classified.skip, head: pull.head?.sha ?? null };
   }
   const { implementation } = classified;

@@ -13,6 +13,7 @@ The shared **Promote or finalize the delivery** job writes one line per PR to it
 | Reason | Summary / evidence required |
 | --- | --- |
 | `draft`, `draft-implementation-progress-incomplete` | N of M Implementation outcomes remain open. |
+| `batch-accumulating` | An opted-in small-change draft is accumulating, even if all outcomes are checked. The bot takes no action until the maintainer requests a seal and Acceptance is added. |
 | `draft-tasks-incomplete` | N of M OpenSpec tasks remain open. If PR outcomes are all checked, the summary identifies that mismatch rather than claiming no open work. |
 | `draft-artifacts-incomplete` | A structured list names missing required planning files: metadata, proposal, design, tasks or required deltas. A draft with all PR outcomes checked still waits without promotion. |
 | `closed`, `unassociated`, `legacy-version-1`, `legacy-version-2` | Not a delivery candidate; nothing to promote or finalize. |
@@ -44,16 +45,25 @@ refinalization, not a forged acceptance record.
 
 **Delivery check** runs **after** finalization. Its explicit status-function guard still runs it when finalization
 fails or is intentionally skipped (for example Dependabot); failed dependencies cannot silently skip the merge gate.
-The default-target conditions and required check name remain. Open drafts also run the reserved live-marker
-check: `live-marker-committed` is red even before readiness; a marker-free draft returns successful `wait: draft`,
-certifying neither its other delivery inputs nor permission to merge. Check jobs retain latest-run cancellation;
-the serialized publication job is not cancelled between branch push and body update.
+The default-target conditions and required check name remain. Open drafts also check reserved live markers and
+changed [repository policy and skill references](delivery-repo-rules.md). Invalid inputs stay red; an ordinary clean
+draft waits successfully without deliverability certification. An opted-in accumulating batch waits successfully
+while draft, but fails with `batch-unsealed` if made non-draft without valid Acceptance. Check jobs retain latest-run
+cancellation; the serialized publication job is not cancelled between branch push and body update.
 
 The check pins one PR/head/body/target snapshot, including the validator's otherwise independent PR read, and
 re-reads before returning either success or refusal:
 
 - Same-head body/draft/target mutation or the normal archive-push/body-update window gets bounded settling.
   A target that moves during verification is also retried, not mistaken for an immutable missing artifact.
+- A stale or temporarily missing prospective policy merge waits with `repository-rules-merge-pending`. If the
+  retry window expires (nine total attempts by default), the required check fails closed. Once GitHub has a
+  current merge ref, open the failed **Delivery** run for the current PR head in Actions and choose **Re-run
+  failed jobs** (or `gh run rerun <run-id> --failed`). Resolve actual conflicts first. The read-only `delivery
+  check-body --pr <number> --final` preflight does not republish a required check.
+- Adopting callers forward `auto_merge_enabled` and `auto_merge_disabled` to the required check. The arming
+  event itself or an armed state on either read refuses a policy-changing PR, including after a prior green
+  result. Disarm and use the fresh disable-event result; do not rerun an old arming event to clear it.
 - A trustworthy same-repository PR read with a different full head retires the **obsolete event** as `superseded`
   with `head-replaced` and a notice. This is not a deliverable pass for either head. The event head is no longer the
   mergeable PR tip; the replacement receives its own exact-head required check. No successor check is invented,
@@ -70,6 +80,10 @@ A required-check success for a deliverable candidate still means that exact head
 | Refusal | One-line fix |
 | --- | --- |
 | Committed live marker | Remove `.delivery-live` from publication and introduced commits with explicit permission for any history repair. |
+| Invalid repository rules or catalog | Run `delivery instructions`, then repair the named path or schema key without editing the managed template. |
+| Pending prospective policy merge after retries | Rerun the failed required check on the current head once GitHub has current evidence. |
+| Auto-merge armed on a policy PR | Disarm it. Use the disable-event result and run fresh preflight before a serialized manual merge. |
+| Unsealed or out-of-scope batch | Keep accumulating work draft until the person says seal. Move policy, instruction or active OpenSpec changes into a separate PR. |
 | Missing/unpublished planning files | Restore the named files, stage the entire change directory including metadata, and run `delivery check-body`. |
 | Missing ready archive artifact | Restore the named artifact and rerun trusted finalization; do not remove the archive guard. |
 | Body or Automation layout/JSON | Repair the shared body format and run `delivery check-body`. |
@@ -100,9 +114,9 @@ and refresh tests cover real paths, race controls, summary/CLI output and no-mut
 
 ## Consumer rollout
 
-xrbuild, herdr-app, .xrbuild and crew use `delivery.yml@main` with tooling defaulting to `main`. They receive the
-merged shared logic on their next forwarded delivery event; **no consumer file needs changing**. Historical reds
-are not recoloured, idle consumers wait, and an existing genuinely incomplete consumer plan still needs its author's
-repair. Pinned consumers align the reusable-workflow reference and matching `tools_ref` together. Shared and
+Callers using `delivery.yml@main` with tooling defaulting to `main` receive the shared logic on their next forwarded
+Delivery event. Repositories adopting policy must first forward the auto-merge events from the updated caller.
+Historical reds are not recoloured, idle consumers wait, and an existing genuinely incomplete consumer plan still
+needs its author's repair. Pinned consumers align the reusable-workflow reference and matching `tools_ref` together. Shared and
 regenerated OpenSpec guidance reaches machines through `delivery update` or normal managed refresh. No protection,
 permission, required-check-name, label or test-trigger migration is needed.

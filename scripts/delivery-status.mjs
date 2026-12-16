@@ -5,6 +5,7 @@ const WAITING = new Map([
   ["legacy-version-1", "Legacy version-1 delivery is outside automatic version-3 finalization; nothing changed."],
   ["legacy-version-2", "Legacy version-2 delivery is outside automatic version-3 finalization; nothing changed."],
   ["draft", "PR stays draft: not a candidate for this inspection; nothing changed."],
+  ["batch-accumulating", "PR stays draft: batch is accumulating; wait for the maintainer to request a seal. No promotion or writes."],
   ["draft-ineligible-identity", "PR stays draft: fork or non-target candidate is outside App promotion; nothing changed."],
   ...["draft-head-changed", "draft-changed-before-ready", "draft-target-changed"].map(reason =>
     [reason, "PR stays draft: snapshot changed during inspection; awaiting the next delivery event."]),
@@ -30,6 +31,9 @@ repair("acceptance-checklist-missing acceptance-checklist-duplicate-section acce
   "Repair Acceptance to one section of 1–10 distinct plain delivered-behavior bullets and run delivery check-body.");
 repair("acceptance-layout-phase acceptance-layout-sections acceptance-layout-proposal acceptance-layout-automation acceptance-version",
   "Restore the shared Proposal/Implementation/Acceptance/Automation body format and run delivery check-body.");
+repair("batch-unsealed", "Keep an accumulating batch draft. Only on the maintainer's seal request, complete all outcomes and add valid Acceptance.");
+repair("batch-identity", "Use one verified same-repository batch branch into the repository's default target.");
+repair("batch-policy-path batch-openspec", "Move repository policy, managed instructions or active OpenSpec work into a separate delivery PR.");
 repair("missing-implementation-association", "Link the carried OpenSpec change in Automation before promotion.");
 repair("delivery-change-count delivery-change-association",
   "Carry exactly one active OpenSpec change matching Automation; split multiple active changes into separate PRs. Historical archive edits do not count or require Automation.");
@@ -42,7 +46,9 @@ repair("awaiting-finalization", "Read the finalizer refusal, repair the named ar
 repair("agent-attribution", "Rewrite attributed commits under the maintainer identity without agent trailers and push with --force-with-lease.");
 repair("live-marker-committed", "Remove reserved live markers from publication and introduced commits; history repair needs the person's explicit permission. Never publish live source as a workaround.");
 repair("live-marker-evidence", "Restore complete immutable tree and introduced-commit evidence, then rerun delivery; unknown marker evidence cannot pass.");
-repair("repository-instructions", "Restore the shared instruction template with delivery instructions --apply and move repository-specific guidance to docs/.");
+repair("repository-instructions repository-rules", "Run delivery instructions to diagnose the candidate. Keep managed instructions unchanged and use only the declared .delivery/repo.json schema and catalog.");
+repair("repository-rules-merge-pending", "Resolve any real conflict, then rerun the required Delivery check on the current PR head once GitHub has current prospective merge evidence.");
+repair("repository-rules-auto-merge", "Disarm auto-merge for this policy PR and use the fresh, serialized manual merge flow. The disarm event rechecks the head.");
 repair("active-change-path association-diff-identity association-diff",
   "Repair change paths or restore complete trustworthy PR-diff evidence, then rerun delivery.");
 repair("delivery-target-stale",

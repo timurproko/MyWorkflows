@@ -41,6 +41,7 @@ jobs:
       github.event_name == 'workflow_dispatch'
       || (github.event_name == 'pull_request_target' && github.event.action != 'closed'
       && github.event.action != 'labeled' && github.event.action != 'unlabeled'
+      && github.event.action != 'auto_merge_enabled' && github.event.action != 'auto_merge_disabled'
       && github.event.pull_request.base.ref == github.event.repository.default_branch
       && github.event.pull_request.user.login != 'dependabot[bot]')
     runs-on: ubuntu-24.04
@@ -84,7 +85,7 @@ jobs:
           node scripts/publish-openspec-finalization.mjs "${args[@]}"
 
   check:
-    # Drafts check reserved live markers too; a clean draft waits successfully without deliverability certification.
+    # Drafts check reserved live markers, changed repository policy and batch state. Waiting never certifies deliverability.
     name: Delivery check
     needs: finalize
     # Status functions are essential: failed/skipped finalization must not skip the required gate.
@@ -122,6 +123,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           DELIVERY_PR_NUMBER: ${{ github.event.pull_request.number }}
           DELIVERY_EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          DELIVERY_PR_ACTION: ${{ github.event.action }}
         run: node scripts/delivery-check.mjs
 
   diagnostics:
@@ -132,6 +134,7 @@ jobs:
       || (github.event_name == 'pull_request_target'
       && github.event.action != 'labeled' && github.event.action != 'unlabeled'
       && github.event.pull_request.base.ref == github.event.repository.default_branch
+      && github.event.action != 'auto_merge_enabled' && github.event.action != 'auto_merge_disabled'
       && (github.event.action != 'closed' || github.event.pull_request.merged == true))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -230,7 +233,8 @@ jobs:
     # Assignment-only events do not change definitions and must not restart delivery checks.
     if: >-
       (github.event_name != 'pull_request_target' && github.event_name != 'pull_request')
-      || (github.event.action != 'labeled' && github.event.action != 'unlabeled')
+      || (github.event.action != 'labeled' && github.event.action != 'unlabeled'
+      && github.event.action != 'auto_merge_enabled' && github.event.action != 'auto_merge_disabled')
     # Read-only manual diffs use github.token, including for private repository labels.
     permissions:
       contents: read

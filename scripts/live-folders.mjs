@@ -7,6 +7,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { managedGitEnvironment } from "./git-environment.mjs";
 import { cleanupItem } from "./cleanup-items.mjs";
+import { isLiveAppSegment, readAcceptedRepositoryRules } from "./repository-rules.mjs";
 
 export const LIVE_MARKER = ".delivery-live";
 export const MAX_LIVE_MS = 24 * 60 * 60 * 1000;
@@ -252,7 +253,29 @@ export async function liveOff({ cwd = process.cwd(), folder, now = Date.now(), g
   });
 }
 
-/** Recheck before each edit/command; the brief supplies exact live scope, never a marker alone. */
+/** Resolve an app name under accepted policy. Read-only: this does not create, renew or adopt a marker. */
+export async function resolveLiveApp({ cwd = process.cwd(), app, readPolicy = readAcceptedRepositoryRules, git = liveGit } = {}) {
+  if (!isLiveAppSegment(app)) throw new Error("name one exact app folder segment (no paths, aliases or globbing)");
+  const { root, source, policy } = await readPolicy({ cwd });
+  const candidates = policy.live.defaultFolders;
+  const answer = (state, folder = null) => ({ version: 1, repository: root, source, app, state, folder });
+  if (!candidates.length) return answer("disabled");
+  const ctx = await liveContext({ cwd, git });
+  if (!same(resolve(root), ctx.root)) throw new Error("accepted policy does not belong to this primary checkout");
+  const matches = [];
+  for (const template of candidates) {
+    const relativePath = template.replace(/\{app\}$/, app);
+    const folder = await folderPath(ctx, relativePath, ctx.root, { allowMissing: true });
+    if (!folder) continue;
+    if (relative(await realpath(ctx.root), await realpath(folder)).split(sep).join("/") !== relativePath) {
+      throw new Error("app folder spelling does not match the canonical path");
+    }
+    matches.push(folder);
+  }
+  return matches.length === 1 ? answer("matched", matches[0]) : answer(matches.length ? "ambiguous" : "missing");
+}
+
+/** Recheck before each edit/command; exact live scope must be authorized, never inferred from a marker alone. */
 export async function liveEligibility({ cwd = process.cwd(), folder, briefLive = false, ...options } = {}) {
   if (!briefLive) return false;
   const result = await liveStatus({ cwd, folder, ...options });

@@ -11,6 +11,7 @@ const USAGE = `Usage: delivery <command>
                                             maximum 24h. Local ignored marker; no branch, index or source changes
   live off <folder> [--json]                Revoke a live folder and remove its owned marker, never source
   live status [<folder>] [--json]           Read live-folder request owner, scope and expiry; no renewal
+  live app <app> [--json]                   Resolve one app under accepted repository policy; read-only
   start <type>/<short-name> [--base <branch>]
                                             Start, or return to, one task's checkout and print its path: a slot
                                             from the treehouse pool when pooled worktrees are on, else
@@ -56,8 +57,10 @@ const USAGE = `Usage: delivery <command>
                                             removes them after fresh closure checks; never runs automatically
   labels-reference [--apply]                Report live reference edits; --apply publishes a protected PR,
                                             never writes label definitions or the default branch
-  instructions [--apply]                    Report agent instruction files that differ from the shared template;
-                                            --apply writes AGENTS.md and CLAUDE.md
+  instructions [--apply]                    Check managed instructions and candidate repository rules;
+                                            --apply writes only AGENTS.md and CLAUDE.md
+  repo-rules [--json]                        Read accepted repository policy and catalog at origin's default head
+  repo-rules --skill <name> --at <sha>        Read one cataloged skill from the same accepted snapshot
   openspec <arguments>                      Run OpenSpec at the version the shared workflow pins, for example
                                             delivery openspec validate --all --strict
   install [--dev]                           Download the shared workflow to ~/.workflow and link
@@ -90,12 +93,17 @@ try {
   } else if (command === "live") {
     const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { for: { type: "string" }, json: { type: "boolean" } } });
     const [operation, folder] = positionals;
-    if (!["on", "off", "status"].includes(operation) || positionals.length > 2 || operation !== "status" && !folder || operation !== "on" && values.for !== undefined) {
-      throw new Error("use live on <folder> [--for 8h], live off <folder>, or live status [<folder>]");
+    if (!["on", "off", "status", "app"].includes(operation) || positionals.length > 2 || operation !== "status" && !folder || operation !== "on" && values.for !== undefined) {
+      throw new Error("use live on <folder> [--for 8h], live off <folder>, live status [<folder>], or live app <app>");
     }
-    const { liveOn, liveOff, liveStatus, formatLive } = await import("../scripts/live-folders.mjs");
-    const result = await ({ on: liveOn, off: liveOff, status: liveStatus })[operation]({ folder: folder ?? null, duration: values.for });
-    console.log(values.json ? JSON.stringify(result) : formatLive(result));
+    const { liveOn, liveOff, liveStatus, resolveLiveApp, formatLive } = await import("../scripts/live-folders.mjs");
+    if (operation === "app") {
+      const result = await resolveLiveApp({ app: folder });
+      console.log(values.json ? JSON.stringify(result) : result.folder ?? `No default live folder: ${result.state}`);
+    } else {
+      const result = await ({ on: liveOn, off: liveOff, status: liveStatus })[operation]({ folder: folder ?? null, duration: values.for });
+      console.log(values.json ? JSON.stringify(result) : formatLive(result));
+    }
   } else if (command === "cleanup") {
     const json = args.includes("--json");
     const { cleanupRepository, exitCode, formatCleanup, usageEnvelope } = await import("../scripts/repository-cleanup.mjs");
@@ -192,10 +200,17 @@ try {
   } else if (command === "instructions") {
     const { values } = parseArgs({ args, options: { apply: { type: "boolean" } } });
     const { inspectCheckout, LEFT_FOR_REVIEW } = await import("../scripts/repository-instructions.mjs");
-    const result = await inspectCheckout({ apply: Boolean(values.apply) });
+    const { gitRoot } = await import("../scripts/repository-rules.mjs");
+    const result = await inspectCheckout({ cwd: await gitRoot(), apply: Boolean(values.apply) });
     for (const line of result.lines) console.log(line);
     if (result.ok) console.log(result.lines.length ? "Agent instructions now match the shared template." : "Agent instructions match the shared template.");
     else { console.log(LEFT_FOR_REVIEW); process.exitCode = 1; }
+  } else if (command === "repo-rules") {
+    const { values } = parseArgs({ args, options: { json: { type: "boolean" }, at: { type: "string" }, skill: { type: "string" } } });
+    if ((values.skill !== undefined) !== (values.at !== undefined)) throw new Error("pass --skill and --at together");
+    const { readAcceptedRepositoryRules } = await import("../scripts/repository-rules.mjs");
+    const result = await readAcceptedRepositoryRules({ at: values.at, skill: values.skill });
+    console.log(!values.json && result.skill ? result.skill.text : JSON.stringify(result, null, 2));
   } else if (command === "openspec") {
     const { runOpenspec } = await import("../scripts/openspec-version.mjs");
     process.exitCode = await runOpenspec(args);
@@ -214,7 +229,7 @@ try {
     if (command && command !== "help" && command !== "--help") process.exitCode = 2;
   }
 } catch (error) {
-  if (command === "live" && args.includes("--json")) console.log(JSON.stringify({ version: 1, ok: false, error: error.message }));
-  else console.error(`delivery ${command} failed: ${error.message}`);
+  if (command === "live" && args.includes("--json")) console.log(JSON.stringify({ version: 1, ok: false, error: error.archiveDetail ?? error.message }));
+  else console.error(`delivery ${command} failed: ${error.archiveDetail ?? error.message}`);
   process.exitCode = 2;
 }

@@ -89,6 +89,17 @@ describe("label-only delivery events", () => {
     for (const name of ["finalize", "check", "label-sync", "diagnostics"]) expect(enabled(job(workflow, name), action), name).toBe(true);
   });
 
+  it.each(["auto_merge_enabled", "auto_merge_disabled"])("replaces the required check on the same head after %s, without running any writers", async action => {
+    const workflow = await load(sharedPath);
+    const section = job(workflow, "check");
+    expect(enabled(section, action, "pull_request_target", {}, "skipped")).toBe(true);
+    expect(section).toContain("DELIVERY_PR_ACTION: ${{ github.event.action }}");
+    expect(section).toContain("DELIVERY_EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}");
+    for (const name of ["finalize", "refresh", "branch-cleanup", "label-sync", "review-label-cleanup", "diagnostics", "readiness"]) {
+      expect(enabled(job(workflow, name), action), name).toBe(false);
+    }
+  });
+
   it("retains closure cleanup, merged refresh, manual reconciliation and forwarded workflow completion", async () => {
     const workflow = await load(sharedPath);
     for (const name of ["refresh", "branch-cleanup", "label-sync", "review-label-cleanup", "diagnostics"]) {
@@ -140,7 +151,7 @@ describe("label-only delivery events", () => {
     for (const path of ["templates/delivery-caller.yml", ".github/workflows/self-delivery.yml"]) {
       const workflow = await load(path);
       const types = workflow.match(/pull_request_target:\n    types: \[([^\]]+)\]/)?.[1].split(",").map(type => type.trim());
-      expect(types).toEqual(["opened", "synchronize", "ready_for_review", "converted_to_draft", "reopened", "edited", "closed"]);
+      expect(types).toEqual(["opened", "synchronize", "ready_for_review", "converted_to_draft", "reopened", "edited", "closed", "auto_merge_enabled", "auto_merge_disabled"]);
       expect(workflow).not.toMatch(/^concurrency:/m);
     }
     // Default pull_request actions are opened, synchronize and reopened, not labeled/unlabeled.

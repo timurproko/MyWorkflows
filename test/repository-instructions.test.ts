@@ -96,7 +96,9 @@ describe("repository instructions", () => {
   it("ships a template that points at the skill, docs and specs and states no delivery rule of its own", async () => {
     const text = await readTemplate();
     expect(text).toContain("`change-delivery` skill");
-    expect(text).toContain("Only the skill sets delivery rules, including Live folders");
+    expect(text).toContain("`delivery repo-rules --json`");
+    expect(text).toContain("`.delivery/repo.json`");
+    expect(text).toContain("An absent manifest leaves shared defaults in force");
     expect(text).toContain("delivery.mjs install");
     expect(text).toContain("`docs/`");
     expect(text).toContain("`openspec/specs/`");

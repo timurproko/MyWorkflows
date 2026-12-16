@@ -16,12 +16,13 @@ See [live-folder commands, expiry and coordinator briefs](docs/delivery-live.md)
 3. When every checkbox is ticked and the body is valid, the delivery bot marks the PR ready for review.
 4. The bot finalizes the linked OpenSpec change in the PR branch (sync specs, archive, record the finalized head).
 5. The agent reports as soon as the work is pushed; CI and the review start together. Approved is code-review
-   evidence (lime); green Ready means complete non-draft delivery and successful required checks on the head, with or without review. The maintainer merges, or arms auto-merge.
+   evidence (lime); green Ready means complete non-draft delivery and successful required checks on the head, with or without review. The maintainer merges, or arms auto-merge except on repository policy PRs.
 6. After a merge, the bot deletes the merged branch and preserves ready heads unless conflict/spec-state repair is necessary.
 
 Agents never mark a PR ready and never arm auto-merge. An agent merges one PR only on an explicit request
 for that PR, and only with green CI on its current head. Promotion remains automatic on completed outcomes;
-no approval dispatch or caller migration is needed.
+no approval dispatch is needed. Before adopting [repository policy](docs/delivery-repo-rules.md), update the delivery
+caller to forward auto-merge enable and disable events to the required check.
 
 A draft that stays a draft for an expected reason (for example `PR stays draft: 3 of 6 outcomes are open`) leaves
 the **Promote or finalize the delivery** check green with that notice in the job summary. Incomplete required draft planning files also wait green with their missing paths and no writes. A refusal someone
@@ -70,7 +71,9 @@ edits after merge.
    Any live protection change needs explicit approval naming the repository and exact changes; see [safe alignment](docs/protection-migration.md).
    `delivery protect --repo <owner/name>` inspects the broader desired policy; its apply flags can change more than strictness.
 4. Run `delivery instructions --apply` to write `AGENTS.md` (the shared template) and `CLAUDE.md` (`@AGENTS.md`).
-   Move anything else agents were told into `docs/` and delete the old instruction files.
+   Move other project guidance to `docs/` or a cataloged project skill and delete the old native instruction files.
+   The optional [repository layer](docs/delivery-repo-rules.md) declares specific policy choices and a skill catalog
+   without changing the managed instructions. Without it, the shared defaults apply.
 5. Copy `templates/workflow-bootstrap.mjs` to `scripts/workflow-bootstrap.mjs` and run it from the package manager's
    `prepare` script (`node scripts/workflow-bootstrap.mjs`), and from a Git `pre-push` hook if the repository has
    hooks. Any agent that installs dependencies or pushes then gets the shared workflow on a machine that lacks it,
@@ -268,7 +271,8 @@ instead; run `delivery install` again to return to the managed copy.
 | `delivery labels --repo <owner/name>` | Read-only base-label diff; explicit `--apply` syncs definitions; `--prune-unused-defaults` instead reports defaults eligible for separately authorized pruning |
 | `delivery labels-sweep --repo <owner/name> [--apply]` | Report managed assignments on closed/merged PRs; explicit apply removes them with fresh closure checks, never automatically |
 | `delivery labels-reference [--apply]` | Read-only reconciliation from MyWorkflows' live reference labels; explicit apply publishes a protected manifest PR, never writes labels |
-| `delivery live on <folder> [--for 8h]` | Enable an explicitly requested primary-checkout live folder for 8 hours by default, at most 24; ignored local marker, no source/index/ref changes |
+| `delivery live on <folder> [--for 8h]` | Enable an authorized primary-checkout live folder for 8 hours by default, at most 24; ignored local marker, no source/index/ref changes |
+| `delivery live app <app> [--json]` | Resolve one app folder from accepted repo policy; read-only, does not create or renew authorization |
 | `delivery live off <folder>` | Revoke the request and remove only its verified owned marker/receipt, never source |
 | `delivery live status [<folder>] [--json]` | Inspect request owner, canonical scope and expiry; fresh or parallel workers need no session token or renewal |
 | `delivery start <type>/<short-name>` | Start, or return to, one task's checkout and print its folder: `.worktrees/<short-name>`, or a pool slot when pooled worktrees are on |
@@ -300,7 +304,8 @@ A task's checkout comes only from `delivery start`. Two things hold agents to th
 | `delivery install` | Download or update the managed copy and link its skill and command |
 | `delivery update` | Refresh the managed copy and generated skill guidance now |
 | `delivery openspec <arguments>` | Run OpenSpec at the version this repository pins |
-| `delivery instructions` | Report agent instruction files that differ from `templates/AGENTS.md`; `--apply` writes `AGENTS.md` and `CLAUDE.md` |
+| `delivery instructions` | Diagnose managed instructions and candidate repository rules; `--apply` writes only `AGENTS.md` and `CLAUDE.md` |
+| `delivery repo-rules --json` | Discover accepted [repository policy and skills](docs/delivery-repo-rules.md) from the current origin default head |
 | `delivery bootstrap` | What a repository's bootstrap file runs: download if missing, update hourly, relink only what is absent; silent when nothing changes and never fails |
 | `delivery protect --repo <owner/name>` | Compare live protection with defaults or the repository's override; `--apply` installs missing protection, and existing changes also need `--allow-rule-changes` |
 

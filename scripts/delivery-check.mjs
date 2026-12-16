@@ -9,6 +9,8 @@ import { inspectUnassociatedPull } from "./openspec-association-policy.mjs";
 import { createArchiveReader, validateVersion3Candidate } from "./openspec-archive-github.mjs";
 import { parseImplementation, SHA } from "./openspec-archive-policy.mjs";
 import { deliveryRepairAction, safeStatusText } from "./delivery-status.mjs";
+import { inspectSmallBatchBody, isSmallBatchPull, validateSmallBatchScope } from "./small-batch.mjs";
+import { rulesAutoMergeFailure } from "./repository-rules.mjs";
 
 /**
  * The delivery gate a repository requires next to its own tests. It answers one question for the
@@ -18,7 +20,7 @@ import { deliveryRepairAction, safeStatusText } from "./delivery-status.mjs";
  * automation still has to finalize this head; `wait` fails the check except a marker-free draft (which cannot merge).
  * `superseded` retires only an obsolete event with a notice; it certifies neither the old nor replacement head.
  */
-export async function checkDelivery({ reader, number, expectedHead,
+export async function checkDelivery({ reader, number, expectedHead, autoMergeEnabledEvent = false,
   inspectUnassociated = inspectUnassociatedPull, validateFinalized = validateVersion3Candidate,
   inspectAttribution = inspectAgentAttribution, inspectInstructions = inspectRepositoryInstructions, inspectMarkers = inspectLiveMarkers }) {
   if (!Number.isSafeInteger(number) || number < 1 || !SHA.test(expectedHead ?? "")) return fail("event-identity");
@@ -26,11 +28,18 @@ export async function checkDelivery({ reader, number, expectedHead,
   // Invariant: a decision certifies only the head this event named; a newer push receives its own run.
   if (pull?.number !== number) return fail("event-drift");
   if (pull.head?.sha !== expectedHead) return superseded(pull, reader, number, expectedHead) ?? fail("event-drift");
-  let result;
+  let result, rulesTouched = false;
+  const armedAtStart = Boolean(pull.auto_merge);
+  const onRulesTouched = () => {
+    rulesTouched = true;
+    // The trusted arming event is evidence even if the REST read has not caught up yet.
+    if (autoMergeEnabledEvent) throw rulesAutoMergeFailure();
+  };
   try { result = await inspect(pull); }
   catch (error) {
     if (typeof error?.archiveCode !== "string") throw error;
-    result = fail(error.archiveCode, error.archiveDetail);
+    result = error.archiveCode === "repository-rules-merge-pending" ? wait(error.archiveCode, error.archiveDetail)
+      : fail(error.archiveCode, error.archiveDetail);
   }
   // Every decision (including a refusal) belongs to one coherent head/body/target snapshot.
   const current = await reader.get(`${reader.prefix}/pulls/${number}`);
@@ -39,22 +48,39 @@ export async function checkDelivery({ reader, number, expectedHead,
   if (current.node_id !== pull.node_id || current.head?.ref !== pull.head?.ref
     || current.head?.repo?.full_name !== pull.head?.repo?.full_name
     || current.base?.repo?.full_name !== pull.base?.repo?.full_name) return fail("event-drift");
+  if (rulesTouched && (armedAtStart || current.auto_merge || autoMergeEnabledEvent)) {
+    const error = rulesAutoMergeFailure();
+    return fail(error.archiveCode, error.archiveDetail);
+  }
   if (current.body !== pull.body || current.draft !== pull.draft || current.state !== pull.state
     || current.base?.sha !== pull.base?.sha || current.base?.ref !== pull.base?.ref) return wait("snapshot-changed");
   return result;
 
   async function inspect(pull) {
-    if (pull.state !== "open") return pass("closed");
+    if (pull.state !== "open") {
+      // A late arming event still reports the policy violation if GitHub already closed the same PR head.
+      if (pull.state === "closed" && autoMergeEnabledEvent) {
+        const rules = await inspectInstructions(reader, pull, { rulesOnly: true, onRulesTouched });
+        if (rules) return fail("repository-instructions", rules);
+      }
+      return pass("closed");
+    }
     // Local live authority is never publishable, including in an unfinished draft.
     const markers = await inspectMarkers(reader, pull);
     if (markers) return fail("live-marker-committed", markers);
-    if (pull.draft) return wait("draft");
+    if (pull.draft) {
+      // Validate proposed repo rules even on drafts, without activating anything from the topic head.
+      const rules = await inspectInstructions(reader, pull, { rulesOnly: true, onRulesTouched });
+      if (rules) return fail("repository-instructions", rules);
+      return await inspectBatch(pull) ?? wait("draft");
+    }
     // Invariant: attribution is refused before anything else can pass, because a merge makes it permanent.
     const attribution = await inspectAttribution(reader, pull);
     if (attribution) return fail("agent-attribution", attribution);
-    // Invariant: delivery rules live in the shared workflow only, so a repository cannot grow its own beside them.
-    const instructions = await inspectInstructions(reader, pull);
+    const instructions = await inspectInstructions(reader, pull, { onRulesTouched });
     if (instructions) return fail("repository-instructions", instructions);
+    const batch = await inspectBatch(pull);
+    if (batch) return batch;
 
     let implementation;
     try {
@@ -78,6 +104,15 @@ export async function checkDelivery({ reader, number, expectedHead,
     }
     return pass("finalized");
   }
+
+  async function inspectBatch(pull) {
+    if (!await isSmallBatchPull(reader, pull)) return null;
+    const result = inspectSmallBatchBody(pull.body ?? "", { final: !pull.draft });
+    if (!result.ok) return fail(result.reason.slice("draft-".length));
+    await validateSmallBatchScope(reader, pull, inspectUnassociated);
+    if (result.batch === "accumulating") return wait("batch-accumulating");
+    return pull.draft ? wait("draft") : pass("unlinked");
+  }
 }
 
 function superseded(pull, reader, number, expectedHead) {
@@ -88,18 +123,19 @@ function superseded(pull, reader, number, expectedHead) {
   return { outcome: "superseded", reason: "head-replaced", expectedHead, replacementHead: pull.head.sha };
 }
 
-export const deliveryCheckExitCode = result => result.outcome === "pass" || result.outcome === "wait" && result.reason === "draft"
+export const deliveryCheckExitCode = result => result.outcome === "pass" || result.outcome === "wait" && ["draft", "batch-accumulating"].includes(result.reason)
   || result.outcome === "superseded"
   && result.reason === "head-replaced" && SHA.test(result.expectedHead ?? "") && SHA.test(result.replacementHead ?? "")
   && result.expectedHead !== result.replacementHead ? 0 : 1;
 
 const pass = reason => ({ outcome: "pass", reason });
-const wait = reason => ({ outcome: "wait", reason });
+const wait = (reason, detail) => ({ outcome: "wait", reason, ...(detail ? { detail } : {}) });
 const fail = (reason, detail) => ({ outcome: "fail", reason, ...(detail ? { detail } : {}) });
 const codeOf = error => typeof error?.archiveCode === "string" ? error.archiveCode : "metadata-invalid";
 
 const EXPLANATION = {
-  draft: "The pull request is still a draft. Only live-marker absence was checked; this is not deliverability certification. It becomes ready once every Implementation item is ticked.",
+  draft: "The pull request is still a draft. Only live markers and changed repository policy were checked; this is not deliverability certification. It becomes ready once every Implementation item is ticked.",
+  "batch-accumulating": "The draft batch is accumulating small changes. This waiting result does not certify deliverability; the bot can promote after the maintainer requests a seal and Acceptance is added.",
   "awaiting-finalization": "This head still holds the active change. The delivery bot finalizes ready pull requests and pushes the finalized head, which receives its own check.",
   unlinked: "The pull request links no OpenSpec change and adds no active change, so nothing needs finalizing.",
   finalized: "The linked change is archived and its specifications are synchronized at this exact head.",
@@ -107,17 +143,18 @@ const EXPLANATION = {
   "head-replaced": "This event's head is no longer the PR tip. Its result certifies neither head; the replacement receives its own required check.",
   "snapshot-changed": "The PR body, draft state or target changed during validation; a coherent snapshot must be rechecked.",
   "live-marker-committed": "A reserved .delivery-live marker was committed. Live authorization belongs only in ignored primary-checkout state, never in a pull request or its introduced history.",
-  "repository-instructions": "The pull request adds to what this repository tells agents. AGENTS.md is the shared template unchanged (delivery instructions --apply writes it), CLAUDE.md contains only @AGENTS.md, and no other agent instruction file is added or extended. Put what is specific to the repository in docs/, and propose a delivery rule in timurproko/MyWorkflows.",
+  "repository-rules-merge-pending": "GitHub did not provide a current prospective merge within the retry window. No policy or head was certified.",
+  "repository-instructions": "Keep AGENTS.md identical to the shared template and CLAUDE.md as only @AGENTS.md. Use .delivery/repo.json for declared policies and cataloged project skills, not new or extended native instruction files.",
   "agent-attribution": "A commit, the title or the body names an AI agent as author or co-author. Rewrite those commits under the maintainer identity without the trailer (git rebase, then git push --force-with-lease), so the squash merge cannot copy the agent into the contributors.",
 };
 
 /**
- * Rationale: the bot pushes the finalized head and records it in the pull-request body a moment later, so a check
- * started by that push briefly sees the old record. It re-reads for a short while before reporting `wait`.
+ * GitHub's prospective merge and the bot's body update can lag the event. Re-read bounded, transient evidence
+ * without turning a wait into a pass. Missing merge evidence at the retry limit remains a red required check.
  */
 export async function settleDelivery(check, { attempts = 9, delayMs = 10_000, sleep = ms => new Promise(done => setTimeout(done, ms)) } = {}) {
   let result = await check();
-  for (let attempt = 1; attempt < attempts && (result.outcome === "wait" && ["awaiting-finalization", "snapshot-changed"].includes(result.reason)
+  for (let attempt = 1; attempt < attempts && (result.outcome === "wait" && ["awaiting-finalization", "snapshot-changed", "repository-rules-merge-pending"].includes(result.reason)
     || result.outcome === "fail" && result.reason === "delivery-target-stale"); attempt += 1) {
     await sleep(delayMs);
     result = await check();
@@ -138,7 +175,8 @@ export async function main(environment = process.env, { reader: providedReader, 
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)) throw new Error("GITHUB_REPOSITORY is required");
   const reader = providedReader ?? createArchiveReader({ repository, token: environment.GITHUB_TOKEN ?? environment.GH_TOKEN });
   const result = await settleDelivery(() => check({ reader, number: Number(environment.DELIVERY_PR_NUMBER),
-    expectedHead: environment.DELIVERY_EXPECTED_HEAD }), settle);
+    expectedHead: environment.DELIVERY_EXPECTED_HEAD,
+    autoMergeEnabledEvent: environment.GITHUB_EVENT_NAME === "pull_request_target" && environment.DELIVERY_PR_ACTION === "auto_merge_enabled" }), settle);
   return await reportCheckResult(result, environment, log);
 }
 

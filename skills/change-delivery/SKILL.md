@@ -5,20 +5,42 @@ description: How to deliver any change to a repository through its pull-request 
 
 # Change delivery
 
-One workflow for every repository. This skill is the only source of delivery rules.
+One shared workflow. This skill defines the delivery rules and the policy points a repository may select.
 
 ## What a repository holds
 
-- `AGENTS.md` is the shared template, unchanged, and `CLAUDE.md` contains only `@AGENTS.md`. A repository has no
-  other agent instruction file. `delivery instructions` reports what differs; `--apply` writes the two files.
+- `AGENTS.md` is the shared template, unchanged, and `CLAUDE.md` contains only `@AGENTS.md`. No other native agent
+  instruction file replaces them. `delivery instructions` checks the candidate files and repository policy;
+  `delivery instructions --apply` writes only the two managed files.
 - `README.md` holds the most important things to know about the repository, for people first and for agents too.
   `docs/` holds the detail its owner maintains: how to build, run and test it, and what must stay private.
   `openspec/specs/` is written by agents for agents and records what the product does; the owner does not read it.
-- A repository states no delivery rule, in any file: nothing about pull requests, drafts, merging, branches,
-  worktrees, handoff or cleanup. A rule found there is void. When a repository needs different delivery behaviour,
-  propose the change in `timurproko/MyWorkflows`; never add it to the repository.
-- The `Delivery check` fails with `repository-instructions` when a pull request edits `AGENTS.md` away from the
-  template or adds to another agent instruction file. Such a file may only be deleted or reduced.
+- The optional `.delivery/repo.json` (schema version 1) can set only `live.agentCommits`, `live.defaultFolders`,
+  and `smallChanges`; no repository prose can override delivery. It may also list project-only skills under
+  `.delivery/skills/`. Propose new policy points in `timurproko/MyWorkflows`.
+- Before adopting repo rules, the maintainer must verify that GitHub's repository setting **Allow auto-merge** is
+  off, and keep it off while the layer is in use. If it is on or unknown, stop the opt-in. Do not change settings
+  without separate named-repository approval. The enable-event check only detects arming; it cannot stop a merge
+  already in flight.
+- The `Delivery check` validates changes to the repo layer, including drafts. It still rejects edits away from the
+  template and new or extended native instruction files; such other files may only be deleted or reduced.
+
+## Resolve repository policy before choosing a delivery path
+
+Run `delivery repo-rules --json` from the current repository. It identifies the Git root and reads the accepted
+manifest at the verified `origin` default-branch commit, not the current branch or dirty/untracked files. Do not
+inherit policy across checkouts or nested repositories. An absent manifest uses shared defaults. If policy is
+invalid, changed or unavailable (including a checkout without `origin`), report it and withhold only repo-granted
+app inference, live commits and batching. An explicit live-folder request still uses the shared Live folders flow
+and its receipt checks; otherwise use ordinary delivery where safe. Fetch a missing default commit outside live work.
+
+Precedence: **shared defaults → validated named repository overrides → the person's explicit instruction in this
+session**. For example, respect a request for no commits, no default live folder, or a separate PR. Scope checks,
+maintainer permissions, publication invariants, and required checks still apply; prose cannot invent an override.
+For additional project guidance use relevant catalog entries: `delivery repo-rules --skill <name> --at <source.head>`
+reads the named skill at the same accepted snapshot. If it changed, resolve the policy again. These skills may
+extend development, build and test guidance, not delivery. See `docs/delivery-repo-rules.md` in MyWorkflows for the
+schema and rollout.
 
 This skill and the `delivery` command are read from one managed copy at `~/.workflow`, which
 updates itself at most hourly whenever `delivery` runs, including read-like commands. That update can fetch and
@@ -48,27 +70,49 @@ branch. Implementation approval is not merge permission.
 ## Live folders
 
 Before `delivery start`, check whether the current brief explicitly says **live** and names one exact folder in
-its primary checkout. Only on the person's explicit request (directly or through a coordinator) may
-`delivery live on <folder> [--for 8h]` enable it; default 8 hours, maximum 24. This creates a local ignored
-`.delivery-live` marker and matching receipt, not a repository delivery rule. `delivery live status <folder>`
-must report **active** with the correct canonical folder, owner and expiry. A found marker alone grants nothing;
-expired, unexplained, redirected or mismatched state means normal delivery. Never create/renew one just to skip it.
+its primary checkout. Attempt to resolve repo policy, but an unavailable policy does not cancel that explicit
+authorization or waive any receipt checks. Only the person's request (direct or relayed) authorizes live
+work, including the app shorthand below when enabled. `delivery live on <folder> [--for 8h]` creates an ignored
+`.delivery-live` marker and matching receipt; default 8 hours, maximum 24. First inspect `delivery live status
+<folder> --json`. For an authorized new request, enable only when `off` (no marker or receipt), then recheck.
+Status must report **active** with the correct canonical folder, owner and expiry before any edit. A found marker
+alone grants nothing; an expired, missing, unexplained, redirected or mismatched receipt means no live
+work. Never renew a stale request or recreate a revoked scope to skip normal delivery.
 
-The person/coordinator enables the request once. Fresh or parallel workers whose briefs name that folder as
-live may share it until expiry or `delivery live off <folder>`; no agent-session token or reactivation is needed.
-For that subtree only, this section replaces steps 1–7: edit directly in the verified primary checkout with
-**no task worktree, branch, plan, PR or OpenSpec change**. Outside it, normal delivery still applies; split mixed work.
-No `git add`, `commit`, `push`, `reset`, `stash`, `checkout` or equivalent switch/restore/clean/merge/rebase/ref/index
-mutation. The owner/coordinator commits checkpoints. Only the live command's marker/receipt/local-exclude writes
-are permitted metadata exceptions. Never commit a marker; publication checks reject it even if later deleted.
+**`live.defaultFolders` (default `[]`).** When the person asks to work on one identifiable app (for example,
+“We work on example-app”), use `delivery live app <app> --json` from that repository's verified primary checkout.
+Use the exact app folder segment, not a guessed alias, display name, path or glob. Only a single `matched` result
+on accepted policy counts as the person's request for that exact folder, with `delivery live on <folder> --for 8h`
+if off. The resolver is read-only. Reuse an active receipt without renewing. If disabled, missing, ambiguous or
+unsafe, use ordinary delivery unless the person explicitly names a live folder. An explicit request for normal
+delivery wins; a different folder or a mixed-scope task does not inherit app authorization.
 
-Recheck active status and canonical path-component containment before edits/commands; never cross links, nested
-repositories or brief exclusions. Keep tests/builds and scratch inside the allowed subtree; preserve unrelated work.
-Do not stop/restart an existing live server/panel without separate explicit permission. Report **live**, the exact
-folder, changed files, behavior, commands/results, uncommitted state and gaps; no fabricated PR/commit requirement.
-Expiry ends permission immediately; stale files are removed by a later mutating live operation or cleanup apply.
+Fresh or parallel workers authorized for that exact folder may share the receipt until expiry or `delivery live off
+<folder>`; no agent-session token or reactivation is needed. For that subtree only, this section replaces steps 1–7:
+edit in the verified primary checkout with **no task worktree, branch, plan, PR or OpenSpec change**. Outside it,
+normal delivery still applies; split mixed work. Recheck active status and canonical path-component containment
+before edits/commands; never cross links, nested repositories or brief exclusions. Keep tests/builds and scratch
+inside the allowed subtree; preserve unrelated work. Do not stop/restart an existing live server/panel without
+separate explicit permission.
+
+**`live.agentCommits` (default `false`).** By default the live agent does not stage or commit; the person handles
+checkpoints. If `true`, commit your own completed edits on the current branch unless the person says **no commits**
+for the task or session. Record starting worktree/index state, branch and file ownership before edits. If another
+worker has uncommitted edits in a file, or ownership or current contents are uncertain, leave that file alone at
+commit time and report it; never stage mixed hunks. Before staging and again before committing, check active scope,
+canonical containment of each path, the same branch and expected worktree/index state. Name only explicit literal
+file paths, never directories, globs or `git add -A`. From the primary root, use
+`git --literal-pathspecs add -- <new-owned-files>` only for owned new files that need staging, then
+`git --literal-pathspecs commit --only -m "type(scope): subject" -- <owned-files>` (never a bare commit), preserving
+unrelated staged work. Refuse if hooks or concurrent work could broaden scope; do not disable hooks to get through.
+Inspect the resulting commit's paths. Do not stage or commit the marker. No `push`, `reset`, `stash`, `checkout`,
+rebase or equivalent switch/restore/clean/merge/ref/index mutation outside those specific staging/commit steps
+and the live marker lifecycle. Pushing remains the person's call; the live agent does not push.
+
+Report **live**, the exact folder, changed files, behavior, commands/results, the commit SHA if any, and uncommitted
+state and gaps. Expiry ends permission immediately; stale files are removed by a later live mutation or cleanup apply.
 `delivery cleanup` previews revocation; `--apply` revokes owned markers (even active ones), never source. Report
-out-of-scope dependencies instead of editing them. All other safety rules and the ban on repository delivery rules remain.
+out-of-scope dependencies instead of editing them. The ban on published markers and other shared safeguards remain.
 
 ## 1. Start
 
@@ -87,7 +131,41 @@ out-of-scope dependencies instead of editing them. All other safety rules and th
 - Scratch files (PR bodies, logs, patches) go in the worktree's ignored `.artifacts/`, never the system temp
   folder, the home folder or another checkout.
 - Continue an existing task in its existing worktree, branch and PR. One concern per pull request; unrelated
-  changes and non-blocking follow-ups belong in separate work.
+  changes and non-blocking follow-ups belong in separate work, except for the opted-in small-change batch below.
+
+## Small-change batch
+
+**`smallChanges` defaults to `separate`.** With accepted `batch`, use one cumulative PR for independent small
+fixes that need no plan. One change, one commit. Larger work, new behavior, active OpenSpec work, policy or
+managed-instruction adoption, and explicitly separate requests use their own PRs. Live work never rides a batch.
+
+- Find the one open same-repository batch into the default branch by the reserved branch name
+  `chore/small-batch-<YYYYMMDD>-<n>` (UTC, positive sequence), not by title or label. With none, create a new
+  named managed worktree from the default branch; open the draft with the first small change and title
+  `chore(delivery): batch small changes (<YYYYMMDD>-<n>)`. Use a new ID after closure; check for existing branches
+  and closed PRs so neither a retired ID nor an orphan is reused. Resume the same worktree. On another machine
+  use `delivery start <verified-batch-branch> --base <verified-batch-branch>` to start from the verified remote topic,
+  then confirm it is on the expected branch and published head before editing. If multiple batches exist, branch/body
+  state is unknown, or the branch is dirty, orphaned or divergent, stop and report instead of overwriting or opening another.
+- Serialize appenders: one worker owns the batch worktree and PR body at a time; don't assume that no Git lock
+  means no worker. Keep the cumulative Proposal and prior outcomes. For an existing draft with no Acceptance, add
+  one unchecked Implementation outcome before work. For a new batch, prepare that body before work and use it to
+  open the PR once its first commit is published. Make one scoped commit with the item and its tests; run targeted
+  tests and `delivery check-body --body-file <path>`. Verify the expected remote head, body, open/draft state, target,
+  and ownership before updating. Push without force, check that only your expected head/body is current, then tick
+  just your item and report its commit and PR head. Reconcile a partial write or changed snapshot before continuing.
+- Until the person explicitly says **seal**, leave out `## Acceptance` and `## Automation` entirely; never add a
+  placeholder checkbox or keep a completed item unticked. Even with all items checked, the batch stays draft.
+  CI runs as usual per push. Review can cover the item delta or the complete current head; an older approval is not
+  evidence of coverage for a new item. A waiting Delivery check on an accumulating draft is not Ready or a
+  deliverability pass, and demoting it to an ordinary non-draft is not a way to make it mergeable.
+- On the person's **seal** request, stop appending. Finish all existing items, prepare the normal 1–10 Acceptance
+  bullets, and run `delivery check-body --body-file <path> --final` on the exact final head before publishing the
+  body. If plain promotion requires integration of a newer default head, ask for a deliberate non-rewriting branch
+  update and recheck the resulting head. The bot alone promotes; final review and required CI use the exact head;
+  the maintainer alone merges. Do not start another batch or append to a sealed one while it is open. Wait for
+  closure or get separate-PR direction. Standard cleanup retires the branch. Drain or close a batch before removing
+  the opt-in. No new settings or permissions are needed.
 
 ## OpenSpec: use the shared pin
 
@@ -176,12 +254,17 @@ then tick that outcome in the PR body (`[ ]` to `[x]`, nothing else) before star
 - A tick means the code and tests are written. CI, broad test runs and manual validation never delay it; a later
   defect is fixed in a new commit. Never save ticks for handoff, and never tick unfinished work.
 - Adding, removing, reordering or rewording an outcome is a scope change: get approval and update the plan first.
+  Exception: in an accumulating batch, append each eligible small item as one new outcome without a plan; leave
+  prior outcomes intact and tick each completed item, even if it is the last open item.
 - Build: make the change, run only the tests for what you touched, and push. No full local test suite;
   CI runs the integration suite. List the targeted commands and results in the report.
 
 ## 4. Finish
 
-Before ticking the **last** outcome:
+For an accumulating batch, skip this ordinary finish sequence: tick actual work as it lands, keep the PR draft
+without `## Acceptance`, and use the batch seal procedure only when the person explicitly says **seal**.
+
+For all other PRs, before ticking the **last** outcome:
 
 1. Finish all tasks; state each known gap and what happens to it.
 2. Add `## Acceptance` before `## Automation`: one to ten plain bullets (not checkboxes) saying what now holds,
@@ -206,8 +289,8 @@ of its replacement. A still-current ready head without valid archived artifacts 
 Details: `docs/delivery-status.md` in MyWorkflows.
 
 A PR that links no change follows the same flow with the Automation section left out: the bot marks it ready
-when every outcome is ticked and the body is valid, and there is nothing to finalize. No review-approval dispatch
-or caller migration is needed.
+when every outcome is ticked and the body is valid, and there is nothing to finalize. The opted-in small-change
+batch also waits for its explicit seal and valid Acceptance. No review-approval dispatch is needed.
 
 ## 5. CI and handoff
 
@@ -361,7 +444,7 @@ See `docs/delivery-labels.md` in MyWorkflows for the complete manifest/API, tran
 
 ## 6. Merge
 
-The maintainer merges, or arms auto-merge. An agent merges only when the maintainer explicitly asks, in the
+The maintainer merges, or arms auto-merge except for repository policy/catalog changes. An agent merges only when the maintainer explicitly asks, in the
 current conversation, to merge one identified PR. That request is one-shot: it is not remembered, and green CI
 or an earlier approval is not a request.
 
@@ -379,7 +462,14 @@ never silently authorizes branch rewrites. Adopters tracking main receive shared
 separately managed. Pinned adopters update the reusable workflow reference and matching tools_ref together.
 
 Immediately before merging, re-read the PR and require: open, not draft, into the default branch, mergeable,
-every required check successful on the current head, and that head finalized if it links a change. Then:
+every required check successful on the current head, and that head finalized if it links a change. For a PR
+changing `.delivery/repo.json` or its skill catalog (including removals/renames), serialize maintainer merges and
+verify the repository's **Allow auto-merge** setting is off. The repository must already forward
+`auto_merge_enabled` and `auto_merge_disabled` via the updated Delivery caller. Run `delivery check-body --pr <number> --final` immediately before the merge; it validates
+GitHub's prospective tree with that exact head and the live target as parents. An older green check is not enough.
+If the head, target or merge evidence moves or is unavailable, stop and recheck with fresh authorization rather than
+merging against stale evidence. The read and merge are not atomic on non-strict GitHub protection; do not allow
+another merge or target update to run concurrently with this policy merge. Then:
 
 ```bash
 gh pr merge <pr> --squash --match-head-commit <exact-head-sha>

@@ -5,6 +5,7 @@ import {
 import { archiveFailure, SHA } from "./openspec-archive-policy.mjs";
 import { targetBranch } from "./delivery-target.mjs";
 import { outsidePromotionScope, samePromotionSnapshot } from "./openspec-finalization-publication.mjs";
+import { inspectSmallBatchBody, isSmallBatchPull, requireBatchAncestry, validateSmallBatchScope } from "./small-batch.mjs";
 
 /**
  * Plain delivery: the same draft, ticks and automatic readiness for a pull request that links no OpenSpec
@@ -45,10 +46,28 @@ export function inspectPlainBody(body, { final = false } = {}) {
  * items, is an ordinary draft and is left alone. Malformed delivery content is `blocked` even when unfinished,
  * so the author sees what needs repair rather than a misleading successful skip.
  */
-export async function promotePlainDraft({ reader, publisher, pull, number, inspectUnassociated = inspectUnassociatedPull }) {
+export async function promotePlainDraft({ reader, publisher, pull, number, batch, inspectUnassociated = inspectUnassociatedPull }) {
   const head = pull.head?.sha ?? null;
   const skipped = reason => ({ disposition: "skipped", reason, head, commits: [] });
-  const blocked = reason => ({ disposition: "blocked", reason: `draft-${reason}`, head, commits: [] });
+  const blocked = (reason, detail) => ({ disposition: "blocked", reason: `draft-${reason}`, head, commits: [], ...(detail ? { detail } : {}) });
+
+  if (batch ?? await isSmallBatchPull(reader, pull)) {
+    if (pull.state !== "open" || pull.draft !== true || pull.number !== number || typeof pull.node_id !== "string" || !pull.node_id) {
+      return blocked("batch-identity");
+    }
+    const body = inspectSmallBatchBody(pull.body ?? "");
+    if (!body.ok) return blocked(body.reason.slice("draft-".length));
+    try {
+      await validateSmallBatchScope(reader, pull, inspectUnassociated);
+      if (body.batch === "accumulating") return skipped("batch-accumulating");
+      await requireBatchAncestry(reader, pull, targetBranch());
+    } catch (error) {
+      if (error?.archiveCode === "draft-target-changed") return skipped("draft-target-changed");
+      if (error?.archiveCode) return blocked(error.archiveCode, error.archiveDetail);
+      throw error;
+    }
+    return markReady({ batchTarget: pull.base.sha });
+  }
 
   let progress;
   try {
@@ -91,10 +110,17 @@ export async function promotePlainDraft({ reader, publisher, pull, number, inspe
     throw error;
   }
 
-  const current = await reader.get(`${reader.prefix}/pulls/${number}`);
-  if (!samePromotionSnapshot(current, pull, reader.repository)) {
-    return { disposition: "retry", reason: "draft-changed-before-ready", head, commits: [] };
+  return markReady();
+
+  async function markReady({ batchTarget } = {}) {
+    const current = await reader.get(`${reader.prefix}/pulls/${number}`);
+    if (!samePromotionSnapshot(current, pull, reader.repository)) {
+      return { disposition: "retry", reason: "draft-changed-before-ready", head, commits: [] };
+    }
+    if (batchTarget && (await reader.get(`${reader.prefix}/git/ref/heads/${targetBranch()}`)).object?.sha !== batchTarget) {
+      return skipped("draft-target-changed");
+    }
+    await publisher.ready(number, pull.node_id);
+    return { disposition: "promoted", head, promoted: true, commits: [] };
   }
-  await publisher.ready(number, pull.node_id);
-  return { disposition: "promoted", head, promoted: true, commits: [] };
 }

@@ -1,13 +1,14 @@
 import { lstat, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { inspectCheckoutRules, RULES_PATH, touchesRepositoryRules, validateRulesMerge } from "./repository-rules.mjs";
 
 const TEMPLATE = resolve(dirname(fileURLToPath(import.meta.url)), "..", "templates", "AGENTS.md");
 const ENTRY = "AGENTS.md";
 const IMPORT = "CLAUDE.md";
 const IMPORT_TEXT = "@AGENTS.md";
-// Rationale: these are the names agents read instructions from. Anything a repository writes there competes with
-// the shared skill, so the only instruction files a repository holds are the template and its one-line import.
+// Native instruction entrypoints cannot compete with the shared skill. The separately validated repo layer
+// has one explicit catalog for project-only skills and is not another native entrypoint.
 const INSTRUCTION_NAMES = new Set(["agents.md", "claude.md", "gemini.md", "copilot-instructions.md", ".cursorrules", ".windsurfrules"]);
 const INSTRUCTION_FOLDERS = [".cursor/rules/", ".claude/rules/"];
 const SKIPPED_DIRECTORIES = new Set(["node_modules", ".git", ".worktrees", ".artifacts"]);
@@ -51,8 +52,23 @@ export function judgeInstructionFile(path, content, template) {
  * only be deleted or shrink, which lets a repository move its content into docs in more than one step.
  * Returns `null` when clean, otherwise one bounded detail string.
  */
-export async function inspectRepositoryInstructions(reader, pull, { template } = {}) {
+export async function inspectRepositoryInstructions(reader, pull, { template, rulesOnly = false, onRulesTouched } = {}) {
   const files = await reader.pages(`/pulls/${pull.number}/files`, 3000);
+  if ((pull.changed_files !== undefined && pull.changed_files !== files.length) || files.some(file => typeof file?.filename !== "string"
+    || (file.status === "renamed" || file.previous_filename !== undefined) && typeof file.previous_filename !== "string")) {
+    return `${RULES_PATH}: incomplete changed-file evidence`;
+  }
+  if (touchesRepositoryRules(files)) {
+    onRulesTouched?.();
+    try { await validateRulesMerge(reader, pull); }
+    catch (error) {
+      if (["repository-rules-merge-pending", "repository-rules-auto-merge"].includes(error?.archiveCode)) throw error;
+      if (error?.archiveCode === "repository-rules") return error.archiveDetail;
+      if (error?.archiveCode) return `${RULES_PATH}: unable to validate the prospective policy merge (${error.archiveCode})`;
+      throw error;
+    }
+  }
+  if (rulesOnly) return null;
   const touched = files.filter(file => isInstructionPath(file.filename) && file.status !== "removed");
   if (touched.length === 0) return null;
   const text = template ?? await readTemplate();
@@ -95,6 +111,8 @@ export async function inspectCheckout({ cwd = process.cwd(), apply = false, temp
   for (const path of await findInstructionFiles(cwd)) {
     if (path !== ENTRY && path !== IMPORT) lines.push(judgeInstructionFile(path, null, text));
   }
+  try { await inspectCheckoutRules(cwd); }
+  catch (error) { lines.push(error?.archiveDetail ?? `${RULES_PATH}: cannot read candidate rules or skills`); }
   return { ok: lines.every(line => line.startsWith("wrote ")), lines };
 }
 
@@ -116,4 +134,4 @@ async function findInstructionFiles(root, relative = "", depth = 0) {
 }
 
 /** What the command says about the files `--apply` does not touch. */
-export const LEFT_FOR_REVIEW = "--apply writes AGENTS.md and CLAUDE.md. Any other file reported above is left alone: move what is specific to the repository into docs/, then delete it.";
+export const LEFT_FOR_REVIEW = "--apply writes only AGENTS.md and CLAUDE.md. Repair reported repo policy or catalog errors directly; move project prose out of other native instruction files into docs/ or a cataloged skill.";
