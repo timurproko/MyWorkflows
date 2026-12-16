@@ -18,6 +18,10 @@ One shared workflow. This skill defines the delivery rules and the policy points
 - The optional `.delivery/repo.json` (schema version 1) can set only `live.agentCommits`, `live.defaultFolders`,
   and `smallChanges`; no repository prose can override delivery. It may also list project-only skills under
   `.delivery/skills/`. Propose new policy points in `timurproko/MyWorkflows`.
+- Before adopting repo rules, the maintainer must verify that GitHub's repository setting **Allow auto-merge** is
+  off, and keep it off while the layer is in use. If it is on or unknown, stop the opt-in. Do not change settings
+  without separate named-repository approval. The enable-event check only detects arming; it cannot stop a merge
+  already in flight.
 - The `Delivery check` validates changes to the repo layer, including drafts. It still rejects edits away from the
   template and new or extended native instruction files; such other files may only be deleted or reduced.
 
@@ -460,8 +464,8 @@ separately managed. Pinned adopters update the reusable workflow reference and m
 Immediately before merging, re-read the PR and require: open, not draft, into the default branch, mergeable,
 every required check successful on the current head, and that head finalized if it links a change. For a PR
 changing `.delivery/repo.json` or its skill catalog (including removals/renames), serialize maintainer merges and
-keep auto-merge off. The repository must already forward `auto_merge_enabled` and `auto_merge_disabled` via the updated
-Delivery caller. Run `delivery check-body --pr <number> --final` immediately before the merge; it validates
+verify the repository's **Allow auto-merge** setting is off. The repository must already forward
+`auto_merge_enabled` and `auto_merge_disabled` via the updated Delivery caller. Run `delivery check-body --pr <number> --final` immediately before the merge; it validates
 GitHub's prospective tree with that exact head and the live target as parents. An older green check is not enough.
 If the head, target or merge evidence moves or is unavailable, stop and recheck with fresh authorization rather than
 merging against stale evidence. The read and merge are not atomic on non-strict GitHub protection; do not allow

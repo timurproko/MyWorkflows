@@ -5,6 +5,14 @@ The optional `.delivery/repo.json` selects only the named policy points below. I
 `CLAUDE.md` (`@AGENTS.md` only). `README.md`, `docs/` and cataloged skills can describe repository-specific work,
 but their prose cannot change delivery rules.
 
+## Required before opting in
+
+A repository **must disable GitHub auto-merge before opting into repo rules**. The maintainer must verify that
+**Allow auto-merge** is off under **Settings → General → Pull Requests** (`allow_auto_merge: false`) and keep it
+off while the repo layer is in use. Disarming a single PR is not enough. If the setting is on or cannot be verified,
+do not proceed with the opt-in. Changing the setting requires separate approval from the maintainer; delivery tooling
+never changes it automatically.
+
 ## Schema version 1
 
 | Field | Accepted values | Default when omitted |
@@ -54,7 +62,8 @@ separate PR started referencing it after this branch forked. A proposed manifest
 Do not arm auto-merge for policy/catalog PRs. With the updated caller, enabling it reruns the same required check
 on that head and refuses policy changes even if the PR API still shows it unarmed. Arming observed at either PR read
 also refuses. Disarm it and use the fresh disable-event check, not a rerun of the historical enable event. Neither
-event runs the promotion or label writers. This is asynchronous detection, not a synchronous GitHub veto.
+event runs the promotion or label writers. **The enable-event check is detection only. It cannot stop or undo a
+merge already in flight**, so it does not replace the repository-level prerequisite.
 
 Serialize manual policy merges with other target updates and run `delivery check-body --pr <number> --final`
 immediately before merging. It repeats the prospective-tree check instead of relying on an older green check on
@@ -87,11 +96,11 @@ the old check. No protection settings are changed.
 
 After this shared change merges, `delivery update` (or managed refresh) updates the skill and CLI. Callers tracking the
 shared workflow and tooling at `main` receive the new validator on their next forwarded event; pinned callers align the
-workflow ref and matching `tools_ref`. Land the consumer's caller update on its default branch **before** adopting repo
-policy: update `.github/workflows/delivery.yml` from `templates/delivery-caller.yml` (or add `auto_merge_enabled` and
-`auto_merge_disabled` to its existing `pull_request_target.types`). Without those events, a previously green check
-is not woken by arming. There are no added
-permissions, protection changes or new check names. Refresh managed instructions through `delivery instructions --apply`
+workflow ref and matching `tools_ref`. Confirm [Allow auto-merge is off](#required-before-opting-in) and land the
+consumer's caller update on its default branch **before** adopting repo policy: update `.github/workflows/delivery.yml`
+from `templates/delivery-caller.yml` (or add `auto_merge_enabled` and `auto_merge_disabled` to its existing
+`pull_request_target.types`). Without those events, a previously green check is not woken by arming. There are no
+added permissions, protection changes or new check names. Refresh managed instructions through `delivery instructions --apply`
 and review the exact template diff. Consumers without a manifest retain their normal policy; none are edited automatically.
 
 These are the contents for **separate follow-up PRs**. They are examples, not defaults built into MyWorkflows.
