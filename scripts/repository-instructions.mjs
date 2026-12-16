@@ -54,6 +54,10 @@ export function judgeInstructionFile(path, content, template) {
  */
 export async function inspectRepositoryInstructions(reader, pull, { template, rulesOnly = false } = {}) {
   const files = await reader.pages(`/pulls/${pull.number}/files`, 3000);
+  if ((pull.changed_files !== undefined && pull.changed_files !== files.length) || files.some(file => typeof file?.filename !== "string"
+    || (file.status === "renamed" || file.previous_filename !== undefined) && typeof file.previous_filename !== "string")) {
+    return `${RULES_PATH}: incomplete changed-file evidence`;
+  }
   if (files.some(file => isRepositoryRulesPath(file.filename) || isRepositoryRulesPath(file.previous_filename))) {
     try { await inspectRulesSnapshot(reader, pull.head?.sha); }
     catch (error) {

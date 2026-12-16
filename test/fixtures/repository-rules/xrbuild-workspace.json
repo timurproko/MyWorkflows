@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "live": {
+    "agentCommits": true,
+    "defaultFolders": ["projects/apps/{app}"]
+  },
+  "smallChanges": "batch"
+}

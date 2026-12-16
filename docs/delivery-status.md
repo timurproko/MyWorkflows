@@ -13,6 +13,7 @@ The shared **Promote or finalize the delivery** job writes one line per PR to it
 | Reason | Summary / evidence required |
 | --- | --- |
 | `draft`, `draft-implementation-progress-incomplete` | N of M Implementation outcomes remain open. |
+| `batch-accumulating` | An opted-in small-change draft is accumulating, even if all outcomes are checked. The bot takes no action until the maintainer requests a seal and Acceptance is added. |
 | `draft-tasks-incomplete` | N of M OpenSpec tasks remain open. If PR outcomes are all checked, the summary identifies that mismatch rather than claiming no open work. |
 | `draft-artifacts-incomplete` | A structured list names missing required planning files: metadata, proposal, design, tasks or required deltas. A draft with all PR outcomes checked still waits without promotion. |
 | `closed`, `unassociated`, `legacy-version-1`, `legacy-version-2` | Not a delivery candidate; nothing to promote or finalize. |
@@ -44,10 +45,11 @@ refinalization, not a forged acceptance record.
 
 **Delivery check** runs **after** finalization. Its explicit status-function guard still runs it when finalization
 fails or is intentionally skipped (for example Dependabot); failed dependencies cannot silently skip the merge gate.
-The default-target conditions and required check name remain. Open drafts also run the reserved live-marker
-check: `live-marker-committed` is red even before readiness; a marker-free draft returns successful `wait: draft`,
-certifying neither its other delivery inputs nor permission to merge. Check jobs retain latest-run cancellation;
-the serialized publication job is not cancelled between branch push and body update.
+The default-target conditions and required check name remain. Open drafts also check reserved live markers and
+changed [repository policy and skill references](delivery-repo-rules.md). Invalid inputs stay red; an ordinary clean
+draft waits successfully without deliverability certification. An opted-in accumulating batch waits successfully
+while draft, but fails with `batch-unsealed` if made non-draft without valid Acceptance. Check jobs retain latest-run
+cancellation; the serialized publication job is not cancelled between branch push and body update.
 
 The check pins one PR/head/body/target snapshot, including the validator's otherwise independent PR read, and
 re-reads before returning either success or refusal:
@@ -70,6 +72,8 @@ A required-check success for a deliverable candidate still means that exact head
 | Refusal | One-line fix |
 | --- | --- |
 | Committed live marker | Remove `.delivery-live` from publication and introduced commits with explicit permission for any history repair. |
+| Invalid repository rules or catalog | Run `delivery instructions`, then repair the named path or schema key without editing the managed template. |
+| Unsealed or out-of-scope batch | Keep accumulating work draft until the person says seal. Move policy, instruction or active OpenSpec changes into a separate PR. |
 | Missing/unpublished planning files | Restore the named files, stage the entire change directory including metadata, and run `delivery check-body`. |
 | Missing ready archive artifact | Restore the named artifact and rerun trusted finalization; do not remove the archive guard. |
 | Body or Automation layout/JSON | Repair the shared body format and run `delivery check-body`. |

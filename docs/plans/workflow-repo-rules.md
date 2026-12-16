@@ -1,6 +1,6 @@
 # Add a validated repository layer to shared delivery
 
-Status: proposed; implementation waits for approval. MyWorkflows does not have an `openspec/` directory, so the draft links this plan and has no Automation section.
+Status: approved and implemented in [PR 73](https://github.com/timurproko/MyWorkflows/pull/73). See the [schema and rollout guide](../delivery-repo-rules.md). No consumer opted in as part of this PR. MyWorkflows does not have an `openspec/` directory; there is no Automation section.
 
 ## Implementation outcomes
 

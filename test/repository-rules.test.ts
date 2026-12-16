@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { checkDelivery } from "../scripts/delivery-check.mjs";
 import { inspectCheckoutRules, inspectRulesSnapshot, parseRepositoryRules, readAcceptedRepositoryRules } from "../scripts/repository-rules.mjs";
@@ -75,6 +75,12 @@ describe("repository policy schema and snapshots", () => {
     await expect(inspectRepositoryInstructions(removed.reader, pull, { rulesOnly: true })).resolves.toBeNull();
   });
 
+  it("does not trust an incomplete PR diff to establish unchanged policy", async () => {
+    const { reader } = remote({ version: 1 }, [{ filename: "src/product.ts" }]);
+    await expect(inspectRepositoryInstructions(reader, { ...pull, changed_files: 2 }, { rulesOnly: true })).resolves.toContain("incomplete changed-file evidence");
+    expect(reader.get).not.toHaveBeenCalled();
+  });
+
   it("rejects unknown policy in draft and ready PRs and never reads an untouched layer in either path", async () => {
     const { reader, routes } = remote({ version: 1, merge: "anything" });
     const check = () => checkDelivery({ reader, number: 5, expectedHead: head, inspectMarkers: async () => null,
@@ -132,6 +138,46 @@ describe("repository policy schema and snapshots", () => {
     expect(selected.skill?.text).toBe("Accepted build guidance.\n");
     await expect(readAcceptedRepositoryRules({ cwd: local, at: absent.source.head, skill: "local" })).rejects.toMatchObject({ archiveDetail: expect.stringContaining("changed") });
   });
+
+  it("ships exact opt-in examples and keeps each consumer's app defaults repository-local", async () => {
+    const docs = await readFile(new URL("../docs/delivery-repo-rules.md", import.meta.url), "utf8");
+    for (const [fixture, folders] of [["xrbuild", []], ["xrbuild-workspace", ["projects/apps/{app}"]]] as const) {
+      const config = await readFile(new URL(`fixtures/repository-rules/${fixture}.json`, import.meta.url));
+      expect(docs).toContain(`\`\`\`json\n${config.toString().replaceAll("\r\n", "\n")}\`\`\``);
+      expect(parseRepositoryRules(config)).toEqual({ version: 1, live: { agentCommits: true, defaultFolders: folders }, smallChanges: "batch", skills: [] });
+    }
+  });
+
+  it("checks a real local batch body using accepted origin policy and refreshes only managed instruction files", async () => {
+    const root = await temporary(), repo = join(root, "repo"), remote = join(root, "remote.git"), home = join(root, "home");
+    await mkdir(repo);
+    await mkdir(home);
+    git(root, "init", "--bare", "-b", "trunk", remote);
+    git(repo, "init", "-b", "trunk");
+    git(repo, "config", "user.name", "Fixture");
+    git(repo, "config", "user.email", "fixture@example.test");
+    git(repo, "remote", "add", "origin", remote);
+    const config = join(repo, ".delivery", "repo.json");
+    const accepted = bytes({ version: 1, smallChanges: "batch" });
+    await mkdir(join(repo, ".delivery"));
+    await writeFile(config, accepted);
+    git(repo, "add", "--", ".delivery");
+    git(repo, "commit", "-m", "seed policy");
+    git(repo, "push", "origin", "trunk");
+    git(repo, "switch", "-c", "chore/small-batch-20261216-1");
+    const invoke = (...args: string[]) => execFileSync(process.execPath, [resolve("bin/delivery.mjs"), ...args], {
+      encoding: "utf8", cwd: repo, env: { ...process.env, HOME: home, USERPROFILE: home }, stdio: ["ignore", "pipe", "pipe"],
+    });
+    expect(invoke("instructions", "--apply")).toContain("wrote AGENTS.md");
+    expect(invoke("instructions")).toContain("Agent instructions match the shared template");
+    expect(await readFile(config)).toEqual(accepted);
+    // Real preflight must not see the generated files as a proposed instruction adoption in the batch.
+    await Promise.all([rm(join(repo, "AGENTS.md")), rm(join(repo, "CLAUDE.md"))]);
+    const path = join(root, "body.md");
+    await writeFile(path, "## Proposal\n\nCollect independent small fixes.\n\n## Implementation\n\n- [x] Preserve terminal colors in diagnostics output.\n");
+    expect(JSON.parse(invoke("check-body", "--body-file", path))).toMatchObject({ ok: true, batch: "accumulating", complete: false });
+    expect(() => invoke("check-body", "--body-file", path, "--final")).toThrow(expect.objectContaining({ stdout: expect.stringContaining("draft-batch-unsealed") }));
+  }, 20_000);
 
   it("does not follow a redirected candidate directory", async () => {
     const root = await temporary(), target = join(root, "target");
