@@ -9,6 +9,7 @@ import { inspectUnassociatedPull } from "./openspec-association-policy.mjs";
 import { createArchiveReader, validateVersion3Candidate } from "./openspec-archive-github.mjs";
 import { parseImplementation, SHA } from "./openspec-archive-policy.mjs";
 import { deliveryRepairAction, safeStatusText } from "./delivery-status.mjs";
+import { inspectSmallBatchBody, isSmallBatchPull, validateSmallBatchScope } from "./small-batch.mjs";
 
 /**
  * The delivery gate a repository requires next to its own tests. It answers one question for the
@@ -51,13 +52,16 @@ export async function checkDelivery({ reader, number, expectedHead,
     if (pull.draft) {
       // Validate proposed repo rules even on drafts, without activating anything from the topic head.
       const rules = await inspectInstructions(reader, pull, { rulesOnly: true });
-      return rules ? fail("repository-instructions", rules) : wait("draft");
+      if (rules) return fail("repository-instructions", rules);
+      return await inspectBatch(pull) ?? wait("draft");
     }
     // Invariant: attribution is refused before anything else can pass, because a merge makes it permanent.
     const attribution = await inspectAttribution(reader, pull);
     if (attribution) return fail("agent-attribution", attribution);
     const instructions = await inspectInstructions(reader, pull);
     if (instructions) return fail("repository-instructions", instructions);
+    const batch = await inspectBatch(pull);
+    if (batch) return batch;
 
     let implementation;
     try {
@@ -81,6 +85,15 @@ export async function checkDelivery({ reader, number, expectedHead,
     }
     return pass("finalized");
   }
+
+  async function inspectBatch(pull) {
+    if (!await isSmallBatchPull(reader, pull)) return null;
+    const result = inspectSmallBatchBody(pull.body ?? "", { final: !pull.draft });
+    if (!result.ok) return fail(result.reason.slice("draft-".length));
+    await validateSmallBatchScope(reader, pull, inspectUnassociated);
+    if (result.batch === "accumulating") return wait("batch-accumulating");
+    return pull.draft ? wait("draft") : pass("unlinked");
+  }
 }
 
 function superseded(pull, reader, number, expectedHead) {
@@ -91,7 +104,7 @@ function superseded(pull, reader, number, expectedHead) {
   return { outcome: "superseded", reason: "head-replaced", expectedHead, replacementHead: pull.head.sha };
 }
 
-export const deliveryCheckExitCode = result => result.outcome === "pass" || result.outcome === "wait" && result.reason === "draft"
+export const deliveryCheckExitCode = result => result.outcome === "pass" || result.outcome === "wait" && ["draft", "batch-accumulating"].includes(result.reason)
   || result.outcome === "superseded"
   && result.reason === "head-replaced" && SHA.test(result.expectedHead ?? "") && SHA.test(result.replacementHead ?? "")
   && result.expectedHead !== result.replacementHead ? 0 : 1;
@@ -103,6 +116,7 @@ const codeOf = error => typeof error?.archiveCode === "string" ? error.archiveCo
 
 const EXPLANATION = {
   draft: "The pull request is still a draft. Only live markers and changed repository policy were checked; this is not deliverability certification. It becomes ready once every Implementation item is ticked.",
+  "batch-accumulating": "The draft batch is accumulating small changes. This waiting result does not certify deliverability; the bot can promote after the maintainer requests a seal and Acceptance is added.",
   "awaiting-finalization": "This head still holds the active change. The delivery bot finalizes ready pull requests and pushes the finalized head, which receives its own check.",
   unlinked: "The pull request links no OpenSpec change and adds no active change, so nothing needs finalizing.",
   finalized: "The linked change is archived and its specifications are synchronized at this exact head.",

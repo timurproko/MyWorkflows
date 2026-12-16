@@ -162,7 +162,7 @@ export async function inspectRulesSnapshot(reader, head) {
   return load(read);
 }
 
-async function git(cwd, args, maxBuffer = 8 * 1024 * 1024) {
+export async function readRulesGit(cwd, args, maxBuffer = 8 * 1024 * 1024) {
   try {
     return (await exec("git", ["--no-replace-objects", "--no-lazy-fetch", "-C", cwd, ...args], {
       encoding: "buffer", maxBuffer, timeout: 20_000,
@@ -172,26 +172,26 @@ async function git(cwd, args, maxBuffer = 8 * 1024 * 1024) {
 }
 
 export async function gitRoot(cwd = process.cwd()) {
-  return (await git(cwd, ["rev-parse", "--show-toplevel"])).toString().trimEnd();
+  return (await readRulesGit(cwd, ["rev-parse", "--show-toplevel"])).toString().trimEnd();
 }
 
 /** Read only the current origin default commit (no fetch, ref update, lazy fetch or worktree content). */
 export async function readAcceptedRepositoryRules({ cwd = process.cwd(), at, skill } = {}) {
   const root = await gitRoot(cwd);
-  const remote = (await git(root, ["ls-remote", "--symref", "origin", "HEAD"])).toString().trimEnd();
+  const remote = (await readRulesGit(root, ["ls-remote", "--symref", "origin", "HEAD"])).toString().trimEnd();
   const match = /^ref: refs\/heads\/([^\t\r\n]+)\tHEAD\r?\n([a-f0-9]{40})\tHEAD$/.exec(remote);
   if (!match || at !== undefined && at !== match[2]) throw invalid(`${RULES_PATH}: origin default commit is unavailable or changed; resolve policy again`);
   const [, branch, head] = match;
-  if ((await git(root, ["cat-file", "-t", head])).toString().trim() !== "commit") throw invalid(`${RULES_PATH}: origin HEAD is not a commit`);
+  if ((await readRulesGit(root, ["cat-file", "-t", head])).toString().trim() !== "commit") throw invalid(`${RULES_PATH}: origin HEAD is not a commit`);
   const result = await load(readFromTree(head, async tree => {
-    const output = (await git(root, ["ls-tree", "-z", tree])).toString();
+    const output = (await readRulesGit(root, ["ls-tree", "-z", tree])).toString();
     const entries = output ? output.slice(0, -1).split("\0").map(line => {
       const [, mode, type, sha, path] = /^(\d+) (\w+) ([a-f0-9]{40})\t([\s\S]+)$/.exec(line) ?? [];
       return { mode, type, sha, path };
     }) : [];
     if (output && !output.endsWith("\0") || !entries.every(validEntry)) throw invalid(`${RULES_PATH}: incomplete local tree evidence`);
     return entries;
-  }, (sha, limit) => git(root, ["cat-file", "blob", sha], limit)));
+  }, (sha, limit) => readRulesGit(root, ["cat-file", "blob", sha], limit)));
   const selected = result.skills.find(item => item.name === skill);
   if (skill !== undefined && !selected) throw invalid(`${RULES_PATH}: requested skill is not in the accepted catalog`);
   return { root: root.replaceAll("\\", "/"), source: { remote: "origin", branch, head, manifest: result.present ? RULES_PATH : null },

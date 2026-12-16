@@ -37,10 +37,10 @@ export function inspectUnassociatedActiveDelivery({ pull, files, base, head }) {
 }
 
 /** Load complete changed paths and immutable OpenSpec trees through the trusted GitHub reader. */
-export async function inspectUnassociatedPull(reader, pull) {
+export async function inspectUnassociatedPull(reader, pull, { files: knownFiles } = {}) {
   if (!reader || pull?.number < 1) throw archiveFailure("implementation-pr");
   const [files, base, head] = await Promise.all([
-    reader.pages(`/pulls/${pull.number}/files`, 3000),
+    knownFiles ?? reader.pages(`/pulls/${pull.number}/files`, 3000),
     snapshotOpenSpec(reader, pull.base?.sha),
     snapshotOpenSpec(reader, pull.head?.sha),
   ]);

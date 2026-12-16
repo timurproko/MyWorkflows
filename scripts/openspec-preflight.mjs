@@ -13,6 +13,7 @@ import { assertSingleChange, validatePinnedChange } from "./openspec-validation.
 import { gitOpenSpecSnapshot } from "./openspec-delivery-git.mjs";
 import { inspectUnassociatedActiveDelivery } from "./openspec-association-policy.mjs";
 import { inspectPlanningArtifacts, PLANNING_ARTIFACTS } from "./openspec-artifacts.mjs";
+import { assertSmallBatchPaths } from "./small-batch.mjs";
 
 const execute = promisify(execFile);
 const TOOL_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../node_modules/@fission-ai/openspec");
@@ -49,18 +50,23 @@ async function stage(entries, action) {
 }
 
 /** Read-only validation of the local worktree, including untracked plan files, against the default merge base. */
-export async function checkLocalOpenSpec(body, { cwd = process.cwd(), run = execute, toolRoot = TOOL_ROOT } = {}) {
+export async function checkLocalOpenSpec(body, { cwd = process.cwd(), run = execute, toolRoot = TOOL_ROOT, batch = false, batchTarget } = {}) {
   const implementation = parseImplementation(body);
   const root = (await run("git", ["rev-parse", "--show-toplevel"], { ...OPTIONS, cwd })).stdout.trim();
   const info = await lstat(join(root, "openspec")).catch(error => { if (error.code === "ENOENT") return null; throw error; });
-  const branch = (await run("gh", ["repo", "view", "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"], { ...OPTIONS, cwd: root })).stdout.trim();
-  if (!branch || branch.startsWith("-") || /[\s\x00]/.test(branch)) throw archiveFailure("delivery-target-identity");
-  const base = (await run("git", ["merge-base", "HEAD", `refs/remotes/origin/${branch}`], { ...OPTIONS, cwd: root })).stdout.trim();
+  let target = batchTarget;
+  if (!target) {
+    const branch = (await run("gh", ["repo", "view", "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"], { ...OPTIONS, cwd: root })).stdout.trim();
+    if (!branch || branch.startsWith("-") || /[\s\x00]/.test(branch)) throw archiveFailure("delivery-target-identity");
+    target = `refs/remotes/origin/${branch}`;
+  }
+  const base = (await run("git", ["merge-base", "HEAD", target], { ...OPTIONS, cwd: root })).stdout.trim();
   const tracked = (await run("git", ["diff", "--name-only", "--no-renames", "-z", base], { ...OPTIONS, cwd: root })).stdout;
   const staged = (await run("git", ["diff", "--cached", "--name-only", "--no-renames", "-z", base], { ...OPTIONS, cwd: root })).stdout;
   const untracked = (await run("git", ["ls-files", "--others", "--exclude-standard", "-z"], { ...OPTIONS, cwd: root })).stdout;
   // Include staged paths too: deleting a root from the worktree must not hide an index or committed plan.
   const paths = [...new Set(`${tracked}${staged}${untracked}`.split("\0").filter(Boolean))];
+  if (batch) assertSmallBatchPaths(paths);
   const ids = assertSingleChange(paths, implementation, { association: Boolean(implementation) });
   if (!implementation) {
     if (ids.length) {
@@ -100,7 +106,7 @@ export async function checkLocalOpenSpec(body, { cwd = process.cwd(), run = exec
 }
 
 /** Fetch a PR snapshot through the caller's gh credential; never validate a different local checkout for --pr. */
-export async function checkPullOpenSpec(body, number, { run = execute, cwd = process.cwd(), toolRoot = TOOL_ROOT } = {}) {
+export async function checkPullOpenSpec(body, number, { run = execute, cwd = process.cwd(), toolRoot = TOOL_ROOT, batch = false } = {}) {
   const repository = (await run("gh", ["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"], { ...OPTIONS, cwd })).stdout.trim();
   const reader = archiveReaderFromGet(repository, async path => {
     const response = await run("gh", ["api", path], { ...OPTIONS, cwd });
@@ -111,8 +117,9 @@ export async function checkPullOpenSpec(body, number, { run = execute, cwd = pro
   const implementation = parseImplementation(body);
   const files = await reader.pages(`/pulls/${number}/files`, 3000);
   if (files.length !== pull.changed_files) throw archiveFailure("association-diff-identity");
-  const ids = assertSingleChange(files.flatMap(file => [file.filename, ...(file.previous_filename ? [file.previous_filename] : [])]),
-    implementation, { association: Boolean(implementation) });
+  const paths = files.flatMap(file => [file.filename, ...(file.previous_filename ? [file.previous_filename] : [])]);
+  if (batch) assertSmallBatchPaths(paths);
+  const ids = assertSingleChange(paths, implementation, { association: Boolean(implementation) });
   if (!implementation && ids.length) {
     const association = inspectUnassociatedActiveDelivery({ pull, files,
       base: await snapshotOpenSpec(reader, pull.base.sha), head: await snapshotOpenSpec(reader, pull.head.sha) });

@@ -9,6 +9,8 @@ import { archiveFailure } from "./openspec-archive-policy.mjs";
 import { createArchivePublisher } from "./openspec-archive-publication.mjs";
 import { classifyFinalizationCandidate, reconcileFinalization } from "./openspec-finalization-publication.mjs";
 import { deliveryStatus, deliverySummary } from "./delivery-status.mjs";
+import { targetBranch } from "./delivery-target.mjs";
+import { inspectSmallBatchBody, isSmallBatchPull, requireBatchAncestry, validateSmallBatchScope } from "./small-batch.mjs";
 
 const TRUSTED_EVENTS = ["pull_request_target", "workflow_dispatch"];
 
@@ -52,13 +54,24 @@ export async function main(args = process.argv.slice(2), environment = process.e
   let result;
   if (dryRun) {
     const pull = await reader.get(`${reader.prefix}/pulls/${number}`);
-    const classified = classifyFinalizationCandidate(pull, repository);
-    if (classified.skip === "unassociated") {
-      const association = await inspectUnassociatedPull(reader, pull);
-      if (association.blocked) throw archiveFailure(association.reason, association.changes.join(","));
+    if (pull.state === "open" && await isSmallBatchPull(reader, pull)) {
+      const body = inspectSmallBatchBody(pull.body ?? "", { final: !pull.draft });
+      if (!body.ok) throw archiveFailure(body.reason.slice("draft-".length));
+      await validateSmallBatchScope(reader, pull);
+      if (body.batch === "accumulating") result = { disposition: "skipped", reason: "batch-accumulating", head: pull.head.sha };
+      else if (pull.draft) {
+        await requireBatchAncestry(reader, pull, targetBranch());
+        result = { disposition: "would-reconcile", head: pull.head.sha };
+      } else result = { disposition: "skipped", reason: "unassociated", head: pull.head.sha };
+    } else {
+      const classified = classifyFinalizationCandidate(pull, repository);
+      if (classified.skip === "unassociated") {
+        const association = await inspectUnassociatedPull(reader, pull);
+        if (association.blocked) throw archiveFailure(association.reason, association.changes.join(","));
+      }
+      result = classified.skip ? { disposition: "skipped", reason: classified.skip, head: pull.head?.sha ?? null }
+        : { disposition: "would-reconcile", head: pull.head.sha, change: classified.implementation.change };
     }
-    result = classified.skip ? { disposition: "skipped", reason: classified.skip, head: pull.head?.sha ?? null }
-      : { disposition: "would-reconcile", head: pull.head.sha, change: classified.implementation.change };
   } else {
     const publisher = await createArchivePublisher({ repository, appId: environment.DELIVERY_BOT_APP_ID,
       privateKey: environment.DELIVERY_BOT_PRIVATE_KEY, deadline });

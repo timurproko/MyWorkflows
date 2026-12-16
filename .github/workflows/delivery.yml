@@ -84,7 +84,7 @@ jobs:
           node scripts/publish-openspec-finalization.mjs "${args[@]}"
 
   check:
-    # Drafts check reserved live markers too; a clean draft waits successfully without deliverability certification.
+    # Drafts check reserved live markers, changed repository policy and batch state. Waiting never certifies deliverability.
     name: Delivery check
     needs: finalize
     # Status functions are essential: failed/skipped finalization must not skip the required gate.

@@ -125,7 +125,41 @@ out-of-scope dependencies instead of editing them. The ban on published markers 
 - Scratch files (PR bodies, logs, patches) go in the worktree's ignored `.artifacts/`, never the system temp
   folder, the home folder or another checkout.
 - Continue an existing task in its existing worktree, branch and PR. One concern per pull request; unrelated
-  changes and non-blocking follow-ups belong in separate work.
+  changes and non-blocking follow-ups belong in separate work, except for the opted-in small-change batch below.
+
+## Small-change batch
+
+**`smallChanges` defaults to `separate`.** With accepted `batch`, use one cumulative PR for independent small
+fixes that need no plan. One change, one commit. Larger work, new behavior, active OpenSpec work, policy or
+managed-instruction adoption, and explicitly separate requests use their own PRs. Live work never rides a batch.
+
+- Find the one open same-repository batch into the default branch by the reserved branch name
+  `chore/small-batch-<YYYYMMDD>-<n>` (UTC, positive sequence), not by title or label. With none, create a new
+  named managed worktree from the default branch; open the draft with the first small change and title
+  `chore(delivery): batch small changes (<YYYYMMDD>-<n>)`. Use a new ID after closure; check for existing branches
+  and closed PRs so neither a retired ID nor an orphan is reused. Resume the same worktree. On another machine
+  use `delivery start <verified-batch-branch> --base <verified-batch-branch>` to start from the verified remote topic,
+  then confirm it is on the expected branch and published head before editing. If multiple batches exist, branch/body
+  state is unknown, or the branch is dirty, orphaned or divergent, stop and report instead of overwriting or opening another.
+- Serialize appenders: one worker owns the batch worktree and PR body at a time; don't assume that no Git lock
+  means no worker. Keep the cumulative Proposal and prior outcomes. For an existing draft with no Acceptance, add
+  one unchecked Implementation outcome before work. For a new batch, prepare that body before work and use it to
+  open the PR once its first commit is published. Make one scoped commit with the item and its tests; run targeted
+  tests and `delivery check-body --body-file <path>`. Verify the expected remote head, body, open/draft state, target,
+  and ownership before updating. Push without force, check that only your expected head/body is current, then tick
+  just your item and report its commit and PR head. Reconcile a partial write or changed snapshot before continuing.
+- Until the person explicitly says **seal**, leave out `## Acceptance` and `## Automation` entirely; never add a
+  placeholder checkbox or keep a completed item unticked. Even with all items checked, the batch stays draft.
+  CI runs as usual per push. Review can cover the item delta or the complete current head; an older approval is not
+  evidence of coverage for a new item. A waiting Delivery check on an accumulating draft is not Ready or a
+  deliverability pass, and demoting it to an ordinary non-draft is not a way to make it mergeable.
+- On the person's **seal** request, stop appending. Finish all existing items, prepare the normal 1–10 Acceptance
+  bullets, and run `delivery check-body --body-file <path> --final` on the exact final head before publishing the
+  body. If plain promotion requires integration of a newer default head, ask for a deliberate non-rewriting branch
+  update and recheck the resulting head. The bot alone promotes; final review and required CI use the exact head;
+  the maintainer alone merges. Do not start another batch or append to a sealed one while it is open. Wait for
+  closure or get separate-PR direction. Standard cleanup retires the branch. Drain or close a batch before removing
+  the opt-in. No new settings or permissions are needed.
 
 ## OpenSpec: use the shared pin
 
@@ -244,8 +278,8 @@ of its replacement. A still-current ready head without valid archived artifacts 
 Details: `docs/delivery-status.md` in MyWorkflows.
 
 A PR that links no change follows the same flow with the Automation section left out: the bot marks it ready
-when every outcome is ticked and the body is valid, and there is nothing to finalize. No review-approval dispatch
-or caller migration is needed.
+when every outcome is ticked and the body is valid, and there is nothing to finalize. The opted-in small-change
+batch also waits for its explicit seal and valid Acceptance. No review-approval dispatch or caller migration is needed.
 
 ## 5. CI and handoff
 

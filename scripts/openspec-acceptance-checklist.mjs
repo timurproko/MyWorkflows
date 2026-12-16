@@ -140,7 +140,7 @@ export function assertImplementationOnlyProgress(items) {
   }
 }
 
-function assertVersion3BodyLayout(body, { allowLegacyPhaseLine = false, linked = true } = {}) {
+function assertVersion3BodyLayout(body, { allowLegacyPhaseLine = false, linked = true, acceptance = true } = {}) {
   const lines = normalizedBody(body).split("\n");
   const firstLine = lines.find(line => line.trim());
   const legacyPhaseLine = ["> Phase: Implementation", "> Phase: Acceptance"].includes(firstLine);
@@ -165,7 +165,7 @@ function assertVersion3BodyLayout(body, { allowLegacyPhaseLine = false, linked =
     const heading = /^## (\S.*)$/.exec(line);
     if (heading) headings.push({ name: heading[1], index });
   }
-  if (JSON.stringify(headings.map(({ name }) => name)) !== JSON.stringify(["Proposal", "Implementation", "Acceptance", ...(linked ? ["Automation"] : [])])) {
+  if (JSON.stringify(headings.map(({ name }) => name)) !== JSON.stringify(["Proposal", "Implementation", ...(acceptance ? ["Acceptance"] : []), ...(linked ? ["Automation"] : [])])) {
     throw archiveFailure("acceptance-layout-sections");
   }
   const proposalLines = lines.slice(headings[0].index + 1, headings[1].index).filter(line => line.trim());
@@ -188,6 +188,21 @@ export function parsePlainAcceptanceScenarios(body) {
   assertVersion3BodyLayout(body, { linked: false });
   parseImplementationProgress(body, { requireComplete: true });
   return parseAcceptanceSection(body, "Acceptance");
+}
+
+/** Batch sections have no hidden marks: only the visible addition of valid Acceptance seals a batch. */
+export function parseSmallBatchSections(body) {
+  const lines = normalizedBody(body).split("\n");
+  if (lines[0] !== "## Proposal" || lines.some(line => /<!--|-->|^\s*(?:<|`{3,}|~{3,})/.test(line))) {
+    throw archiveFailure("acceptance-layout-sections");
+  }
+  const sealed = lines.includes("## Acceptance");
+  assertVersion3BodyLayout(body, { linked: false, acceptance: sealed });
+  const progress = parseImplementationProgress(body, { requireComplete: sealed });
+  if (progress.format !== "checklist") throw archiveFailure("implementation-progress-legacy-draft");
+  assertImplementationOnlyProgress(progress.items);
+  if (sealed) parseAcceptanceSection(body, "Acceptance");
+  return sealed ? "sealed" : "accumulating";
 }
 
 export function parseImplementationAcceptanceScenarios(body, version, { allowLegacyVersion3Phase = false } = {}) {

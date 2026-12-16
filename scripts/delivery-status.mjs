@@ -5,6 +5,7 @@ const WAITING = new Map([
   ["legacy-version-1", "Legacy version-1 delivery is outside automatic version-3 finalization; nothing changed."],
   ["legacy-version-2", "Legacy version-2 delivery is outside automatic version-3 finalization; nothing changed."],
   ["draft", "PR stays draft: not a candidate for this inspection; nothing changed."],
+  ["batch-accumulating", "PR stays draft: batch is accumulating; wait for the maintainer to request a seal. No promotion or writes."],
   ["draft-ineligible-identity", "PR stays draft: fork or non-target candidate is outside App promotion; nothing changed."],
   ...["draft-head-changed", "draft-changed-before-ready", "draft-target-changed"].map(reason =>
     [reason, "PR stays draft: snapshot changed during inspection; awaiting the next delivery event."]),
@@ -30,6 +31,9 @@ repair("acceptance-checklist-missing acceptance-checklist-duplicate-section acce
   "Repair Acceptance to one section of 1–10 distinct plain delivered-behavior bullets and run delivery check-body.");
 repair("acceptance-layout-phase acceptance-layout-sections acceptance-layout-proposal acceptance-layout-automation acceptance-version",
   "Restore the shared Proposal/Implementation/Acceptance/Automation body format and run delivery check-body.");
+repair("batch-unsealed", "Keep an accumulating batch draft. Only on the maintainer's seal request, complete all outcomes and add valid Acceptance.");
+repair("batch-identity", "Use one verified same-repository batch branch into the repository's default target.");
+repair("batch-policy-path batch-openspec", "Move repository policy, managed instructions or active OpenSpec work into a separate delivery PR.");
 repair("missing-implementation-association", "Link the carried OpenSpec change in Automation before promotion.");
 repair("delivery-change-count delivery-change-association",
   "Carry exactly one active OpenSpec change matching Automation; split multiple active changes into separate PRs. Historical archive edits do not count or require Automation.");
