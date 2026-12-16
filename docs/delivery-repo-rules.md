@@ -43,8 +43,17 @@ but their prose cannot change delivery rules.
 
 `delivery instructions` diagnoses candidate files in the local checkout. `delivery instructions --apply` refreshes only
 `AGENTS.md` and `CLAUDE.md`; it leaves `.delivery` untouched. The required **Delivery check** validates changed policy and
-catalog paths, including both sides of renames, against the immutable PR head, even for draft PRs. Removing a referenced
-skill without removing its catalog entry fails. A proposed manifest cannot grant the PR that adds it an exception.
+catalog paths, including both sides of renames, against the immutable PR head **and** GitHub's prospective merge
+with the live target, even for draft PRs. The prospective commit must have the observed target and exact PR head
+as parents. A target that moves during inspection, a stale merge ref, or missing evidence blocks validation.
+Removing a referenced skill without removing its catalog entry fails, including when a different PR started
+referencing that skill after this branch forked. A proposed manifest cannot grant its own PR an exception.
+
+Do not arm auto-merge for policy/catalog PRs. Serialize their merges with other target updates and run
+`delivery check-body --pr <number> --final` immediately before merging. It repeats the prospective-tree check
+instead of relying on an older green check on the same head. GitHub's non-strict merge API does not atomically pin
+the target at merge time; this guard relies on serialization, not on check status alone. If evidence moves during
+inspection, do not merge on the old check. No protection settings are changed.
 
 ## Using the policy points
 

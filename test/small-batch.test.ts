@@ -11,6 +11,7 @@ import { isSmallBatchBranch, isSmallBatchPull } from "../scripts/small-batch.mjs
 
 const repository = "owner/repo", prefix = `/repos/${repository}`;
 const head = "a".repeat(40), base = "b".repeat(40), layer = "c".repeat(40), manifest = "d".repeat(40);
+const merge = "e".repeat(40), mergeTree = "f".repeat(40);
 const branch = "chore/small-batch-20261216-1", target = "trunk";
 const accumulating = "## Proposal\n\nCollect independent small fixes.\n\n## Implementation\n\n- [x] Preserve terminal colors in the diagnostics output.\n";
 const appended = `${accumulating}- [ ] Preserve the fallback icon on the summary screen.\n`;
@@ -33,7 +34,10 @@ function fixture({ opted = true, body = accumulating, draft = true, updated = fa
     [`${prefix}/git/blobs/${manifest}`]: { sha: manifest, encoding: "base64", size: bytes.length, content: bytes.toString("base64") },
     [`${prefix}/git/trees/${head}`]: tree(head),
     [`${prefix}/git/trees/${head}?recursive=1`]: tree(head), [`${prefix}/git/trees/${base}?recursive=1`]: tree(base),
-    [`${prefix}/git/ref/heads/${target}`]: { object: { sha: base } },
+    [`${prefix}/git/ref/heads/${target}`]: { ref: `refs/heads/${target}`, object: { sha: base, type: "commit" } },
+    [`${prefix}/git/ref/pull/5/merge`]: { ref: "refs/pull/5/merge", object: { sha: merge, type: "commit" } },
+    [`${prefix}/git/commits/${merge}`]: { sha: merge, parents: [{ sha: base }, { sha: head }], tree: { sha: mergeTree } },
+    [`${prefix}/git/trees/${mergeTree}`]: tree(mergeTree),
     [`${prefix}/compare/${base}...${head}?per_page=100&page=1`]: {
       base_commit: { sha: base }, merge_base_commit: { sha: base }, status: "ahead", total_commits: 1, commits: [{ sha: head }],
     },
@@ -152,6 +156,8 @@ describe("cumulative small-change delivery", () => {
   it("documents the append sequence, seal authority and exact-head review", async () => {
     const skill = await readFile(new URL("../skills/change-delivery/SKILL.md", import.meta.url), "utf8");
     const section = skill.split("## Small-change batch\n")[1]?.split("## OpenSpec:")[0].replace(/\s+/g, " ");
+    expect(skill.replace(/\s+/g, " ")).toContain("Exception: in an accumulating batch, append each eligible small item as one new outcome without a plan");
+    expect(skill.replace(/\s+/g, " ")).toContain("For an accumulating batch, skip this ordinary finish sequence: tick actual work as it lands, keep the PR draft without `## Acceptance`");
     for (const phrase of ["`smallChanges` defaults to `separate`", "One change, one commit", "one worker owns the batch worktree and PR body at a time",
       "Until the person explicitly says **seal**", "leave out `## Acceptance` and `## Automation`", "Even with all items checked, the batch stays draft",
       "The bot alone promotes", "final review and required CI use the exact head", "Do not start another batch or append to a sealed one while it is open"]) {

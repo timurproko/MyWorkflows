@@ -14,6 +14,7 @@ import { gitOpenSpecSnapshot } from "./openspec-delivery-git.mjs";
 import { inspectUnassociatedActiveDelivery } from "./openspec-association-policy.mjs";
 import { inspectPlanningArtifacts, PLANNING_ARTIFACTS } from "./openspec-artifacts.mjs";
 import { assertSmallBatchPaths } from "./small-batch.mjs";
+import { touchesRepositoryRules, validateRulesMerge } from "./repository-rules.mjs";
 
 const execute = promisify(execFile);
 const TOOL_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../node_modules/@fission-ai/openspec");
@@ -66,7 +67,11 @@ export async function checkLocalOpenSpec(body, { cwd = process.cwd(), run = exec
   const untracked = (await run("git", ["ls-files", "--others", "--exclude-standard", "-z"], { ...OPTIONS, cwd: root })).stdout;
   // Include staged paths too: deleting a root from the worktree must not hide an index or committed plan.
   const paths = [...new Set(`${tracked}${staged}${untracked}`.split("\0").filter(Boolean))];
-  if (batch) assertSmallBatchPaths(paths);
+  if (batch) {
+    // Sealing publishes HEAD, not the index or worktree. A local restoration cannot hide committed paths.
+    const committed = (await run("git", ["diff", "--name-only", "--no-renames", "-z", base, "HEAD", "--"], { ...OPTIONS, cwd: root })).stdout;
+    assertSmallBatchPaths([...paths, ...committed.split("\0").filter(Boolean)]);
+  }
   const ids = assertSingleChange(paths, implementation, { association: Boolean(implementation) });
   if (!implementation) {
     if (ids.length) {
@@ -116,7 +121,11 @@ export async function checkPullOpenSpec(body, number, { run = execute, cwd = pro
   if (pull.body !== body || pull.number !== Number(number)) throw archiveFailure("event-drift");
   const implementation = parseImplementation(body);
   const files = await reader.pages(`/pulls/${number}/files`, 3000);
-  if (files.length !== pull.changed_files) throw archiveFailure("association-diff-identity");
+  if (files.length !== pull.changed_files || files.some(file => typeof file?.filename !== "string"
+    || (file.status === "renamed" || file.previous_filename !== undefined) && typeof file.previous_filename !== "string")) {
+    throw archiveFailure("association-diff-identity");
+  }
+  const policyChange = touchesRepositoryRules(files);
   const paths = files.flatMap(file => [file.filename, ...(file.previous_filename ? [file.previous_filename] : [])]);
   if (batch) assertSmallBatchPaths(paths);
   const ids = assertSingleChange(paths, implementation, { association: Boolean(implementation) });
@@ -137,6 +146,11 @@ export async function checkPullOpenSpec(body, number, { run = execute, cwd = pro
       await validatePinnedChange(tool, root, implementation.change);
     });
   }
+  if (policyChange) await validateRulesMerge(reader, pull);
   const current = await reader.get(`${reader.prefix}/pulls/${number}`);
-  if (current.head?.sha !== pull.head?.sha || current.base?.sha !== pull.base?.sha || current.body !== body) throw archiveFailure("event-drift");
+  if (current.head?.sha !== pull.head?.sha || current.base?.sha !== pull.base?.sha || current.body !== body || (policyChange
+    && (current.number !== pull.number || current.state !== pull.state || current.draft !== pull.draft || Boolean(current.auto_merge) !== Boolean(pull.auto_merge)
+      || current.base?.ref !== pull.base?.ref || current.base?.repo?.full_name !== pull.base?.repo?.full_name || current.head?.ref !== pull.head?.ref))) {
+    throw archiveFailure("event-drift");
+  }
 }

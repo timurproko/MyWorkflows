@@ -1,7 +1,7 @@
 import { lstat, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { inspectCheckoutRules, inspectRulesSnapshot, isRepositoryRulesPath, RULES_PATH } from "./repository-rules.mjs";
+import { inspectCheckoutRules, RULES_PATH, touchesRepositoryRules, validateRulesMerge } from "./repository-rules.mjs";
 
 const TEMPLATE = resolve(dirname(fileURLToPath(import.meta.url)), "..", "templates", "AGENTS.md");
 const ENTRY = "AGENTS.md";
@@ -58,11 +58,11 @@ export async function inspectRepositoryInstructions(reader, pull, { template, ru
     || (file.status === "renamed" || file.previous_filename !== undefined) && typeof file.previous_filename !== "string")) {
     return `${RULES_PATH}: incomplete changed-file evidence`;
   }
-  if (files.some(file => isRepositoryRulesPath(file.filename) || isRepositoryRulesPath(file.previous_filename))) {
-    try { await inspectRulesSnapshot(reader, pull.head?.sha); }
+  if (touchesRepositoryRules(files)) {
+    try { await validateRulesMerge(reader, pull); }
     catch (error) {
       if (error?.archiveCode === "repository-rules") return error.archiveDetail;
-      if (error?.archiveCode) return `${RULES_PATH}: unable to validate the candidate snapshot (${error.archiveCode})`;
+      if (error?.archiveCode) return `${RULES_PATH}: unable to validate the prospective policy merge (${error.archiveCode})`;
       throw error;
     }
   }

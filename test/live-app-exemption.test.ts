@@ -17,7 +17,10 @@ describe("general live-folder guidance", () => {
   it("keeps exact request and receipt checks with opt-in app defaults only", () => {
     expect(skill.match(/^## Live folders$/gm)).toHaveLength(1);
     expect(section).not.toMatch(/xrb-panel|xrb-workspace|app\.json|projects\//i);
+    contains(skill, ["withhold only repo-granted app inference, live commits and batching",
+      "An explicit live-folder request still uses the shared Live folders flow and its receipt checks"]);
     contains(section, ["Before `delivery start`", "brief explicitly says **live**", "names one exact folder",
+      "an unavailable policy does not cancel that explicit authorization or waive any receipt checks",
       "A found marker alone grants nothing", "default 8 hours, maximum 24", "Expiry ends permission immediately",
       "`live.defaultFolders` (default `[]`)", "`delivery live app <app> --json`", "single `matched` result",
       "`delivery live on <folder> --for 8h`", "Reuse an active receipt without renewing", "An explicit request for normal delivery wins",

@@ -10,7 +10,8 @@ is involved.
 By default, the person's brief must say **live**, name the exact folder of the primary checkout and carry any
 exclusions or server restrictions. In a repository with `live.defaultFolders`, a request to work on a single app
 also authorizes that exact folder if `delivery live app <app> --json` resolves it unambiguously. The app command
-reads accepted policy and checks the existing primary folder; it does not write or renew anything. Never activate
+reads accepted policy and checks the existing primary folder; it does not write or renew anything. If that policy
+is unavailable, explicit live-folder requests still use the same receipt checks and shared no-commit default. Never activate
 or reuse a marker on its own authority or just because normal delivery is inconvenient. For example:
 
 > Work live in `apps/example` in the primary checkout at the supplied absolute repository path. The coordinator

@@ -25,6 +25,16 @@ async function fixture() {
 }
 
 describe("delivery live CLI", () => {
+  it("withholds app inference without an origin while explicit live still activates and checks its receipt", async () => {
+    const { invoke } = await fixture();
+    const inferred = await invoke("app", "demo");
+    expect(inferred.code).toBe(2);
+    expect(JSON.parse(inferred.stdout)).toMatchObject({ ok: false, error: expect.stringContaining("ls-remote") });
+    expect(JSON.parse((await invoke("status", "demo")).stdout).folders[0].state).toBe("off");
+    expect(JSON.parse((await invoke("on", "demo", "--for", "8h")).stdout).folders[0].state).toBe("active");
+    expect(JSON.parse((await invoke("status", "demo")).stdout).folders[0].state).toBe("active");
+  });
+
   it("enables once for successive workers, reports expiry without tokens, and revokes idempotently", async () => {
     const { root, invoke } = await fixture();
     const on = await invoke("on", "demo");

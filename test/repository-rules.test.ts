@@ -4,28 +4,36 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { checkDelivery } from "../scripts/delivery-check.mjs";
-import { inspectCheckoutRules, inspectRulesSnapshot, parseRepositoryRules, readAcceptedRepositoryRules } from "../scripts/repository-rules.mjs";
+import { inspectCheckoutRules, inspectRulesSnapshot, parseRepositoryRules, readAcceptedRepositoryRules, validateRulesMerge } from "../scripts/repository-rules.mjs";
+import { checkPullOpenSpec } from "../scripts/openspec-preflight.mjs";
 import { inspectRepositoryInstructions } from "../scripts/repository-instructions.mjs";
 
 const roots: string[] = [];
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { force: true, recursive: true }); });
 const bytes = (value: string | object) => Buffer.from(typeof value === "string" ? value : JSON.stringify(value));
-const prefix = "/repos/owner/repo";
+const repository = "owner/repo";
+const prefix = `/repos/${repository}`;
+const target = "0".repeat(39) + "1", merged = "0".repeat(39) + "2", mergedTree = "0".repeat(39) + "3";
 const head = "a".repeat(40), layer = "b".repeat(40), blob = "c".repeat(40), skills = "d".repeat(40), skill = "e".repeat(40);
 const entry = (path: string, sha: string, type = "tree", mode = type === "tree" ? "040000" : "100644") => ({ path, sha, type, mode });
-const pull = { state: "open", draft: true, number: 5, head: { sha: head }, body: "" };
+const pull = { state: "open", draft: true, number: 5, head: { sha: head }, base: { ref: "trunk", sha: target, repo: { full_name: repository } }, body: "" };
+const apiRef = (ref: string, sha: string) => ({ ref: `refs/${ref}`, object: { sha, type: "commit" } });
 const tree = (sha: string, ...entries: ReturnType<typeof entry>[]) => ({ sha, tree: entries, truncated: false });
 function remote(text: string | object, files = [{ filename: ".delivery/repo.json" }]) {
   const content = bytes(text);
   const routes: Record<string, unknown> = {
     [`${prefix}/pulls/5`]: pull,
+    [`${prefix}/git/ref/heads/trunk`]: apiRef("heads/trunk", target),
+    [`${prefix}/git/ref/pull/5/merge`]: apiRef("pull/5/merge", merged),
+    [`${prefix}/git/commits/${merged}`]: { sha: merged, parents: [{ sha: target }, { sha: head }], tree: { sha: mergedTree } },
+    [`${prefix}/git/trees/${mergedTree}`]: tree(mergedTree, entry(".delivery", layer)),
     [`${prefix}/git/trees/${head}`]: tree(head, entry(".delivery", layer)),
     [`${prefix}/git/trees/${layer}`]: tree(layer, entry("repo.json", blob, "blob"), entry("skills", skills)),
     [`${prefix}/git/trees/${skills}`]: tree(skills, entry("local", skill)),
     [`${prefix}/git/trees/${skill}`]: tree(skill),
     [`${prefix}/git/blobs/${blob}`]: { sha: blob, encoding: "base64", size: content.length, content: content.toString("base64") },
   };
-  const reader = { prefix, get: vi.fn(async (path: string) => {
+  const reader = { repository, prefix, get: vi.fn(async (path: string) => {
     if (!(path in routes)) throw new Error(`unexpected route ${path}`);
     return routes[path];
   }), pages: vi.fn(async () => files) };
@@ -72,8 +80,93 @@ describe("repository policy schema and snapshots", () => {
     expect(reader.get).toHaveBeenCalledWith(`${prefix}/git/trees/${head}`);
     const removed = remote({ version: 1 }, [{ filename: ".delivery/repo.json", status: "removed" }] as any);
     removed.routes[`${prefix}/git/trees/${head}`] = tree(head);
+    removed.routes[`${prefix}/git/trees/${mergedTree}`] = tree(mergedTree);
     await expect(inspectRepositoryInstructions(removed.reader, pull, { rulesOnly: true })).resolves.toBeNull();
   });
+
+  it("refuses stale prospective parentage, armed auto-merge and a target that moves during inspection", async () => {
+    const stale = remote({ version: 1 });
+    stale.routes[`${prefix}/git/ref/heads/trunk`] = apiRef("heads/trunk", "f".repeat(40));
+    await expect(validateRulesMerge(stale.reader, pull)).rejects.toMatchObject({ archiveDetail: expect.stringContaining("stale or unproven prospective merge") });
+    const race = remote({ version: 1 });
+    const get = race.reader.get.getMockImplementation()!;
+    race.reader.get.mockImplementation(async route => {
+      if (route === `${prefix}/git/trees/${mergedTree}`) race.routes[`${prefix}/git/ref/heads/trunk`] = apiRef("heads/trunk", "f".repeat(40));
+      return get(route);
+    });
+    await expect(validateRulesMerge(race.reader, pull)).rejects.toMatchObject({ archiveDetail: expect.stringContaining("target changed during policy validation") });
+    await expect(validateRulesMerge(race.reader, { ...pull, auto_merge: {} })).rejects.toMatchObject({ archiveDetail: expect.stringContaining("turn off auto-merge") });
+  });
+
+  it("refuses the second clean Git merge when cataloging and deleting a skill in either order", async () => {
+    const root = await temporary(), file = ".delivery/skills/local/SKILL.md";
+    git(root, "init", "-b", "trunk");
+    git(root, "config", "user.name", "Fixture");
+    git(root, "config", "user.email", "fixture@example.test");
+    await mkdir(join(root, ".delivery", "skills", "local"), { recursive: true });
+    await writeFile(join(root, file), "Build instructions.\n");
+    git(root, "add", "--", file);
+    git(root, "commit", "-m", "seed unlisted project skill");
+    const original = git(root, "rev-parse", "HEAD");
+    git(root, "switch", "-c", "feature/catalog");
+    await writeFile(join(root, ".delivery", "repo.json"), bytes({ version: 1, skills: ["local"] }));
+    git(root, "add", "--", ".delivery/repo.json");
+    git(root, "commit", "-m", "catalog existing skill");
+    const add = git(root, "rev-parse", "HEAD");
+    git(root, "switch", "-c", "fix/delete", original);
+    git(root, "rm", "--", file);
+    git(root, "commit", "-m", "remove unlisted skill");
+    const remove = git(root, "rev-parse", "HEAD");
+
+    function mergeEvidence(topic: string, currentTarget: string) {
+      const files = topic === add ? [{ filename: ".delivery/repo.json", status: "added" }] : [{ filename: file, status: "removed" }];
+      // Git itself proves the merge is conflict-free, independently of the schema check. GitHub exposes the same parents/tree.
+      const treeSha = git(root, "merge-tree", "--write-tree", currentTarget, topic);
+      const mergeSha = git(root, "commit-tree", treeSha, "-p", currentTarget, "-p", topic, "-m", "prospective");
+      const pr = { ...pull, head: { sha: topic }, base: { ...pull.base, sha: original }, changed_files: files.length, body: "" };
+      const routes: Record<string, unknown> = {
+        [`${prefix}/pulls/5`]: pr,
+        [`${prefix}/git/ref/heads/trunk`]: apiRef("heads/trunk", currentTarget),
+        [`${prefix}/git/ref/pull/5/merge`]: apiRef("pull/5/merge", mergeSha),
+        [`${prefix}/git/commits/${mergeSha}`]: { sha: mergeSha, parents: [{ sha: currentTarget }, { sha: topic }], tree: { sha: treeSha } },
+      };
+      async function get(route: string): Promise<any> {
+        if (route in routes) return routes[route];
+        if (route.startsWith(`${prefix}/git/trees/`)) {
+          const object = route.split("/").at(-1)!;
+          const entries = git(root, "ls-tree", object);
+          return tree(git(root, "rev-parse", `${object}^{tree}`), ...entries.split("\n").filter(Boolean).map(line => {
+            const [, mode, type, sha, path] = /^(\d+) (\w+) ([a-f0-9]{40})\t(.*)$/.exec(line)!;
+            return entry(path, sha, type, mode);
+          }));
+        }
+        if (route.startsWith(`${prefix}/git/blobs/`)) {
+          const sha = route.split("/").at(-1)!;
+          const content = execFileSync("git", ["cat-file", "blob", sha], { cwd: root });
+          return { sha, size: content.length, encoding: "base64", content: content.toString("base64") };
+        }
+        if (route.startsWith(`${prefix}/pulls/5/files?`)) return files;
+        throw new Error(`unexpected route ${route}`);
+      }
+      const reader = { repository, prefix, get, pages: async () => files };
+      const run = async (command: string, args: string[]) => {
+        expect(command).toBe("gh");
+        return { stdout: args[0] === "repo" ? repository : JSON.stringify(await get(args[1])) };
+      };
+      return { pr, reader, run, mergeSha };
+    }
+
+    for (const [first, second] of [[add, remove], [remove, add]]) {
+      const initial = mergeEvidence(first, original);
+      await expect(inspectRepositoryInstructions(initial.reader, initial.pr, { rulesOnly: true })).resolves.toBeNull();
+      const subsequent = mergeEvidence(second, initial.mergeSha);
+      await expect(inspectRepositoryInstructions(subsequent.reader, subsequent.pr, { rulesOnly: true }))
+        .resolves.toContain("Prospective merge: .delivery/skills/local/SKILL.md: listed skill is missing");
+      await expect(checkPullOpenSpec("", "5", { run: subsequent.run })).rejects.toMatchObject({
+        archiveCode: "repository-rules", archiveDetail: expect.stringContaining("Prospective merge:"),
+      });
+    }
+  }, 30_000);
 
   it("does not trust an incomplete PR diff to establish unchanged policy", async () => {
     const { reader } = remote({ version: 1 }, [{ filename: "src/product.ts" }]);
@@ -177,6 +270,16 @@ describe("repository policy schema and snapshots", () => {
     await writeFile(path, "## Proposal\n\nCollect independent small fixes.\n\n## Implementation\n\n- [x] Preserve terminal colors in diagnostics output.\n");
     expect(JSON.parse(invoke("check-body", "--body-file", path))).toMatchObject({ ok: true, batch: "accumulating", complete: false });
     expect(() => invoke("check-body", "--body-file", path, "--final")).toThrow(expect.objectContaining({ stdout: expect.stringContaining("draft-batch-unsealed") }));
+    await writeFile(path, `${await readFile(path, "utf8")}\n## Acceptance\n\n- Diagnostics output retains its documented terminal colors.\n`);
+    await writeFile(join(repo, "product.txt"), "Actual batch work\n");
+    await writeFile(config, bytes({ version: 1, smallChanges: "separate" }));
+    git(repo, "add", "--", ".delivery/repo.json", "product.txt");
+    git(repo, "commit", "-m", "bad batch head");
+    await writeFile(config, accepted);
+    git(repo, "add", "--", ".delivery/repo.json");
+    expect(git(repo, "diff", "--cached", "--name-only", "trunk")).toBe("product.txt");
+    expect(git(repo, "diff", "--name-only", "trunk")).toBe("product.txt");
+    expect(() => invoke("check-body", "--body-file", path, "--final")).toThrow(expect.objectContaining({ stdout: expect.stringContaining("draft-batch-policy-path") }));
   }, 20_000);
 
   it("does not follow a redirected candidate directory", async () => {

@@ -25,9 +25,10 @@ One shared workflow. This skill defines the delivery rules and the policy points
 
 Run `delivery repo-rules --json` from the current repository. It identifies the Git root and reads the accepted
 manifest at the verified `origin` default-branch commit, not the current branch or dirty/untracked files. Do not
-inherit policy across checkouts or nested repositories. An absent manifest uses shared defaults. An invalid,
-changed, or unavailable snapshot grants no exception: report it and use ordinary delivery only if the task can
-safely proceed without the policy. Fetch the default commit outside live work if it is missing locally.
+inherit policy across checkouts or nested repositories. An absent manifest uses shared defaults. If policy is
+invalid, changed or unavailable (including a checkout without `origin`), report it and withhold only repo-granted
+app inference, live commits and batching. An explicit live-folder request still uses the shared Live folders flow
+and its receipt checks; otherwise use ordinary delivery where safe. Fetch a missing default commit outside live work.
 
 Precedence: **shared defaults → validated named repository overrides → the person's explicit instruction in this
 session**. For example, respect a request for no commits, no default live folder, or a separate PR. Scope checks,
@@ -64,8 +65,9 @@ branch. Implementation approval is not merge permission.
 
 ## Live folders
 
-Before `delivery start`, resolve repository policy and check whether the current brief explicitly says **live**
-and names one exact folder in its primary checkout. Only the person's request (direct or relayed) authorizes live
+Before `delivery start`, check whether the current brief explicitly says **live** and names one exact folder in
+its primary checkout. Attempt to resolve repo policy, but an unavailable policy does not cancel that explicit
+authorization or waive any receipt checks. Only the person's request (direct or relayed) authorizes live
 work, including the app shorthand below when enabled. `delivery live on <folder> [--for 8h]` creates an ignored
 `.delivery-live` marker and matching receipt; default 8 hours, maximum 24. First inspect `delivery live status
 <folder> --json`. For an authorized new request, enable only when `off` (no marker or receipt), then recheck.
@@ -248,12 +250,17 @@ then tick that outcome in the PR body (`[ ]` to `[x]`, nothing else) before star
 - A tick means the code and tests are written. CI, broad test runs and manual validation never delay it; a later
   defect is fixed in a new commit. Never save ticks for handoff, and never tick unfinished work.
 - Adding, removing, reordering or rewording an outcome is a scope change: get approval and update the plan first.
+  Exception: in an accumulating batch, append each eligible small item as one new outcome without a plan; leave
+  prior outcomes intact and tick each completed item, even if it is the last open item.
 - Build: make the change, run only the tests for what you touched, and push. No full local test suite;
   CI runs the integration suite. List the targeted commands and results in the report.
 
 ## 4. Finish
 
-Before ticking the **last** outcome:
+For an accumulating batch, skip this ordinary finish sequence: tick actual work as it lands, keep the PR draft
+without `## Acceptance`, and use the batch seal procedure only when the person explicitly says **seal**.
+
+For all other PRs, before ticking the **last** outcome:
 
 1. Finish all tasks; state each known gap and what happens to it.
 2. Add `## Acceptance` before `## Automation`: one to ten plain bullets (not checkboxes) saying what now holds,
@@ -433,7 +440,7 @@ See `docs/delivery-labels.md` in MyWorkflows for the complete manifest/API, tran
 
 ## 6. Merge
 
-The maintainer merges, or arms auto-merge. An agent merges only when the maintainer explicitly asks, in the
+The maintainer merges, or arms auto-merge except for repository policy/catalog changes. An agent merges only when the maintainer explicitly asks, in the
 current conversation, to merge one identified PR. That request is one-shot: it is not remembered, and green CI
 or an earlier approval is not a request.
 
@@ -451,7 +458,13 @@ never silently authorizes branch rewrites. Adopters tracking main receive shared
 separately managed. Pinned adopters update the reusable workflow reference and matching tools_ref together.
 
 Immediately before merging, re-read the PR and require: open, not draft, into the default branch, mergeable,
-every required check successful on the current head, and that head finalized if it links a change. Then:
+every required check successful on the current head, and that head finalized if it links a change. For a PR
+changing `.delivery/repo.json` or its skill catalog (including removals/renames), serialize maintainer merges and
+keep auto-merge off. Run `delivery check-body --pr <number> --final` immediately before the merge; it validates
+GitHub's prospective tree with that exact head and the live target as parents. An older green check is not enough.
+If the head, target or merge evidence moves or is unavailable, stop and recheck with fresh authorization rather than
+merging against stale evidence. The read and merge are not atomic on non-strict GitHub protection; do not allow
+another merge or target update to run concurrently with this policy merge. Then:
 
 ```bash
 gh pr merge <pr> --squash --match-head-commit <exact-head-sha>

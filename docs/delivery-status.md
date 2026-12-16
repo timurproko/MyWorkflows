@@ -72,7 +72,7 @@ A required-check success for a deliverable candidate still means that exact head
 | Refusal | One-line fix |
 | --- | --- |
 | Committed live marker | Remove `.delivery-live` from publication and introduced commits with explicit permission for any history repair. |
-| Invalid repository rules or catalog | Run `delivery instructions`, then repair the named path or schema key without editing the managed template. |
+| Invalid repository rules or catalog | Run `delivery instructions`, then repair the named path or schema key without editing the managed template. If the prospective merge is stale or unproven, refresh the evidence and re-run `delivery check-body --pr <number> --final` before merging. |
 | Unsealed or out-of-scope batch | Keep accumulating work draft until the person says seal. Move policy, instruction or active OpenSpec changes into a separate PR. |
 | Missing/unpublished planning files | Restore the named files, stage the entire change directory including metadata, and run `delivery check-body`. |
 | Missing ready archive artifact | Restore the named artifact and rerun trusted finalization; do not remove the archive guard. |

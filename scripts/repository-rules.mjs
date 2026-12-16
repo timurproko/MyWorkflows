@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { managedGitEnvironment } from "./git-environment.mjs";
 import { archiveFailure, SHA } from "./openspec-archive-policy.mjs";
+import { targetBranch } from "./delivery-target.mjs";
 
 export const RULES_PATH = ".delivery/repo.json";
 const SKILLS = ".delivery/skills";
@@ -143,11 +144,54 @@ function validEntry(entry) {
     && ["blob", "tree", "commit"].includes(entry.type) && /^(?:040000|100644|100755|120000|160000)$/.test(entry.mode ?? "");
 }
 
-export async function inspectRulesSnapshot(reader, head) {
+export const touchesRepositoryRules = files => files.some(file => isRepositoryRulesPath(file.filename) || isRepositoryRulesPath(file.previous_filename));
+
+/** Validate both the proposed input and GitHub's exact prospective merge into the live target, never a cached base SHA. */
+export async function validateRulesMerge(reader, pull) {
+  if (!Number.isSafeInteger(pull.number) || pull.number < 1 || pull.state !== "open" || !SHA.test(pull.head?.sha ?? "")
+    || pull.base?.repo?.full_name !== reader.repository) throw invalid(`${RULES_PATH}: open pull request or target identity unavailable`);
+  if (pull.auto_merge) throw invalid(`${RULES_PATH}: turn off auto-merge and recheck policy immediately before a serialized merge`);
+  let branch;
+  try { branch = targetBranch({ DELIVERY_BASE_BRANCH: pull.base.ref }); }
+  catch { throw invalid(`${RULES_PATH}: invalid target branch identity`); }
+  const head = pull.head.sha;
+  await inspectRulesSnapshot(reader, head);
+  const targetRoute = `${reader.prefix}/git/ref/heads/${branch}`;
+  const mergeRoute = `${reader.prefix}/git/ref/pull/${pull.number}/merge`;
+  async function readRef(route, ref) {
+    const value = await reader.get(route);
+    if (value?.ref !== ref || value.object?.type !== "commit" || !SHA.test(value.object.sha ?? "")) {
+      throw invalid(`${RULES_PATH}: invalid target or prospective merge ref evidence`);
+    }
+    return value.object.sha;
+  }
+  const currentTarget = () => readRef(targetRoute, `refs/heads/${branch}`);
+  const target = await currentTarget();
+  let merged;
+  try { merged = await readRef(mergeRoute, `refs/pull/${pull.number}/merge`); }
+  catch (error) {
+    if (error?.archiveCode === "github-not-found") throw invalid(`${RULES_PATH}: GitHub has no prospective merge; resolve conflicts or recheck after it updates`);
+    throw error;
+  }
+  const commit = await reader.get(`${reader.prefix}/git/commits/${merged}`);
+  if (commit?.sha !== merged || !Array.isArray(commit.parents) || commit.parents.length !== 2
+    || commit.parents[0]?.sha !== target || commit.parents[1]?.sha !== head || !SHA.test(commit.tree?.sha ?? "")) {
+    throw invalid(`${RULES_PATH}: stale or unproven prospective merge; recheck against the current target and PR head`);
+  }
+  // Use the tree from the verified merge commit, not mutable contents at the branch/ref name.
+  try { await inspectRulesSnapshot(reader, commit.tree.sha, { rootIsTree: true }); }
+  catch (error) {
+    if (error?.archiveCode === "repository-rules") throw invalid(`Prospective merge: ${error.archiveDetail}`);
+    throw error;
+  }
+  if (await currentTarget() !== target) throw invalid(`${RULES_PATH}: target changed during policy validation; recheck the prospective merge`);
+}
+
+export async function inspectRulesSnapshot(reader, head, { rootIsTree = false } = {}) {
   if (!SHA.test(head ?? "")) throw invalid(`${RULES_PATH}: missing immutable commit identity`);
   const read = readFromTree(head, async tree => {
     const data = await reader.get(`${reader.prefix}/git/trees/${tree}`);
-    if (!SHA.test(data?.sha ?? "") || (tree !== head && data.sha !== tree) || data.truncated !== false || !Array.isArray(data.tree)
+    if (!SHA.test(data?.sha ?? "") || ((rootIsTree || tree !== head) && data.sha !== tree) || data.truncated !== false || !Array.isArray(data.tree)
       || data.tree.length > 100000 || !data.tree.every(validEntry)) throw invalid(`${RULES_PATH}: incomplete Git tree evidence`);
     return data.tree;
   }, async (sha, limit, path) => {
