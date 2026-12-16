@@ -1,0 +1,237 @@
+import { execFile } from "node:child_process";
+import { constants } from "node:fs";
+import { lstat, open, readdir, realpath } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { promisify } from "node:util";
+import { managedGitEnvironment } from "./git-environment.mjs";
+import { archiveFailure, SHA } from "./openspec-archive-policy.mjs";
+
+export const RULES_PATH = ".delivery/repo.json";
+const SKILLS = ".delivery/skills";
+const MANIFEST_BYTES = 16 * 1024;
+const SKILL_BYTES = 64 * 1024;
+const MAX_ENTRIES = 8;
+const exec = promisify(execFile);
+const slug = /^[a-z0-9]+(?:-[a-z0-9]+)*(?![\s\S])/;
+const segment = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}(?![\s\S])/;
+const device = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])$/i;
+const safeSegment = name => segment.test(name) && !device.test(name);
+const fold = name => name.toLowerCase().replace(/[. ]+$/, "");
+const invalid = detail => archiveFailure("repository-rules", detail);
+const defaults = () => ({ version: 1, live: { agentCommits: false, defaultFolders: [] }, smallChanges: "separate", skills: [] });
+const skillPath = name => `${SKILLS}/${name}/SKILL.md`;
+
+function decode(bytes, path, limit) {
+  if (!Buffer.isBuffer(bytes) || bytes.length > limit) throw invalid(`${path}: exceeds ${limit} bytes or cannot be read`);
+  try { return new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
+  catch { throw invalid(`${path}: expected UTF-8 text`); }
+}
+
+// JSON.parse establishes grammar first. Scan its tokens to detect duplicate (including escaped) keys
+// before trusting the object it produced; never log source text or unbounded keys.
+function uniqueKeys(text) {
+  const stack = [];
+  let previous;
+  for (const [token] of text.matchAll(/"(?:[^"\\]|\\.)*"|[{}\[\]:]/gs)) {
+    if (token === "{" || token === "[") {
+      stack.push(token === "{" ? new Set() : null);
+      if (stack.length > 8) throw invalid(`${RULES_PATH}: JSON nesting exceeds the schema limit`);
+    } else if (token === "}" || token === "]") stack.pop();
+    else if (token === ":") {
+      const key = JSON.parse(previous);
+      const keys = stack.at(-1);
+      if (keys.has(key)) throw invalid(`${RULES_PATH}: duplicate key ${quoted(key)}`);
+      keys.add(key);
+    }
+    previous = token;
+  }
+}
+
+const quoted = text => JSON.stringify(String(text).slice(0, 60));
+function keys(value, names, at) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw invalid(`${at}: expected an object`);
+  for (const key of Object.keys(value)) if (!names.includes(key)) throw invalid(`${at}: unknown key ${quoted(key)}`);
+}
+function list(value, accepts, at) {
+  if (!Array.isArray(value) || value.length > MAX_ENTRIES || value.some(entry => typeof entry !== "string" || !accepts(entry))
+    || new Set(value.map(entry => entry.toLowerCase())).size !== value.length) {
+    throw invalid(`${at}: expected at most ${MAX_ENTRIES} distinct valid entries`);
+  }
+  return value;
+}
+
+/** Validate data only; the manifest cannot supply prose, an alternate instructions path, or a new policy. */
+export function parseRepositoryRules(bytes) {
+  const text = decode(bytes, RULES_PATH, MANIFEST_BYTES);
+  let value;
+  try { value = JSON.parse(text); } catch { throw invalid(`${RULES_PATH}: invalid JSON`); }
+  uniqueKeys(text);
+  keys(value, ["version", "live", "smallChanges", "skills"], RULES_PATH);
+  if (value.version !== 1) throw invalid(`${RULES_PATH}: version must be 1`);
+  const result = defaults();
+  if (Object.hasOwn(value, "live")) {
+    const at = `${RULES_PATH}: live`;
+    keys(value.live, ["agentCommits", "defaultFolders"], at);
+    if (Object.hasOwn(value.live, "agentCommits")) {
+      if (typeof value.live.agentCommits !== "boolean") throw invalid(`${at}.agentCommits: expected a boolean`);
+      result.live.agentCommits = value.live.agentCommits;
+    }
+    if (Object.hasOwn(value.live, "defaultFolders")) result.live.defaultFolders = list(value.live.defaultFolders, template => {
+      const parts = template.split("/");
+      return parts.length >= 2 && parts.length <= 8 && parts.pop() === "{app}" && parts.every(safeSegment);
+    }, `${at}.defaultFolders`);
+  }
+  if (Object.hasOwn(value, "smallChanges")) {
+    if (!["separate", "batch"].includes(value.smallChanges)) throw invalid(`${RULES_PATH}: smallChanges must be separate or batch`);
+    result.smallChanges = value.smallChanges;
+  }
+  if (Object.hasOwn(value, "skills")) result.skills = list(value.skills, name => name.length <= 64 && slug.test(name), `${RULES_PATH}: skills`);
+  return result;
+}
+
+export function isRepositoryRulesPath(path) {
+  if (typeof path !== "string") return false;
+  const [dir, name] = path.split("/").map(fold);
+  return dir === ".delivery" && (name === undefined || ["repo.json", "skills"].includes(name));
+}
+
+async function load(read) {
+  const bytes = await read(RULES_PATH, MANIFEST_BYTES);
+  if (bytes === null) return { present: false, policy: defaults(), skills: [] };
+  const policy = parseRepositoryRules(bytes);
+  const skills = [];
+  for (const name of policy.skills) {
+    const path = skillPath(name);
+    const content = await read(path, SKILL_BYTES);
+    if (content === null) throw invalid(`${path}: listed skill is missing`);
+    const text = decode(content, path, SKILL_BYTES);
+    if (!text.trim() || text.includes("\0")) throw invalid(`${path}: expected nonempty Markdown text`);
+    skills.push({ name, path, text });
+  }
+  return { present: true, policy, skills };
+}
+
+function exactEntry(entries, part, path) {
+  const matches = entries.filter(entry => fold(entry.path) === fold(part));
+  if (matches.length > 1 || matches.length === 1 && matches[0].path !== part) throw invalid(`${path}: noncanonical or ambiguous path spelling`);
+  return matches[0];
+}
+
+/** Shared immutable-tree traversal: never follow a link, submodule or case alias. */
+function readFromTree(root, entries, blob) {
+  const cache = new Map();
+  return async (path, limit) => {
+    let tree = root;
+    const parts = path.split("/");
+    for (const [index, part] of parts.entries()) {
+      if (!cache.has(tree)) cache.set(tree, await entries(tree));
+      const entry = exactEntry(cache.get(tree), part, path);
+      if (!entry) return null;
+      if (index === parts.length - 1) {
+        if (entry.type !== "blob" || !/^100(?:644|755)$/.test(entry.mode)) throw invalid(`${path}: expected a regular file`);
+        if (entry.size > limit) throw invalid(`${path}: exceeds ${limit} bytes`);
+        return blob(entry.sha, limit, path);
+      }
+      if (entry.type !== "tree" || entry.mode !== "040000") throw invalid(`${path}: ${part} is not a regular directory`);
+      tree = entry.sha;
+    }
+  };
+}
+
+function validEntry(entry) {
+  return typeof entry?.path === "string" && entry.path && !entry.path.includes("/") && SHA.test(entry.sha ?? "")
+    && ["blob", "tree", "commit"].includes(entry.type) && /^(?:040000|100644|100755|120000|160000)$/.test(entry.mode ?? "");
+}
+
+export async function inspectRulesSnapshot(reader, head) {
+  if (!SHA.test(head ?? "")) throw invalid(`${RULES_PATH}: missing immutable commit identity`);
+  const read = readFromTree(head, async tree => {
+    const data = await reader.get(`${reader.prefix}/git/trees/${tree}`);
+    if (!SHA.test(data?.sha ?? "") || (tree !== head && data.sha !== tree) || data.truncated !== false || !Array.isArray(data.tree)
+      || data.tree.length > 100000 || !data.tree.every(validEntry)) throw invalid(`${RULES_PATH}: incomplete Git tree evidence`);
+    return data.tree;
+  }, async (sha, limit, path) => {
+    const data = await reader.get(`${reader.prefix}/git/blobs/${sha}`);
+    if (data?.sha !== sha || data.encoding !== "base64" || !Number.isSafeInteger(data.size) || data.size < 0 || data.size > limit
+      || typeof data.content !== "string" || data.content.length > 2 * limit) throw invalid(`${path}: invalid or oversized blob evidence`);
+    const content = data.content.replace(/[\r\n]/g, "");
+    const bytes = Buffer.from(content, "base64");
+    if (bytes.length !== data.size || bytes.toString("base64") !== content) throw invalid(`${path}: incomplete or invalid blob encoding`);
+    return bytes;
+  });
+  return load(read);
+}
+
+async function git(cwd, args, maxBuffer = 8 * 1024 * 1024) {
+  try {
+    return (await exec("git", ["--no-replace-objects", "--no-lazy-fetch", "-C", cwd, ...args], {
+      encoding: "buffer", maxBuffer, timeout: 20_000,
+      env: { ...managedGitEnvironment(), GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" },
+    })).stdout;
+  } catch { throw invalid(`${RULES_PATH}: cannot read Git ${args[0]} evidence; check origin access and fetch the default branch outside live work`); }
+}
+
+export async function gitRoot(cwd = process.cwd()) {
+  return (await git(cwd, ["rev-parse", "--show-toplevel"])).toString().trimEnd();
+}
+
+/** Read only the current origin default commit (no fetch, ref update, lazy fetch or worktree content). */
+export async function readAcceptedRepositoryRules({ cwd = process.cwd(), at, skill } = {}) {
+  const root = await gitRoot(cwd);
+  const remote = (await git(root, ["ls-remote", "--symref", "origin", "HEAD"])).toString().trimEnd();
+  const match = /^ref: refs\/heads\/([^\t\r\n]+)\tHEAD\r?\n([a-f0-9]{40})\tHEAD$/.exec(remote);
+  if (!match || at !== undefined && at !== match[2]) throw invalid(`${RULES_PATH}: origin default commit is unavailable or changed; resolve policy again`);
+  const [, branch, head] = match;
+  if ((await git(root, ["cat-file", "-t", head])).toString().trim() !== "commit") throw invalid(`${RULES_PATH}: origin HEAD is not a commit`);
+  const result = await load(readFromTree(head, async tree => {
+    const output = (await git(root, ["ls-tree", "-z", tree])).toString();
+    const entries = output ? output.slice(0, -1).split("\0").map(line => {
+      const [, mode, type, sha, path] = /^(\d+) (\w+) ([a-f0-9]{40})\t([\s\S]+)$/.exec(line) ?? [];
+      return { mode, type, sha, path };
+    }) : [];
+    if (output && !output.endsWith("\0") || !entries.every(validEntry)) throw invalid(`${RULES_PATH}: incomplete local tree evidence`);
+    return entries;
+  }, (sha, limit) => git(root, ["cat-file", "blob", sha], limit)));
+  const selected = result.skills.find(item => item.name === skill);
+  if (skill !== undefined && !selected) throw invalid(`${RULES_PATH}: requested skill is not in the accepted catalog`);
+  return { root: root.replaceAll("\\", "/"), source: { remote: "origin", branch, head, manifest: result.present ? RULES_PATH : null },
+    policy: result.policy, skills: result.skills.map(({ name, path }) => ({ name, path })), ...(selected ? { skill: selected } : {}) };
+}
+
+/** Candidate checkout validation is diagnostic only; it never grants permissions. */
+export async function inspectCheckoutRules(cwd) {
+  const root = await realpath(resolve(cwd));
+  const cache = new Map();
+  return load(async (path, limit) => {
+    let current = root;
+    const parts = path.split("/");
+    for (const [index, part] of parts.entries()) {
+      if (!cache.has(current)) cache.set(current, (await readdir(current)).map(path => ({ path })));
+      if (!exactEntry(cache.get(current), part, path)) return null;
+      current = join(current, part);
+      const before = await lstat(current);
+      if (before.isSymbolicLink() || await realpath(current) !== current) throw invalid(`${path}: redirected path`);
+      if (index !== parts.length - 1) {
+        if (!before.isDirectory()) throw invalid(`${path}: ${part} is not a regular directory`);
+        const nested = await lstat(join(current, ".git")).catch(error => { if (error.code !== "ENOENT") throw error; });
+        if (nested) throw invalid(`${path}: nested Git repository`);
+        continue;
+      }
+      if (!before.isFile() || before.nlink !== 1 || before.size > limit) throw invalid(`${path}: expected a bounded regular file`);
+      const handle = await open(current, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+      try {
+        const stat = await handle.stat();
+        if (stat.dev !== before.dev || stat.ino !== before.ino || !stat.isFile() || stat.nlink !== 1 || stat.size > limit) throw invalid(`${path}: file changed while opening`);
+        const bytes = Buffer.alloc(limit + 1);
+        let count = 0;
+        while (count < bytes.length) {
+          const { bytesRead } = await handle.read(bytes, count, bytes.length - count, null);
+          if (!bytesRead) break;
+          count += bytesRead;
+        }
+        if (count > limit) throw invalid(`${path}: exceeds ${limit} bytes`);
+        return bytes.subarray(0, count);
+      } finally { await handle.close(); }
+    }
+  });
+}

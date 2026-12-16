@@ -56,8 +56,10 @@ const USAGE = `Usage: delivery <command>
                                             removes them after fresh closure checks; never runs automatically
   labels-reference [--apply]                Report live reference edits; --apply publishes a protected PR,
                                             never writes label definitions or the default branch
-  instructions [--apply]                    Report agent instruction files that differ from the shared template;
-                                            --apply writes AGENTS.md and CLAUDE.md
+  instructions [--apply]                    Check managed instructions and candidate repository rules;
+                                            --apply writes only AGENTS.md and CLAUDE.md
+  repo-rules [--json]                        Read accepted repository policy and catalog at origin's default head
+  repo-rules --skill <name> --at <sha>        Read one cataloged skill from the same accepted snapshot
   openspec <arguments>                      Run OpenSpec at the version the shared workflow pins, for example
                                             delivery openspec validate --all --strict
   install [--dev]                           Download the shared workflow to ~/.workflow and link
@@ -192,10 +194,17 @@ try {
   } else if (command === "instructions") {
     const { values } = parseArgs({ args, options: { apply: { type: "boolean" } } });
     const { inspectCheckout, LEFT_FOR_REVIEW } = await import("../scripts/repository-instructions.mjs");
-    const result = await inspectCheckout({ apply: Boolean(values.apply) });
+    const { gitRoot } = await import("../scripts/repository-rules.mjs");
+    const result = await inspectCheckout({ cwd: await gitRoot(), apply: Boolean(values.apply) });
     for (const line of result.lines) console.log(line);
     if (result.ok) console.log(result.lines.length ? "Agent instructions now match the shared template." : "Agent instructions match the shared template.");
     else { console.log(LEFT_FOR_REVIEW); process.exitCode = 1; }
+  } else if (command === "repo-rules") {
+    const { values } = parseArgs({ args, options: { json: { type: "boolean" }, at: { type: "string" }, skill: { type: "string" } } });
+    if ((values.skill !== undefined) !== (values.at !== undefined)) throw new Error("pass --skill and --at together");
+    const { readAcceptedRepositoryRules } = await import("../scripts/repository-rules.mjs");
+    const result = await readAcceptedRepositoryRules({ at: values.at, skill: values.skill });
+    console.log(!values.json && result.skill ? result.skill.text : JSON.stringify(result, null, 2));
   } else if (command === "openspec") {
     const { runOpenspec } = await import("../scripts/openspec-version.mjs");
     process.exitCode = await runOpenspec(args);
@@ -215,6 +224,6 @@ try {
   }
 } catch (error) {
   if (command === "live" && args.includes("--json")) console.log(JSON.stringify({ version: 1, ok: false, error: error.message }));
-  else console.error(`delivery ${command} failed: ${error.message}`);
+  else console.error(`delivery ${command} failed: ${error.archiveDetail ?? error.message}`);
   process.exitCode = 2;
 }

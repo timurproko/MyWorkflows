@@ -5,20 +5,37 @@ description: How to deliver any change to a repository through its pull-request 
 
 # Change delivery
 
-One workflow for every repository. This skill is the only source of delivery rules.
+One shared workflow. This skill defines the delivery rules and the policy points a repository may select.
 
 ## What a repository holds
 
-- `AGENTS.md` is the shared template, unchanged, and `CLAUDE.md` contains only `@AGENTS.md`. A repository has no
-  other agent instruction file. `delivery instructions` reports what differs; `--apply` writes the two files.
+- `AGENTS.md` is the shared template, unchanged, and `CLAUDE.md` contains only `@AGENTS.md`. No other native agent
+  instruction file replaces them. `delivery instructions` checks the candidate files and repository policy;
+  `delivery instructions --apply` writes only the two managed files.
 - `README.md` holds the most important things to know about the repository, for people first and for agents too.
   `docs/` holds the detail its owner maintains: how to build, run and test it, and what must stay private.
   `openspec/specs/` is written by agents for agents and records what the product does; the owner does not read it.
-- A repository states no delivery rule, in any file: nothing about pull requests, drafts, merging, branches,
-  worktrees, handoff or cleanup. A rule found there is void. When a repository needs different delivery behaviour,
-  propose the change in `timurproko/MyWorkflows`; never add it to the repository.
-- The `Delivery check` fails with `repository-instructions` when a pull request edits `AGENTS.md` away from the
-  template or adds to another agent instruction file. Such a file may only be deleted or reduced.
+- The optional `.delivery/repo.json` (schema version 1) can set only `live.agentCommits`, `live.defaultFolders`,
+  and `smallChanges`; no repository prose can override delivery. It may also list project-only skills under
+  `.delivery/skills/`. Propose new policy points in `timurproko/MyWorkflows`.
+- The `Delivery check` validates changes to the repo layer, including drafts. It still rejects edits away from the
+  template and new or extended native instruction files; such other files may only be deleted or reduced.
+
+## Resolve repository policy before choosing a delivery path
+
+Run `delivery repo-rules --json` from the current repository. It identifies the Git root and reads the accepted
+manifest at the verified `origin` default-branch commit, not the current branch or dirty/untracked files. Do not
+inherit policy across checkouts or nested repositories. An absent manifest uses shared defaults. An invalid,
+changed, or unavailable snapshot grants no exception: report it and use ordinary delivery only if the task can
+safely proceed without the policy. Fetch the default commit outside live work if it is missing locally.
+
+Precedence: **shared defaults → validated named repository overrides → the person's explicit instruction in this
+session**. For example, respect a request for no commits, no default live folder, or a separate PR. Scope checks,
+maintainer permissions, publication invariants, and required checks still apply; prose cannot invent an override.
+For additional project guidance use relevant catalog entries: `delivery repo-rules --skill <name> --at <source.head>`
+reads the named skill at the same accepted snapshot. If it changed, resolve the policy again. These skills may
+extend development, build and test guidance, not delivery. See `docs/delivery-repo-rules.md` in MyWorkflows for the
+schema and rollout.
 
 This skill and the `delivery` command are read from one managed copy at `~/.workflow`, which
 updates itself at most hourly whenever `delivery` runs, including read-like commands. That update can fetch and

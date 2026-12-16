@@ -42,7 +42,7 @@ repair("awaiting-finalization", "Read the finalizer refusal, repair the named ar
 repair("agent-attribution", "Rewrite attributed commits under the maintainer identity without agent trailers and push with --force-with-lease.");
 repair("live-marker-committed", "Remove reserved live markers from publication and introduced commits; history repair needs the person's explicit permission. Never publish live source as a workaround.");
 repair("live-marker-evidence", "Restore complete immutable tree and introduced-commit evidence, then rerun delivery; unknown marker evidence cannot pass.");
-repair("repository-instructions", "Restore the shared instruction template with delivery instructions --apply and move repository-specific guidance to docs/.");
+repair("repository-instructions repository-rules", "Run delivery instructions to diagnose the candidate. Keep managed instructions unchanged and use only the declared .delivery/repo.json schema and catalog.");
 repair("active-change-path association-diff-identity association-diff",
   "Repair change paths or restore complete trustworthy PR-diff evidence, then rerun delivery.");
 repair("delivery-target-stale",

@@ -48,11 +48,14 @@ export async function checkDelivery({ reader, number, expectedHead,
     // Local live authority is never publishable, including in an unfinished draft.
     const markers = await inspectMarkers(reader, pull);
     if (markers) return fail("live-marker-committed", markers);
-    if (pull.draft) return wait("draft");
+    if (pull.draft) {
+      // Validate proposed repo rules even on drafts, without activating anything from the topic head.
+      const rules = await inspectInstructions(reader, pull, { rulesOnly: true });
+      return rules ? fail("repository-instructions", rules) : wait("draft");
+    }
     // Invariant: attribution is refused before anything else can pass, because a merge makes it permanent.
     const attribution = await inspectAttribution(reader, pull);
     if (attribution) return fail("agent-attribution", attribution);
-    // Invariant: delivery rules live in the shared workflow only, so a repository cannot grow its own beside them.
     const instructions = await inspectInstructions(reader, pull);
     if (instructions) return fail("repository-instructions", instructions);
 
@@ -99,7 +102,7 @@ const fail = (reason, detail) => ({ outcome: "fail", reason, ...(detail ? { deta
 const codeOf = error => typeof error?.archiveCode === "string" ? error.archiveCode : "metadata-invalid";
 
 const EXPLANATION = {
-  draft: "The pull request is still a draft. Only live-marker absence was checked; this is not deliverability certification. It becomes ready once every Implementation item is ticked.",
+  draft: "The pull request is still a draft. Only live markers and changed repository policy were checked; this is not deliverability certification. It becomes ready once every Implementation item is ticked.",
   "awaiting-finalization": "This head still holds the active change. The delivery bot finalizes ready pull requests and pushes the finalized head, which receives its own check.",
   unlinked: "The pull request links no OpenSpec change and adds no active change, so nothing needs finalizing.",
   finalized: "The linked change is archived and its specifications are synchronized at this exact head.",
@@ -107,7 +110,7 @@ const EXPLANATION = {
   "head-replaced": "This event's head is no longer the PR tip. Its result certifies neither head; the replacement receives its own required check.",
   "snapshot-changed": "The PR body, draft state or target changed during validation; a coherent snapshot must be rechecked.",
   "live-marker-committed": "A reserved .delivery-live marker was committed. Live authorization belongs only in ignored primary-checkout state, never in a pull request or its introduced history.",
-  "repository-instructions": "The pull request adds to what this repository tells agents. AGENTS.md is the shared template unchanged (delivery instructions --apply writes it), CLAUDE.md contains only @AGENTS.md, and no other agent instruction file is added or extended. Put what is specific to the repository in docs/, and propose a delivery rule in timurproko/MyWorkflows.",
+  "repository-instructions": "Keep AGENTS.md identical to the shared template and CLAUDE.md as only @AGENTS.md. Use .delivery/repo.json for declared policies and cataloged project skills, not new or extended native instruction files.",
   "agent-attribution": "A commit, the title or the body names an AI agent as author or co-author. Rewrite those commits under the maintainer identity without the trailer (git rebase, then git push --force-with-lease), so the squash merge cannot copy the agent into the contributors.",
 };
 
