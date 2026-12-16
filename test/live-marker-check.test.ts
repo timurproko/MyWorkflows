@@ -10,8 +10,11 @@ import { liveEligibility, liveGit, liveOn } from "../scripts/live-folders.mjs";
 const base = "a".repeat(40), head = "b".repeat(40), middle = "c".repeat(40), treeId = "d".repeat(40), blob = "e".repeat(40);
 const marker = (path = "demo/.delivery-live", mode = "100644", sha = blob) => ({ path, mode, sha, type: mode === "040000" ? "tree" : "blob" });
 function fixture({ trees = {} as Record<string, any[]>, commits = [head], draft = false } = {}) {
-  const pull = { number: 5, state: "open", draft, body: "", head: { sha: head, repo: { full_name: "owner/repo" } }, base: { sha: base, repo: { full_name: "owner/repo" } } };
-  const reader = { prefix: "/repos/owner/repo", repository: "owner/repo", get: vi.fn(async (path: string): Promise<any> => {
+  const pull = { number: 5, state: "open", draft, body: "", changed_files: 1, head: { sha: head, repo: { full_name: "owner/repo" } }, base: { sha: base, repo: { full_name: "owner/repo" } } };
+  const reader = { prefix: "/repos/owner/repo", repository: "owner/repo", pages: vi.fn(async (path: string) => {
+    if (path !== "/pulls/5/files") throw new Error(`unexpected metadata list ${path}`);
+    return [{ filename: "demo/source.js", status: "modified", additions: 1, deletions: 1 }];
+  }), get: vi.fn(async (path: string): Promise<any> => {
     if (path === "/repos/owner/repo/pulls/5") return structuredClone(pull);
     const sha = /\/git\/trees\/([a-f0-9]{40})\?recursive=1$/.exec(path)?.[1];
     if (sha) return { sha: treeId, truncated: false, tree: trees[sha] ?? [] };
@@ -76,6 +79,7 @@ describe("reserved live-marker publication", () => {
       const result = await checkDelivery({ reader, number: 5, expectedHead: head, inspectAttribution: async () => { throw new Error("must not run"); } });
       expect(result).toMatchObject({ outcome: "fail", reason: "live-marker-committed" });
       expect(deliveryCheckExitCode(result)).toBe(1);
+      expect(reader.pages).not.toHaveBeenCalled();
       pull.state = "closed";
       expect(await checkDelivery({ reader, number: 5, expectedHead: head })).toEqual({ outcome: "pass", reason: "closed" });
     }
@@ -84,6 +88,7 @@ describe("reserved live-marker publication", () => {
     expect(waiting).toEqual({ outcome: "wait", reason: "draft" });
     expect(deliveryCheckExitCode(waiting)).toBe(0);
     expect(waiting.outcome).not.toBe("pass");
+    expect(reader.pages).toHaveBeenCalledExactlyOnceWith("/pulls/5/files", 3000);
     const workflow = await readFile(resolve(".github/workflows/delivery.yml"), "utf8");
     const check = workflow.split("\n  check:\n")[1].split("\n  diagnostics:\n")[0];
     expect(check).not.toContain("pull_request.draft == false");
