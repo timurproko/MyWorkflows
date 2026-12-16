@@ -15,7 +15,7 @@ const exec = promisify(execFile);
 const slug = /^[a-z0-9]+(?:-[a-z0-9]+)*(?![\s\S])/;
 const segment = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}(?![\s\S])/;
 const device = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])$/i;
-const safeSegment = name => segment.test(name) && !device.test(name);
+export const isLiveAppSegment = name => typeof name === "string" && segment.test(name) && !device.test(name);
 const fold = name => name.toLowerCase().replace(/[. ]+$/, "");
 const invalid = detail => archiveFailure("repository-rules", detail);
 const defaults = () => ({ version: 1, live: { agentCommits: false, defaultFolders: [] }, smallChanges: "separate", skills: [] });
@@ -78,7 +78,7 @@ export function parseRepositoryRules(bytes) {
     }
     if (Object.hasOwn(value.live, "defaultFolders")) result.live.defaultFolders = list(value.live.defaultFolders, template => {
       const parts = template.split("/");
-      return parts.length >= 2 && parts.length <= 8 && parts.pop() === "{app}" && parts.every(safeSegment);
+      return parts.length >= 2 && parts.length <= 8 && parts.pop() === "{app}" && parts.every(isLiveAppSegment);
     }, `${at}.defaultFolders`);
   }
   if (Object.hasOwn(value, "smallChanges")) {

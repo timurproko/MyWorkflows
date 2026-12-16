@@ -64,28 +64,49 @@ branch. Implementation approval is not merge permission.
 
 ## Live folders
 
-Before `delivery start`, check whether the current brief explicitly says **live** and names one exact folder in
-its primary checkout. Only on the person's explicit request (directly or through a coordinator) may
-`delivery live on <folder> [--for 8h]` enable it; default 8 hours, maximum 24. This creates a local ignored
-`.delivery-live` marker and matching receipt, not a repository delivery rule. `delivery live status <folder>`
-must report **active** with the correct canonical folder, owner and expiry. A found marker alone grants nothing;
-expired, unexplained, redirected or mismatched state means normal delivery. Never create/renew one just to skip it.
+Before `delivery start`, resolve repository policy and check whether the current brief explicitly says **live**
+and names one exact folder in its primary checkout. Only the person's request (direct or relayed) authorizes live
+work, including the app shorthand below when enabled. `delivery live on <folder> [--for 8h]` creates an ignored
+`.delivery-live` marker and matching receipt; default 8 hours, maximum 24. First inspect `delivery live status
+<folder> --json`. For an authorized new request, enable only when `off` (no marker or receipt), then recheck.
+Status must report **active** with the correct canonical folder, owner and expiry before any edit. A found marker
+alone grants nothing; an expired, missing, unexplained, redirected or mismatched receipt means no live
+work. Never renew a stale request or recreate a revoked scope to skip normal delivery.
 
-The person/coordinator enables the request once. Fresh or parallel workers whose briefs name that folder as
-live may share it until expiry or `delivery live off <folder>`; no agent-session token or reactivation is needed.
-For that subtree only, this section replaces steps 1–7: edit directly in the verified primary checkout with
-**no task worktree, branch, plan, PR or OpenSpec change**. Outside it, normal delivery still applies; split mixed work.
-No `git add`, `commit`, `push`, `reset`, `stash`, `checkout` or equivalent switch/restore/clean/merge/rebase/ref/index
-mutation. The owner/coordinator commits checkpoints. Only the live command's marker/receipt/local-exclude writes
-are permitted metadata exceptions. Never commit a marker; publication checks reject it even if later deleted.
+**`live.defaultFolders` (default `[]`).** When the person asks to work on one identifiable app (for example,
+“We work on example-app”), use `delivery live app <app> --json` from that repository's verified primary checkout.
+Use the exact app folder segment, not a guessed alias, display name, path or glob. Only a single `matched` result
+on accepted policy counts as the person's request for that exact folder, with `delivery live on <folder> --for 8h`
+if off. The resolver is read-only. Reuse an active receipt without renewing. If disabled, missing, ambiguous or
+unsafe, use ordinary delivery unless the person explicitly names a live folder. An explicit request for normal
+delivery wins; a different folder or a mixed-scope task does not inherit app authorization.
 
-Recheck active status and canonical path-component containment before edits/commands; never cross links, nested
-repositories or brief exclusions. Keep tests/builds and scratch inside the allowed subtree; preserve unrelated work.
-Do not stop/restart an existing live server/panel without separate explicit permission. Report **live**, the exact
-folder, changed files, behavior, commands/results, uncommitted state and gaps; no fabricated PR/commit requirement.
-Expiry ends permission immediately; stale files are removed by a later mutating live operation or cleanup apply.
+Fresh or parallel workers authorized for that exact folder may share the receipt until expiry or `delivery live off
+<folder>`; no agent-session token or reactivation is needed. For that subtree only, this section replaces steps 1–7:
+edit in the verified primary checkout with **no task worktree, branch, plan, PR or OpenSpec change**. Outside it,
+normal delivery still applies; split mixed work. Recheck active status and canonical path-component containment
+before edits/commands; never cross links, nested repositories or brief exclusions. Keep tests/builds and scratch
+inside the allowed subtree; preserve unrelated work. Do not stop/restart an existing live server/panel without
+separate explicit permission.
+
+**`live.agentCommits` (default `false`).** By default the live agent does not stage or commit; the person handles
+checkpoints. If `true`, commit your own completed edits on the current branch unless the person says **no commits**
+for the task or session. Record starting worktree/index state, branch and file ownership before edits. If another
+worker has uncommitted edits in a file, or ownership or current contents are uncertain, leave that file alone at
+commit time and report it; never stage mixed hunks. Before staging and again before committing, check active scope,
+canonical containment of each path, the same branch and expected worktree/index state. Name only explicit literal
+file paths, never directories, globs or `git add -A`. From the primary root, use
+`git --literal-pathspecs add -- <new-owned-files>` only for owned new files that need staging, then
+`git --literal-pathspecs commit --only -m "type(scope): subject" -- <owned-files>` (never a bare commit), preserving
+unrelated staged work. Refuse if hooks or concurrent work could broaden scope; do not disable hooks to get through.
+Inspect the resulting commit's paths. Do not stage or commit the marker. No `push`, `reset`, `stash`, `checkout`,
+rebase or equivalent switch/restore/clean/merge/ref/index mutation outside those specific staging/commit steps
+and the live marker lifecycle. Pushing remains the person's call; the live agent does not push.
+
+Report **live**, the exact folder, changed files, behavior, commands/results, the commit SHA if any, and uncommitted
+state and gaps. Expiry ends permission immediately; stale files are removed by a later live mutation or cleanup apply.
 `delivery cleanup` previews revocation; `--apply` revokes owned markers (even active ones), never source. Report
-out-of-scope dependencies instead of editing them. All other safety rules and the ban on repository delivery rules remain.
+out-of-scope dependencies instead of editing them. The ban on published markers and other shared safeguards remain.
 
 ## 1. Start
 

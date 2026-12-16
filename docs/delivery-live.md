@@ -1,15 +1,17 @@
 # Live folders
 
 The shared [change-delivery skill](../skills/change-delivery/SKILL.md#live-folders), not consumer repository
-prose, defines the exemption. This document describes the local commands. No XR Build detection, app manifest,
-consumer configuration, agent PID or session token is involved.
+prose, defines the exemption. The only repository overrides are the validated `live.defaultFolders` and
+`live.agentCommits` policy points. No application manifests, special repository detection, PID or session token
+is involved.
 
-## Request once; let explicitly briefed workers reuse it
+## Request once; let workers with the same scope reuse it
 
-The person or coordinator explicitly requests live work in one folder of the primary checkout. An agent may
-run `delivery live on` only on that request, never just because a marker exists or normal delivery is inconvenient.
-Each worker's brief must say **live**, name the exact folder and carry any exclusions or server restrictions.
-For example:
+By default, the person's brief must say **live**, name the exact folder of the primary checkout and carry any
+exclusions or server restrictions. In a repository with `live.defaultFolders`, a request to work on a single app
+also authorizes that exact folder if `delivery live app <app> --json` resolves it unambiguously. The app command
+reads accepted policy and checks the existing primary folder; it does not write or renew anything. Never activate
+or reuse a marker on its own authority or just because normal delivery is inconvenient. For example:
 
 > Work live in `apps/example` in the primary checkout at the supplied absolute repository path. The coordinator
 > has enabled that folder. Edit only this subtree; do not write its runtime/library copies or restart the existing
@@ -17,7 +19,7 @@ For example:
 
 Those exclusions are task constraints, not special rules built into the general mechanism. The same request may
 serve several fresh workers in sequence or parallel until expiry or revocation; they inspect status rather than
-re-enable it. The marker alone does not grant another worker permission without an explicit live-folder brief.
+re-enable it. The marker alone does not grant another worker permission; the brief still needs to authorize the same folder.
 Live mode does not coordinate concurrent edits: workers still need separate file ownership and must preserve
 one another's changes. Outside the folder use a separate normal-flow task, not a mixed live/PR delivery.
 
@@ -28,13 +30,15 @@ Run in the primary checkout; relative folders resolve from the current directory
 ```bash
 delivery live on apps/example
 delivery live on apps/example --for 30m
+delivery live app example --json
 delivery live status apps/example --json
 delivery live status
 delivery live off apps/example
 ```
 
-All commands support `--json`. Success prints one version-1 object with `repository` and `folders`; each folder
-has `folder`, `state`, `owner`, `createdAt` and `expiresAt`. Text mode quotes paths/owner names. Invalid arguments
+All commands support `--json`. The app resolver reports `matched` with a canonical `folder`, or `disabled`,
+`missing` or `ambiguous` without a folder. Unsafe paths are errors. Other commands return `repository` and
+`folders`; each folder has `folder`, `state`, `owner`, `createdAt` and `expiresAt`. Text mode quotes paths/owner names for receipts. Invalid arguments
 or unsafe/failed operations exit 2; JSON errors are one `{version:1,ok:false,error}` object. Status does not renew
 or remove files and can report `active`, `expired`, `revoked`, `missing`, `off` or `unexplained`.
 
@@ -65,17 +69,19 @@ activation can reclaim that absent scope without waiting for expiry.
   refuses activation rather than rewriting the repository. Tracked/staged markers cannot enable valid live state.
 - The ignore block intentionally remains after revocation/expiry: it prevents accidental publication and grants
   no authority. Only the marker, receipt, lock/atomic temporary metadata and local ignore block are written by the
-  live lifecycle. Permissions request owner-only access where the platform supports Unix-style modes; Windows
+  live lifecycle itself. Permissions request owner-only access where the platform supports Unix-style modes; Windows
   inherits local ACLs. The mechanism is not a security boundary against a hostile same-user process.
 - Mutations use one primary-local lock; a stale lock needs a person, not age-based stealing. Writes are atomic or
   exclusive, and removal rechecks the exact marker content/identity. Unexplained/replaced/redirected markers are
   reported, not overwritten, followed or deleted. Failed revocations retain a revoked recovery receipt for retry.
 
 Agents must still recheck scope before every edit/command, including new files' existing ancestors and command
-output paths. This tool is not a filesystem sandbox for arbitrary agent tools. No Git staging/commits/pushes,
-resets/stashes/checkouts or equivalent mutations are allowed in live work. No existing server/panel restart
-without separate explicit permission. Report **live**, the exact folder, changed files, behavior, targeted
-commands/results, uncommitted state and known gaps; do not create a PR or checkpoint commit for live edits.
+output paths. This tool is not a filesystem sandbox for arbitrary agent tools. With `live.agentCommits: true`, stage and commit only owned files using the
+skill's literal pathspec rules on the current branch; do not commit overlapping edits or commit when the person
+says no commits. Without the opt-in the agent leaves edits uncommitted. No pushes, resets, stashes, checkouts,
+rebases or other out-of-scope mutations. No existing server/panel restart without separate explicit permission.
+Report **live**, the exact folder, changed files, behavior, targeted commands/results, commit SHA if any,
+uncommitted state and known gaps; do not create a PR for live edits.
 
 ## Cleanup and publication
 

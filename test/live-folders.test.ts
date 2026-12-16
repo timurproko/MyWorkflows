@@ -1,7 +1,7 @@
 import { link, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { cleanupLiveFolders, withLiveFolderProtection, liveContext, liveDuration, liveEligibility, liveGit, liveOff, liveOn, liveStatus, LIVE_MARKER } from "../scripts/live-folders.mjs";
+import { cleanupLiveFolders, withLiveFolderProtection, liveContext, liveDuration, liveEligibility, liveGit, liveOff, liveOn, liveStatus, resolveLiveApp, LIVE_MARKER } from "../scripts/live-folders.mjs";
 
 import { cleanupRepository } from "../scripts/repository-cleanup.mjs";
 
@@ -42,6 +42,46 @@ describe("request-owned live folders", { timeout: 60_000 }, () => {
     expect(await readFile(join(f.folder, LIVE_MARKER), "utf8")).toBe(before);
     expect(before).not.toMatch(/session|pid|capability/i);
     await expect(liveOn({ cwd: f.root, folder: f.folder, now: f.now + 1 })).rejects.toThrow(/overlapping/);
+  });
+
+  it("resolves one exact app read-only, refusing unsafe or ambiguous scopes", async () => {
+    const f = await fixture();
+    const lookup = (app: string, defaultFolders = ["apps/{app}"]) => resolveLiveApp({ cwd: f.root, app,
+      readPolicy: async () => ({ root: f.root, source: { head: "a".repeat(40) }, policy: { live: { defaultFolders } } }) });
+    await expect(lookup("demo", [])).resolves.toMatchObject({ state: "disabled", folder: null });
+    await expect(lookup("missing")).resolves.toMatchObject({ state: "missing", folder: null });
+    await expect(lookup("../demo")).rejects.toThrow(/exact app/);
+    await expect(lookup("demo")).resolves.toMatchObject({ state: "matched", folder: f.folder });
+    expect(state(await liveStatus({ cwd: f.root, folder: f.folder }))).toBe("off");
+    await mkdir(join(f.root, "other", "demo"), { recursive: true });
+    await expect(lookup("demo", ["apps/{app}", "other/{app}"])).resolves.toMatchObject({ state: "ambiguous", folder: null });
+    await symlink(f.folder, join(f.root, "apps", "alias"), "junction");
+    await expect(lookup("alias")).rejects.toThrow(/redirected/);
+    await liveGit(f.folder, ["init", "--quiet"]);
+    await expect(lookup("demo")).rejects.toThrow(/nested/);
+  });
+
+  it("the documented literal commit keeps staged and overlapping edits out of its checkpoint", async () => {
+    const f = await fixture();
+    const source = "apps/demo/source.txt", owned = "apps/demo/owned[1].txt", newFile = "apps/demo/new.txt", staged = "staged.txt";
+    await writeFile(join(f.root, owned), "starting work\n");
+    await liveGit(f.root, ["--literal-pathspecs", "add", "--", owned]);
+    await liveGit(f.root, ["commit", "-m", "seed owned path"]);
+    await writeFile(join(f.root, source), "another worker owns this change\n");
+    await writeFile(join(f.root, staged), "unrelated staged work\n");
+    await liveGit(f.root, ["add", "--", staged]);
+    const branch = await liveGit(f.root, ["branch", "--show-current"]);
+    await liveOn({ cwd: f.root, folder: f.folder, now: f.now });
+    await writeFile(join(f.root, owned), "only approved edits\n");
+    await writeFile(join(f.root, newFile), "new owned edits\n");
+    expect(await liveEligibility({ cwd: f.root, folder: f.folder, briefLive: true, now: f.now + 1 })).toBe(true);
+    await liveGit(f.root, ["--literal-pathspecs", "add", "--", newFile]);
+    await liveGit(f.root, ["--literal-pathspecs", "commit", "--only", "-m", "fix(app): scoped checkpoint", "--", owned, newFile]);
+    expect((await liveGit(f.root, ["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"])).split(/\r?\n/)).toEqual([newFile, owned]);
+    expect(await liveGit(f.root, ["diff", "--cached", "--name-only"])).toBe(staged);
+    expect(await liveGit(f.root, ["diff", "--name-only"])).toBe(source);
+    expect(await liveGit(f.root, ["branch", "--show-current"])).toBe(branch);
+    expect(state(await liveStatus({ cwd: f.root, folder: f.folder, now: f.now + 8 * 3600000 }))).toBe("expired");
   });
 
   it("ignores only the marker while preserving source, exclude bytes, index and refs", async () => {
