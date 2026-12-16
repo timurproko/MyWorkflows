@@ -47,6 +47,8 @@ repair("agent-attribution", "Rewrite attributed commits under the maintainer ide
 repair("live-marker-committed", "Remove reserved live markers from publication and introduced commits; history repair needs the person's explicit permission. Never publish live source as a workaround.");
 repair("live-marker-evidence", "Restore complete immutable tree and introduced-commit evidence, then rerun delivery; unknown marker evidence cannot pass.");
 repair("repository-instructions repository-rules", "Run delivery instructions to diagnose the candidate. Keep managed instructions unchanged and use only the declared .delivery/repo.json schema and catalog.");
+repair("repository-rules-merge-pending", "Resolve any real conflict, then rerun the required Delivery check on the current PR head once GitHub has current prospective merge evidence.");
+repair("repository-rules-auto-merge", "Disarm auto-merge for this policy PR and use the fresh, serialized manual merge flow. The disarm event rechecks the head.");
 repair("active-change-path association-diff-identity association-diff",
   "Repair change paths or restore complete trustworthy PR-diff evidence, then rerun delivery.");
 repair("delivery-target-stale",

@@ -45,15 +45,21 @@ but their prose cannot change delivery rules.
 `AGENTS.md` and `CLAUDE.md`; it leaves `.delivery` untouched. The required **Delivery check** validates changed policy and
 catalog paths, including both sides of renames, against the immutable PR head **and** GitHub's prospective merge
 with the live target, even for draft PRs. The prospective commit must have the observed target and exact PR head
-as parents. A target that moves during inspection, a stale merge ref, or missing evidence blocks validation.
-Removing a referenced skill without removing its catalog entry fails, including when a different PR started
-referencing that skill after this branch forked. A proposed manifest cannot grant its own PR an exception.
+as parents. A target that moves during inspection, a stale merge ref, or a temporarily missing prospective ref
+can settle within the required check's bounded retry window. If evidence still has not arrived, the check stays red
+with `repository-rules-merge-pending`; see [how to rerun it](delivery-status.md#exact-head-required-checking).
+Invalid policy is not retried. Removing a referenced skill without removing its catalog entry fails, including when a
+separate PR started referencing it after this branch forked. A proposed manifest cannot grant its own PR an exception.
 
-Do not arm auto-merge for policy/catalog PRs. Serialize their merges with other target updates and run
-`delivery check-body --pr <number> --final` immediately before merging. It repeats the prospective-tree check
-instead of relying on an older green check on the same head. GitHub's non-strict merge API does not atomically pin
-the target at merge time; this guard relies on serialization, not on check status alone. If evidence moves during
-inspection, do not merge on the old check. No protection settings are changed.
+Do not arm auto-merge for policy/catalog PRs. With the updated caller, enabling it reruns the same required check
+on that head and refuses policy changes even if the PR API still shows it unarmed. Arming observed at either PR read
+also refuses. Disarm it and use the fresh disable-event check, not a rerun of the historical enable event. Neither
+event runs the promotion or label writers. This is asynchronous detection, not a synchronous GitHub veto.
+
+Serialize manual policy merges with other target updates and run `delivery check-body --pr <number> --final`
+immediately before merging. It repeats the prospective-tree check instead of relying on an older green check on
+the same head. GitHub's non-strict merge API does not atomically pin the target; if evidence moves, do not merge on
+the old check. No protection settings are changed.
 
 ## Using the policy points
 
@@ -81,9 +87,12 @@ inspection, do not merge on the old check. No protection settings are changed.
 
 After this shared change merges, `delivery update` (or managed refresh) updates the skill and CLI. Callers tracking the
 shared workflow and tooling at `main` receive the new validator on their next forwarded event; pinned callers align the
-workflow ref and matching `tools_ref`. There are no added permissions, protection changes or new check names. Refresh the
-managed files in each adopter through `delivery instructions --apply` and review the exact template diff. A consumer that
-leaves `.delivery/repo.json` absent retains the normal flow. No consumer is edited automatically.
+workflow ref and matching `tools_ref`. Land the consumer's caller update on its default branch **before** adopting repo
+policy: update `.github/workflows/delivery.yml` from `templates/delivery-caller.yml` (or add `auto_merge_enabled` and
+`auto_merge_disabled` to its existing `pull_request_target.types`). Without those events, a previously green check
+is not woken by arming. There are no added
+permissions, protection changes or new check names. Refresh managed instructions through `delivery instructions --apply`
+and review the exact template diff. Consumers without a manifest retain their normal policy; none are edited automatically.
 
 These are the contents for **separate follow-up PRs**. They are examples, not defaults built into MyWorkflows.
 

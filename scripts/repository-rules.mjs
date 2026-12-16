@@ -145,12 +145,15 @@ function validEntry(entry) {
 }
 
 export const touchesRepositoryRules = files => files.some(file => isRepositoryRulesPath(file.filename) || isRepositoryRulesPath(file.previous_filename));
+export const rulesAutoMergeFailure = () => archiveFailure("repository-rules-auto-merge",
+  `${RULES_PATH}: turn off auto-merge and recheck policy immediately before a serialized merge`);
+const mergePending = detail => archiveFailure("repository-rules-merge-pending", `${RULES_PATH}: ${detail}`);
 
 /** Validate both the proposed input and GitHub's exact prospective merge into the live target, never a cached base SHA. */
 export async function validateRulesMerge(reader, pull) {
   if (!Number.isSafeInteger(pull.number) || pull.number < 1 || pull.state !== "open" || !SHA.test(pull.head?.sha ?? "")
     || pull.base?.repo?.full_name !== reader.repository) throw invalid(`${RULES_PATH}: open pull request or target identity unavailable`);
-  if (pull.auto_merge) throw invalid(`${RULES_PATH}: turn off auto-merge and recheck policy immediately before a serialized merge`);
+  if (pull.auto_merge) throw rulesAutoMergeFailure();
   let branch;
   try { branch = targetBranch({ DELIVERY_BASE_BRANCH: pull.base.ref }); }
   catch { throw invalid(`${RULES_PATH}: invalid target branch identity`); }
@@ -167,24 +170,29 @@ export async function validateRulesMerge(reader, pull) {
   }
   const currentTarget = () => readRef(targetRoute, `refs/heads/${branch}`);
   const target = await currentTarget();
-  let merged;
-  try { merged = await readRef(mergeRoute, `refs/pull/${pull.number}/merge`); }
-  catch (error) {
-    if (error?.archiveCode === "github-not-found") throw invalid(`${RULES_PATH}: GitHub has no prospective merge; resolve conflicts or recheck after it updates`);
-    throw error;
-  }
-  const commit = await reader.get(`${reader.prefix}/git/commits/${merged}`);
+  const withMergeEvidence = async read => {
+    try { return await read(); }
+    catch (error) {
+      if (error?.archiveCode === "github-not-found") throw mergePending("GitHub has not exposed the prospective merge yet; resolve any actual conflicts before retrying");
+      throw error;
+    }
+  };
+  const merged = await withMergeEvidence(() => readRef(mergeRoute, `refs/pull/${pull.number}/merge`));
+  const commit = await withMergeEvidence(() => reader.get(`${reader.prefix}/git/commits/${merged}`));
   if (commit?.sha !== merged || !Array.isArray(commit.parents) || commit.parents.length !== 2
-    || commit.parents[0]?.sha !== target || commit.parents[1]?.sha !== head || !SHA.test(commit.tree?.sha ?? "")) {
-    throw invalid(`${RULES_PATH}: stale or unproven prospective merge; recheck against the current target and PR head`);
+    || !commit.parents.every(parent => SHA.test(parent?.sha ?? "")) || !SHA.test(commit.tree?.sha ?? "")) {
+    throw invalid(`${RULES_PATH}: malformed prospective merge commit evidence`);
+  }
+  if (commit.parents[0].sha !== target || commit.parents[1].sha !== head) {
+    throw mergePending("stale prospective merge; expected current target and exact PR head as parents");
   }
   // Use the tree from the verified merge commit, not mutable contents at the branch/ref name.
-  try { await inspectRulesSnapshot(reader, commit.tree.sha, { rootIsTree: true }); }
+  try { await withMergeEvidence(() => inspectRulesSnapshot(reader, commit.tree.sha, { rootIsTree: true })); }
   catch (error) {
     if (error?.archiveCode === "repository-rules") throw invalid(`Prospective merge: ${error.archiveDetail}`);
     throw error;
   }
-  if (await currentTarget() !== target) throw invalid(`${RULES_PATH}: target changed during policy validation; recheck the prospective merge`);
+  if (await currentTarget() !== target) throw mergePending("target changed during policy validation; recheck the prospective merge");
 }
 
 export async function inspectRulesSnapshot(reader, head, { rootIsTree = false } = {}) {

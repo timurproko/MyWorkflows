@@ -37,6 +37,8 @@ const repairs: [string, string][] = [
   ["live-marker-committed", "Remove reserved live markers from publication and introduced commits; history repair needs the person's explicit permission. Never publish live source as a workaround."],
   ["live-marker-evidence", "Restore complete immutable tree and introduced-commit evidence, then rerun delivery; unknown marker evidence cannot pass."],
   ["repository-instructions repository-rules", "Run delivery instructions to diagnose the candidate. Keep managed instructions unchanged and use only the declared .delivery/repo.json schema and catalog."],
+  ["repository-rules-merge-pending", "Resolve any real conflict, then rerun the required Delivery check on the current PR head once GitHub has current prospective merge evidence."],
+  ["repository-rules-auto-merge", "Disarm auto-merge for this policy PR and use the fresh, serialized manual merge flow. The disarm event rechecks the head."],
   ["batch-unsealed", "Keep an accumulating batch draft. Only on the maintainer's seal request, complete all outcomes and add valid Acceptance."],
   ["batch-identity", "Use one verified same-repository batch branch into the repository's default target."],
   ["batch-policy-path batch-openspec", "Move repository policy, managed instructions or active OpenSpec work into a separate delivery PR."],

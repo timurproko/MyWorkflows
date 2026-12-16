@@ -52,15 +52,17 @@ export function judgeInstructionFile(path, content, template) {
  * only be deleted or shrink, which lets a repository move its content into docs in more than one step.
  * Returns `null` when clean, otherwise one bounded detail string.
  */
-export async function inspectRepositoryInstructions(reader, pull, { template, rulesOnly = false } = {}) {
+export async function inspectRepositoryInstructions(reader, pull, { template, rulesOnly = false, onRulesTouched } = {}) {
   const files = await reader.pages(`/pulls/${pull.number}/files`, 3000);
   if ((pull.changed_files !== undefined && pull.changed_files !== files.length) || files.some(file => typeof file?.filename !== "string"
     || (file.status === "renamed" || file.previous_filename !== undefined) && typeof file.previous_filename !== "string")) {
     return `${RULES_PATH}: incomplete changed-file evidence`;
   }
   if (touchesRepositoryRules(files)) {
+    onRulesTouched?.();
     try { await validateRulesMerge(reader, pull); }
     catch (error) {
+      if (["repository-rules-merge-pending", "repository-rules-auto-merge"].includes(error?.archiveCode)) throw error;
       if (error?.archiveCode === "repository-rules") return error.archiveDetail;
       if (error?.archiveCode) return `${RULES_PATH}: unable to validate the prospective policy merge (${error.archiveCode})`;
       throw error;

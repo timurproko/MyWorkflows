@@ -286,7 +286,7 @@ Details: `docs/delivery-status.md` in MyWorkflows.
 
 A PR that links no change follows the same flow with the Automation section left out: the bot marks it ready
 when every outcome is ticked and the body is valid, and there is nothing to finalize. The opted-in small-change
-batch also waits for its explicit seal and valid Acceptance. No review-approval dispatch or caller migration is needed.
+batch also waits for its explicit seal and valid Acceptance. No review-approval dispatch is needed.
 
 ## 5. CI and handoff
 
@@ -460,7 +460,8 @@ separately managed. Pinned adopters update the reusable workflow reference and m
 Immediately before merging, re-read the PR and require: open, not draft, into the default branch, mergeable,
 every required check successful on the current head, and that head finalized if it links a change. For a PR
 changing `.delivery/repo.json` or its skill catalog (including removals/renames), serialize maintainer merges and
-keep auto-merge off. Run `delivery check-body --pr <number> --final` immediately before the merge; it validates
+keep auto-merge off. The repository must already forward `auto_merge_enabled` and `auto_merge_disabled` via the updated
+Delivery caller. Run `delivery check-body --pr <number> --final` immediately before the merge; it validates
 GitHub's prospective tree with that exact head and the live target as parents. An older green check is not enough.
 If the head, target or merge evidence moves or is unavailable, stop and recheck with fresh authorization rather than
 merging against stale evidence. The read and merge are not atomic on non-strict GitHub protection; do not allow

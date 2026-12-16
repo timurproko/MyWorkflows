@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { checkDelivery } from "../scripts/delivery-check.mjs";
+import { checkDelivery, deliveryCheckExitCode, main as runDeliveryCheck, settleDelivery } from "../scripts/delivery-check.mjs";
 import { inspectCheckoutRules, inspectRulesSnapshot, parseRepositoryRules, readAcceptedRepositoryRules, validateRulesMerge } from "../scripts/repository-rules.mjs";
 import { checkPullOpenSpec } from "../scripts/openspec-preflight.mjs";
 import { inspectRepositoryInstructions } from "../scripts/repository-instructions.mjs";
@@ -18,6 +18,9 @@ const head = "a".repeat(40), layer = "b".repeat(40), blob = "c".repeat(40), skil
 const entry = (path: string, sha: string, type = "tree", mode = type === "tree" ? "040000" : "100644") => ({ path, sha, type, mode });
 const pull = { state: "open", draft: true, number: 5, head: { sha: head }, base: { ref: "trunk", sha: target, repo: { full_name: repository } }, body: "" };
 const apiRef = (ref: string, sha: string) => ({ ref: `refs/${ref}`, object: { sha, type: "commit" } });
+const prRoute = `${prefix}/pulls/5`, mergeRoute = `${prefix}/git/ref/pull/5/merge`;
+const checkDependencies = { inspectMarkers: async () => null, inspectAttribution: async () => null,
+  inspectUnassociated: async () => ({ blocked: false }) };
 const tree = (sha: string, ...entries: ReturnType<typeof entry>[]) => ({ sha, tree: entries, truncated: false });
 function remote(text: string | object, files = [{ filename: ".delivery/repo.json" }]) {
   const content = bytes(text);
@@ -87,15 +90,82 @@ describe("repository policy schema and snapshots", () => {
   it("refuses stale prospective parentage, armed auto-merge and a target that moves during inspection", async () => {
     const stale = remote({ version: 1 });
     stale.routes[`${prefix}/git/ref/heads/trunk`] = apiRef("heads/trunk", "f".repeat(40));
-    await expect(validateRulesMerge(stale.reader, pull)).rejects.toMatchObject({ archiveDetail: expect.stringContaining("stale or unproven prospective merge") });
+    await expect(validateRulesMerge(stale.reader, pull)).rejects.toMatchObject({ archiveCode: "repository-rules-merge-pending", archiveDetail: expect.stringContaining("stale prospective merge") });
     const race = remote({ version: 1 });
     const get = race.reader.get.getMockImplementation()!;
     race.reader.get.mockImplementation(async route => {
       if (route === `${prefix}/git/trees/${mergedTree}`) race.routes[`${prefix}/git/ref/heads/trunk`] = apiRef("heads/trunk", "f".repeat(40));
       return get(route);
     });
-    await expect(validateRulesMerge(race.reader, pull)).rejects.toMatchObject({ archiveDetail: expect.stringContaining("target changed during policy validation") });
-    await expect(validateRulesMerge(race.reader, { ...pull, auto_merge: {} })).rejects.toMatchObject({ archiveDetail: expect.stringContaining("turn off auto-merge") });
+    await expect(validateRulesMerge(race.reader, pull)).rejects.toMatchObject({ archiveCode: "repository-rules-merge-pending", archiveDetail: expect.stringContaining("target changed during policy validation") });
+    await expect(validateRulesMerge(race.reader, { ...pull, auto_merge: {} })).rejects.toMatchObject({ archiveCode: "repository-rules-auto-merge", archiveDetail: expect.stringContaining("turn off auto-merge") });
+  });
+
+  it.each(["404", "stale"])("settles pending %s merge evidence and validates the same head when it appears", async kind => {
+    const { reader, routes } = remote({ version: 1 });
+    routes[prRoute] = { ...pull, draft: false };
+    const get = reader.get.getMockImplementation()!;
+    let attempts = 0;
+    reader.get.mockImplementation(async route => {
+      if (kind === "404" && route === mergeRoute && ++attempts === 1) throw Object.assign(new Error("HTTP 404"), { archiveCode: "github-not-found" });
+      if (kind === "stale" && route === `${prefix}/git/commits/${merged}` && ++attempts === 1) {
+        return { sha: merged, parents: [{ sha: "f".repeat(40) }, { sha: head }], tree: { sha: mergedTree } };
+      }
+      return get(route);
+    });
+    const check = () => checkDelivery({ reader, number: 5, expectedHead: head, ...checkDependencies });
+    const sleep = vi.fn(async () => {});
+    await expect(settleDelivery(check, { attempts: 3, sleep })).resolves.toEqual({ outcome: "pass", reason: "unlinked" });
+    expect(sleep).toHaveBeenCalledTimes(1);
+    expect(attempts).toBe(2);
+  });
+
+  it("fails closed after the settle budget while policy errors and permission refusals do not retry", async () => {
+    for (const [failure, reason, sleeps] of [["github-not-found", "repository-rules-merge-pending", 2],
+      ["github-request", "repository-instructions", 0], ["invalid-policy", "repository-instructions", 0]] as const) {
+      const { reader } = remote(failure === "invalid-policy" ? { version: 2 } : { version: 1 });
+      const get = reader.get.getMockImplementation()!;
+      reader.get.mockImplementation(async route => {
+        if (route === mergeRoute) throw Object.assign(new Error("ref unavailable"), { archiveCode: failure });
+        return get(route);
+      });
+      const sleep = vi.fn(async () => {});
+      const result = await settleDelivery(() => checkDelivery({ reader, number: 5, expectedHead: head, ...checkDependencies }), { attempts: 3, sleep });
+      expect(result.reason).toBe(reason);
+      expect(deliveryCheckExitCode(result)).toBe(1);
+      expect(sleep).toHaveBeenCalledTimes(sleeps);
+    }
+  });
+
+  it.each(["first", "final"])("refuses policy auto-merge armed on the %s PR read without settling it into green", async when => {
+    const { reader } = remote({ version: 1 });
+    const get = reader.get.getMockImplementation()!;
+    let reads = 0;
+    reader.get.mockImplementation(async route => {
+      if (route === prRoute) return { ...pull, draft: false, auto_merge: ++reads === (when === "first" ? 1 : 2) ? {} : null };
+      return get(route);
+    });
+    const sleep = vi.fn(async () => {});
+    const result = await settleDelivery(() => checkDelivery({ reader, number: 5, expectedHead: head, ...checkDependencies }), { attempts: 3, sleep });
+    expect(result).toMatchObject({ outcome: "fail", reason: "repository-rules-auto-merge" });
+    expect(reads).toBe(2);
+    expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it("a forwarded arming event reruns the same green head and refuses policy even if REST has not caught up", async () => {
+    const { reader, routes } = remote({ version: 1 });
+    routes[prRoute] = { ...pull, draft: false, auto_merge: null };
+    const workflow = (action: string, nextReader = reader) => runDeliveryCheck({ GITHUB_REPOSITORY: repository,
+      GITHUB_EVENT_NAME: "pull_request_target", DELIVERY_PR_ACTION: action, DELIVERY_PR_NUMBER: "5", DELIVERY_EXPECTED_HEAD: head },
+    { reader: nextReader, check: args => checkDelivery({ ...args, ...checkDependencies }), log: () => {} });
+    await expect(workflow("synchronize")).resolves.toEqual({ outcome: "pass", reason: "unlinked" });
+    await expect(workflow("auto_merge_enabled")).resolves.toMatchObject({ outcome: "fail", reason: "repository-rules-auto-merge" });
+    await expect(workflow("auto_merge_disabled")).resolves.toEqual({ outcome: "pass", reason: "unlinked" });
+    routes[prRoute] = { ...pull, state: "closed", draft: false, auto_merge: null };
+    await expect(workflow("auto_merge_enabled")).resolves.toMatchObject({ outcome: "fail", reason: "repository-rules-auto-merge" });
+    const ordinary = remote({ version: 1 }, [{ filename: "src/product.ts" }]);
+    ordinary.routes[prRoute] = { ...pull, draft: false, auto_merge: {} };
+    await expect(workflow("auto_merge_enabled", ordinary.reader)).resolves.toEqual({ outcome: "pass", reason: "unlinked" });
   });
 
   it("refuses the second clean Git merge when cataloging and deleting a skill in either order", async () => {
