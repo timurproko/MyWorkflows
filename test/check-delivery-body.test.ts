@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -49,6 +50,27 @@ describe("delivery body check", () => {
   it("checks a body that links no change as a plain delivery", () => {
     expect(inspectDeliveryBody("## Proposal\n\nNo automation.\n"))
       .toEqual({ ok: false, complete: false, linked: false, reason: "draft-implementation-progress-missing" });
+  });
+
+  // A description Infinitary published as a story, as GitHub returned it for a real linked delivery.
+  const story = readFileSync("test/fixtures/story-description/published.md", "utf8");
+
+  it("accepts a linked delivery whose description Infinitary published as a story", () => {
+    expect(inspectDeliveryBody(story)).toEqual({ ok: true, complete: true });
+    expect(inspectDeliveryBody(story, { final: true })).toEqual({ ok: true, complete: true });
+  });
+
+  it("validates the final form of a story before its last outcome is ticked", () => {
+    const unticked = story.replace("\\- \\[x\\] The hand\\-input spec", "\\- \\[ \\] The hand\\-input spec");
+    expect(unticked).not.toBe(story);
+    expect(inspectDeliveryBody(unticked)).toEqual({ ok: true, complete: false });
+    expect(inspectDeliveryBody(unticked, { final: true })).toEqual({ ok: true, complete: false });
+  });
+
+  it("applies the Acceptance content rules to the text a story escaped", () => {
+    const placeholder = story.replace("\\- A pinch made away from every control", "\\- Rows render as &lt;job&gt; placeholders and a pinch made away from every control");
+    expect(placeholder).not.toBe(story);
+    expect(inspectDeliveryBody(placeholder)).toEqual({ ok: false, complete: true, reason: "draft-acceptance-checklist-item" });
   });
 
   it("reads a body file or a pull request body", async () => {

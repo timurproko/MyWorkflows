@@ -6,6 +6,7 @@ import { archiveFailure, SHA } from "./openspec-archive-policy.mjs";
 import { targetBranch } from "./delivery-target.mjs";
 import { outsidePromotionScope, samePromotionSnapshot } from "./openspec-finalization-publication.mjs";
 import { inspectSmallBatchBody, isSmallBatchPull, requireBatchAncestry, validateSmallBatchScope } from "./small-batch.mjs";
+import { deliveryText } from "./story-description.mjs";
 
 /**
  * Plain delivery: the same draft, ticks and automatic readiness for a pull request that links no OpenSpec
@@ -15,7 +16,7 @@ import { inspectSmallBatchBody, isSmallBatchPull, requireBatchAncestry, validate
 
 const checked = body => {
   let inImplementation = false;
-  return body.split("\n").map(line => {
+  return deliveryText(body).split("\n").map(line => {
     const text = line.replace(/\r$/, "");
     if (/^##\s/.test(text)) inImplementation = text === "## Implementation";
     return inImplementation ? line.replace(/^- \[ \] /, "- [x] ") : line;

@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -411,6 +412,22 @@ describe("trusted finalization publication", () => {
     const repeated = await f.reconcile();
     expect(repeated).toMatchObject({ disposition: "already-finalized", commits: [], bodyUpdated: false });
     expect(await f.remoteHead()).toBe(result.pushedHead);
+    expect(f.mutations).toHaveLength(1);
+  }, 90_000);
+
+  it("finalizes a ready head whose description Infinitary published as a story, keeping that layout", async () => {
+    const f = await fixture();
+    const story = readFileSync("test/fixtures/story-description/published.md", "utf8")
+      .replace('"change": "count\\-each\\-pinch\\-once"', '"change": "example"');
+    f.state.body = story;
+    const result = await f.reconcile();
+    expect(result).toMatchObject({ disposition: "finalized", bodyUpdated: true });
+    expect(f.mutations).toHaveLength(1);
+    const fence = "\\`\\`\\`openspec\\-implementation";
+    expect(f.state.body.split(fence)[0]).toBe(story.split(fence)[0]);
+    expect(finalizedHeadFromBody(f.state.body)).toBe(result.pushedHead);
+    await expect(validateVersion3Candidate(f.apiReader(), 7)).resolves.toMatchObject({ disposition: "ready-for-maintainer-integration" });
+    await expect(f.reconcile()).resolves.toMatchObject({ disposition: "already-finalized", bodyUpdated: false });
     expect(f.mutations).toHaveLength(1);
   }, 90_000);
 
