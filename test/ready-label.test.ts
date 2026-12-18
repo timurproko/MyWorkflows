@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { loadBaseLabels } from "../scripts/repository-labels.mjs";
 import { reconcileReadyLabel, readinessProtection } from "../scripts/ready-label.mjs";
@@ -913,6 +914,13 @@ describe("permitted approval descendants", () => {
     expect(await coveredApproval({ ...options, get: async path => path.includes("/trees/") ? { truncated: false, tree: [] } : commit({ author: { login: "owner" } }) })).toBe(false);
     expect(await coveredApproval({ ...options, appSlug: undefined })).toBe(false);
     expect(await coveredApproval({ ...options, get: async () => ({ truncated: true, tree: [] }) })).toBe(false);
+  });
+  it("allows the App's finalization of the change a story description links", async () => {
+    const story = readFileSync("test/fixtures/story-description/published.md", "utf8");
+    const finalize = commit({ commit: { message: "docs(openspec): finalize count-each-pinch-once" } });
+    const options = { pull: { ...pull, body: story }, approvedHead: head, appSlug: "delivery", pages: async () => [{ filename: "openspec/specs/hand-input/spec.md" }],
+      get: async path => path.includes("/trees/") ? { truncated: false, tree: [{ path: "openspec/changes/archive/2026-12-18-count-each-pinch-once/specs/hand-input/spec.md" }] } : finalize };
+    expect(await coveredApproval(options)).toBe(true);
   });
   it("requires App identity, base ancestry and exact clean merge-tree proof", async () => {
     const options = { pull: { ...pull, body: "" }, approvedHead: head, appSlug: "delivery", pages: async () => [],

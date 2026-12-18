@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { inspectDeliveryBody } from "../scripts/check-delivery-body.mjs";
 import { inspectPlainBody, promotePlainDraft } from "../scripts/plain-delivery.mjs";
@@ -9,6 +10,10 @@ const base = "a".repeat(40);
 const target = "c".repeat(40);
 const body = ({ first = "x", second = "x", acceptance = "## Acceptance\n\n- Using the example preserves the updated observable behavior.\n" } = {}) =>
   `## Proposal\n\nDeliver the example behavior.\n\n## Implementation\n\n- [${first}] Implement the updated example behavior and its fixture.\n- [${second}] Reconcile the example documentation with the new behavior.\n\n${acceptance}`;
+
+// A story Infinitary published, without the Automation section, as a repository without OpenSpec publishes it.
+const story = readFileSync("test/fixtures/story-description/published.md", "utf8").replace(/## Automation\n[\s\S]*?(?=### Risk)/, "");
+const untickedStory = story.replace("\\- \\[x\\] The hand\\-input spec", "\\- \\[ \\] The hand\\-input spec");
 
 function setup({ pullBody = body(), pull = {}, ancestry = true, association = { blocked: false }, changed = false }: Record<string, any> = {}) {
   const snapshot = { number: 4, state: "open", draft: true, node_id: "PR_node", body: pullBody,
@@ -38,6 +43,12 @@ describe("plain delivery body", () => {
       .toMatchObject({ ok: false, reason: "draft-implementation-progress-validation" });
     expect(inspectPlainBody(`${body()}\n## Automation\n\nnothing\n`)).toMatchObject({ ok: false, reason: "draft-acceptance-layout-sections" });
   });
+
+  it("validates the final form of a story that links no change before its last outcome is ticked", () => {
+    expect(untickedStory).not.toBe(story);
+    expect(inspectPlainBody(untickedStory)).toEqual({ ok: true, complete: false, linked: false });
+    expect(inspectPlainBody(untickedStory, { final: true })).toEqual({ ok: true, complete: false, linked: false });
+  });
 });
 
 describe("plain draft promotion", () => {
@@ -52,6 +63,12 @@ describe("plain draft promotion", () => {
       await expect(run()).resolves.toMatchObject({ disposition: "promoted", head });
       expect(ready).toEqual([[4, "PR_node"]]);
     }
+  });
+
+  it("marks a complete story draft that links no change ready", async () => {
+    const { run, ready } = setup({ pullBody: story });
+    await expect(run()).resolves.toMatchObject({ disposition: "promoted", head, promoted: true });
+    expect(ready).toEqual([[4, "PR_node"]]);
   });
 
   it("marks a complete, current, same-repository draft ready", async () => {

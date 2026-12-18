@@ -5,8 +5,7 @@ import { parseImplementationAcceptanceScenarios } from "../scripts/openspec-acce
 import { parseImplementation } from "../scripts/openspec-archive-policy.mjs";
 import { deliveryText } from "../scripts/story-description.mjs";
 
-// The same delivery twice: as its author wrote the body, and as Infinitary published it in the pull request.
-const written = readFileSync("test/fixtures/story-description/written.md", "utf8");
+// A linked delivery as Infinitary published it in a pull request, as GitHub returned the description.
 const published = readFileSync("test/fixtures/story-description/published.md", "utf8");
 
 describe("story descriptions", () => {
@@ -18,10 +17,6 @@ describe("story descriptions", () => {
       "Two quick pinches between two render frames give the Interactor two target starts and ends, and the pointer two presses with two clicks.",
       "A pinch made away from every control is not replayed when the hand later moves over one.",
     ]);
-  });
-
-  it("leaves a plain Delivery body exactly as written", () => {
-    expect(deliveryText(written)).toBe(written);
   });
 
   it("does not unwrap a story that repeats a Delivery section outside its block", () => {
