@@ -11,7 +11,7 @@ import { prepareSinglePrDelivery, replaceImplementationMetadata } from "./opensp
 import { gitOpenSpecSnapshot, readCanonicalSpecs } from "./openspec-delivery-git.mjs";
 import { parseConditionalAcceptance } from "./openspec-delivery-policy.mjs";
 import { classifySpecBase, replaySpecSnapshot } from "./spec-base-impact.mjs";
-import { archiveFailure, archivePaths, assertArchiveDiff, parseImplementation, SHA } from "./openspec-archive-policy.mjs";
+import { archiveFailure, archivePaths, assertArchiveDiff, parseImplementation, parseImplementationToFinalize, SHA } from "./openspec-archive-policy.mjs";
 import { targetBranch } from "./delivery-target.mjs";
 import { promotePlainDraft } from "./plain-delivery.mjs";
 import { inspectSmallBatchBody, isSmallBatchPull, validateSmallBatchScope } from "./small-batch.mjs";
@@ -38,7 +38,7 @@ export function classifyFinalizationCandidate(pull, repository, { allowDraft = f
   if (pull.draft !== false && pull.draft !== true) throw archiveFailure("finalization-candidate-identity");
   if (pull.draft && !allowDraft) return { skip: "draft" };
   let implementation = null;
-  try { implementation = parseImplementation(pull.body ?? ""); } catch { return { skip: "malformed-metadata" }; }
+  try { implementation = parseImplementationToFinalize(pull.body ?? ""); } catch { return { skip: "malformed-metadata" }; }
   if (!implementation) return { skip: "unassociated" };
   if (implementation.version !== 3) return { skip: `legacy-version-${implementation.version}` };
   if (pull.draft && outsidePromotionScope(pull, repository)) return { skip: "draft-ineligible-identity" };

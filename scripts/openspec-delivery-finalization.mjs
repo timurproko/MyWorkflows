@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
-import { archiveFailure, archivePaths, assertArchiveDiff, assertRepositoryPath, inspectTasks, parseImplementation, retiredCapability, SHA } from "./openspec-archive-policy.mjs";
+import { archiveFailure, archivePaths, assertArchiveDiff, assertRepositoryPath, inspectTasks, parseImplementation, parseImplementationToFinalize, retiredCapability, SHA } from "./openspec-archive-policy.mjs";
 import { parseImplementationAcceptanceScenarios } from "./openspec-acceptance-checklist.mjs";
 import { conditionalAcceptanceBytes, deliveryContentDigest, parseConditionalAcceptance,
   verifyConditionalAcceptance } from "./openspec-delivery-policy.mjs";
@@ -43,7 +43,7 @@ function diffEntries(before, after) {
 }
 
 export function replaceImplementationMetadata(body, metadata) {
-  parseImplementation(body);
+  parseImplementationToFinalize(body);
   const story = storyDeliveryBlock(body);
   const lines = story ? story.lines : body.replaceAll("\r\n", "\n").split("\n");
   const [from, to] = story ? [story.from, story.to] : [0, lines.length];

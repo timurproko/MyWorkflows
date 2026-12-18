@@ -245,7 +245,9 @@ Body rules, enforced by the bot:
   `## Before and after` and `## Checked` sections come first, these sections follow as the story's own `##`
   sections with each line escaped, and `### Risk` closes it. The bot reads only these sections, unescaped, under the
   same rules, and records finalization in the same escaped form. A story that repeats one of these headings
-  anywhere else is read as written and refused.
+  anywhere else is read as written and refused. When a story is republished without some of the bot's
+  Automation lines, the bot writes the whole record back from the finalized branch on its next run; a line the
+  story still carries must be valid.
 
 Then hand off and **stop**. Implement only after the maintainer approves the plan and asks for the
 implementation. One explicit instruction can do both for a plan already presented; ask only about a decision
