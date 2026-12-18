@@ -77,6 +77,31 @@ export function strictJson(text, limit = 16 * 1024) {
 }
 
 export function parseImplementation(text) {
+  return readImplementation(text, false);
+}
+
+/**
+ * The implementation record as finalization reads it before rewriting it from the head's tree. `archive` and
+ * `acceptanceManifest` are finalization's own output, so a version-3 record with finalization fields that lacks
+ * either of them is read as not finalized instead of refused, and the next run writes the whole record back. This
+ * happens when a description is republished from an older copy, as Infinitary republishes a story with only the
+ * Automation lines its author saved. A finalization field the record does carry must still be valid, and a valid
+ * `finalizedHead` is kept so a record certified for this exact head is only verified, never repaired.
+ */
+export function parseImplementationToFinalize(text) {
+  return readImplementation(text, true);
+}
+
+function unfinalizedRecord(value) {
+  requireValue(value.finalizedHead === undefined || typeof value.finalizedHead === "string" && SHA.test(value.finalizedHead), "delivery-head");
+  const folder = `openspec/changes/archive/\\d{4}-\\d{2}-\\d{2}-${value.change.replaceAll("-", "\\-")}/`;
+  for (const [key, pattern] of [["archive", `^${folder}$`], ["acceptanceManifest", `^${folder}acceptance\\.md$`]]) {
+    if (Object.hasOwn(value, key)) requireValue(typeof value[key] === "string" && new RegExp(pattern).test(value[key]), "delivery-paths");
+  }
+  return { version: value.version, change: value.change, ...(value.finalizedHead === undefined ? {} : { finalizedHead: value.finalizedHead }) };
+}
+
+function readImplementation(text, toFinalize) {
   const value = metadataBlock(deliveryText(text), "openspec-implementation");
   if (value === null) return null;
   object(value, ["version", "change"], ["specificationPr", "archivePreparationTasks", "archive", "acceptanceManifest", "finalizedHead"]);
@@ -87,6 +112,7 @@ export function parseImplementation(text) {
     requireValue(!Object.hasOwn(value, "archivePreparationTasks"), "metadata-fields");
     const finalized = Object.hasOwn(value, "archive") || Object.hasOwn(value, "acceptanceManifest") || Object.hasOwn(value, "finalizedHead");
     if (finalized) {
+      if (toFinalize && !(Object.hasOwn(value, "archive") && Object.hasOwn(value, "acceptanceManifest"))) return unfinalizedRecord(value);
       requireValue(typeof value.archive === "string" && typeof value.acceptanceManifest === "string", "delivery-paths");
       requireValue(value.finalizedHead === undefined || typeof value.finalizedHead === "string" && SHA.test(value.finalizedHead), "delivery-head");
       assertRepositoryPath(value.archive.slice(0, -1));

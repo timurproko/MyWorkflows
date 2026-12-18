@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ARCHIVE_TASKS, archivePaths, assertArchiveDiff, assertRepositoryPath, inspectTasks, metadataBlock, parseImplementation, retiredCapability } from "../scripts/openspec-archive-policy.mjs";
+import { ARCHIVE_TASKS, archivePaths, assertArchiveDiff, assertRepositoryPath, inspectTasks, metadataBlock, parseImplementation, parseImplementationToFinalize, retiredCapability } from "../scripts/openspec-archive-policy.mjs";
 
 const headSha = "a".repeat(40);
 const implementation = { version: 1 as const, change: "example-change", specificationPr: 10 };
@@ -30,6 +30,19 @@ describe("archive evidence metadata", () => {
     expect(() => parseImplementation(block("openspec-implementation", { ...finalized, specificationPr: 10 }))).toThrow("metadata-fields");
     expect(() => parseImplementation(block("openspec-implementation", { ...finalized, archivePreparationTasks: {} }))).toThrow("metadata-fields");
     expect(() => parseImplementation(block("openspec-implementation", { ...value, finalizedHead: "a".repeat(40) }))).toThrow("metadata-fields");
+  });
+
+  it("lets finalization rewrite a record republished without part of its finalization, but not a wrong one", () => {
+    // A story republished from its author's saved copy kept `archive` and lost `acceptanceManifest` and `finalizedHead`.
+    const draft = { version: 3, change: "example-change" };
+    const archive = "openspec/changes/archive/2026-09-15-example-change/";
+    const read = (value: unknown) => parseImplementationToFinalize(block("openspec-implementation", value));
+    expect(read({ ...draft, archive })).toEqual(draft);
+    expect(read({ ...draft, acceptanceManifest: `${archive}acceptance.md`, finalizedHead: headSha })).toEqual({ ...draft, finalizedHead: headSha });
+    expect(() => read({ ...draft, archive: "openspec/changes/archive/2026-09-15-other-change/" })).toThrow("delivery-paths");
+    expect(() => read({ ...draft, acceptanceManifest: `${archive}tasks.md` })).toThrow("delivery-paths");
+    expect(() => read({ ...draft, archive, finalizedHead: "short" })).toThrow("delivery-head");
+    expect(() => read({ ...draft, archive: `${archive}x/`, acceptanceManifest: `${archive}acceptance.md` })).toThrow("delivery-paths");
   });
 
   it("rejects duplicate JSON keys, including escaped aliases", () => {

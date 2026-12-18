@@ -12,6 +12,7 @@ import { refreshReadyPullRequests } from "../scripts/ready-pull-request-refresh.
 import { classifyFinalizationCandidate, reconcileFinalization } from "../scripts/openspec-finalization-publication.mjs";
 import { reportResult } from "../scripts/publish-openspec-finalization.mjs";
 import { deliverySummary } from "../scripts/delivery-status.mjs";
+import { checkDelivery } from "../scripts/delivery-check.mjs";
 
 const execute = promisify(execFile);
 const roots: string[] = [];
@@ -429,6 +430,28 @@ describe("trusted finalization publication", () => {
     await expect(validateVersion3Candidate(f.apiReader(), 7)).resolves.toMatchObject({ disposition: "ready-for-maintainer-integration" });
     await expect(f.reconcile()).resolves.toMatchObject({ disposition: "already-finalized", bodyUpdated: false });
     expect(f.mutations).toHaveLength(1);
+  }, 90_000);
+
+  it("writes back the record a republished story description dropped, so the Delivery check passes again", async () => {
+    // Infinitary republished a finalized story from its author's saved copy: `archive` survived, while
+    // `acceptanceManifest` and `finalizedHead` were lost and both finalization and the Delivery check refused the body.
+    const f = await fixture();
+    const asExample = (text: string) => text.replaceAll("count\\-each\\-pinch\\-once", "example").replaceAll("2026\\-12\\-18", "2026\\-09\\-16");
+    f.state.body = asExample(readFileSync("test/fixtures/story-description/published.md", "utf8"));
+    const first = await f.reconcile();
+    const republished = asExample(readFileSync("test/fixtures/story-description/republished.md", "utf8"));
+    f.state.body = republished;
+    const result = await f.reconcile();
+    expect(result).toMatchObject({ disposition: "body-updated", pushedHead: first.pushedHead, commits: [], bodyUpdated: true });
+    expect(await f.remoteHead()).toBe(first.pushedHead);
+    const archive = "openspec/changes/archive/2026-09-16-example/";
+    expect(parseImplementation(f.state.body)).toEqual({ version: 3, change: "example", archive,
+      acceptanceManifest: `${archive}acceptance.md`, finalizedHead: first.pushedHead });
+    const fence = "\\`\\`\\`openspec\\-implementation", closing = "&lt;\\/details&gt;";
+    expect(f.state.body.split(fence)[0]).toBe(republished.split(fence)[0]);
+    expect(f.state.body.slice(f.state.body.indexOf(closing))).toBe(republished.slice(republished.indexOf(closing)));
+    await expect(checkDelivery({ reader: f.apiReader(), number: 7, expectedHead: first.pushedHead, inspectMarkers: async () => null,
+      inspectAttribution: async () => null, inspectInstructions: async () => null })).resolves.toEqual({ outcome: "pass", reason: "finalized" });
   }, 90_000);
 
   it("normalizes an existing unbound finalized body without changing the branch", async () => {
