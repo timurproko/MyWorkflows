@@ -9,6 +9,7 @@ import { conditionalAcceptanceBytes, deliveryContentDigest, parseConditionalAcce
 import { loadArchiveTool } from "./openspec-archive-staging.mjs";
 import { validatePinnedChange } from "./openspec-validation.mjs";
 import { inspectPlanningArtifacts, requireDeliveryArtifacts } from "./openspec-artifacts.mjs";
+import { escapeStoryText, storyDeliveryBlock, unescapeStoryText } from "./story-description.mjs";
 
 const MAX_FILE = 8 * 1024 * 1024;
 
@@ -43,22 +44,29 @@ function diffEntries(before, after) {
 
 export function replaceImplementationMetadata(body, metadata) {
   parseImplementation(body);
-  const lines = body.replaceAll("\r\n", "\n").split("\n");
+  const story = storyDeliveryBlock(body);
+  const lines = story ? story.lines : body.replaceAll("\r\n", "\n").split("\n");
+  const [from, to] = story ? [story.from, story.to] : [0, lines.length];
+  const read = story ? unescapeStoryText : line => line;
   let start = -1;
   let end = -1;
   let marker = "";
-  for (let index = 0; index < lines.length; index += 1) {
-    const opening = /^ {0,3}(`{3,}|~{3,})openspec-implementation\s*$/.exec(lines[index]);
+  for (let index = from; index < to; index += 1) {
+    const opening = /^ {0,3}(`{3,}|~{3,})openspec-implementation\s*$/.exec(read(lines[index]));
     if (!opening) continue;
     if (start !== -1) throw archiveFailure("metadata-duplicate");
     start = index;
     marker = opening[1];
-    for (let cursor = index + 1; cursor < lines.length; cursor += 1) {
-      if (new RegExp(`^ {0,3}${marker[0]}{${marker.length},}\\s*$`).test(lines[cursor])) { end = cursor; break; }
+    for (let cursor = index + 1; cursor < to; cursor += 1) {
+      if (new RegExp(`^ {0,3}${marker[0]}{${marker.length},}\\s*$`).test(read(lines[cursor]))) { end = cursor; break; }
     }
   }
   if (start < 0 || end < 0) throw archiveFailure("metadata-unclosed");
-  const replacement = [lines[start], JSON.stringify(metadata, null, 2), lines[end]];
+  const json = JSON.stringify(metadata, null, 2);
+  // A story keeps one escaped paragraph per line, so the record stays in the layout the description was published in.
+  const replacement = story
+    ? [lines[start], ...json.split("\n").flatMap(line => ["", escapeStoryText(line.trim())]), "", lines[end]]
+    : [lines[start], json, lines[end]];
   return [...lines.slice(0, start), ...replacement, ...lines.slice(end + 1)].join("\n");
 }
 

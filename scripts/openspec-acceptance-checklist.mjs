@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { archiveFailure } from "./openspec-archive-policy.mjs";
+import { deliveryText } from "./story-description.mjs";
 
 export const MIN_ACCEPTANCE_CHECKS = 1;
 export const MAX_ACCEPTANCE_CHECKS = 10;
@@ -33,7 +34,7 @@ const normalizedBody = value => {
   if (typeof value !== "string" || Buffer.byteLength(value) > MAX_BODY_BYTES || value.replaceAll("\r\n", "").includes("\r")) {
     throw archiveFailure("acceptance-checklist-body");
   }
-  return value.replaceAll("\r\n", "\n");
+  return deliveryText(value.replaceAll("\r\n", "\n"));
 };
 const normalizedCheck = value => value.normalize("NFKC").toLocaleLowerCase("en-US")
   .replaceAll(/[^\p{L}\p{N}]+/gu, " ").trim();

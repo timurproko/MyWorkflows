@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
 import { placeholderPurpose, prepareSinglePrDelivery, replaceImplementationMetadata } from "../scripts/openspec-delivery-finalization.mjs";
 // The pinned tool's own skeleton builder (not a package export); used only to pin the placeholder wording.
@@ -319,5 +320,18 @@ describe("in-branch OpenSpec delivery finalization", () => {
       acceptanceManifest: "openspec/changes/archive/2026-09-15-example/acceptance.md" });
     expect(updated).toContain("## Acceptance");
     expect(updated.match(/openspec-implementation/g)).toHaveLength(1);
+  });
+
+  it("records metadata in a story description in the escaped layout it was published in", () => {
+    const story = readFileSync("test/fixtures/story-description/published.md", "utf8");
+    expect(replaceImplementationMetadata(story, { version: 3, change: "count-each-pinch-once" })).toBe(story);
+    const archive = "openspec/changes/archive/2026-12-18-count-each-pinch-once/";
+    const metadata = { version: 3, change: "count-each-pinch-once", archive, acceptanceManifest: `${archive}acceptance.md`, finalizedHead: "a".repeat(40) };
+    const updated = replaceImplementationMetadata(story, metadata);
+    expect(parseImplementation(updated)).toEqual(metadata);
+    const fence = "\\`\\`\\`openspec\\-implementation";
+    expect(updated.split(fence)[0]).toBe(story.split(fence)[0]);
+    expect(updated.slice(updated.indexOf("&lt;\\/details&gt;"))).toBe(story.slice(story.indexOf("&lt;\\/details&gt;")));
+    expect(updated).toContain('"archive": "openspec\\/changes\\/archive\\/2026\\-12\\-18\\-count\\-each\\-pinch\\-once\\/",');
   });
 });

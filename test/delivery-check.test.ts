@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { promisify } from "node:util";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -29,6 +30,12 @@ describe("delivery check", () => {
     const inspectUnassociated = async () => ({ blocked: true, reason: "missing-implementation-association", changes: ["example-change"] });
     await expect(run({}, { inspectUnassociated }))
       .resolves.toEqual({ outcome: "fail", reason: "missing-implementation-association", detail: "example-change" });
+  });
+
+  it("reads the change a story description links instead of refusing the carried change as unlinked", async () => {
+    const story = readFileSync("test/fixtures/story-description/published.md", "utf8");
+    const inspectUnassociated = async () => ({ blocked: true, reason: "missing-implementation-association", changes: ["count-each-pinch-once"] });
+    await expect(run({ body: story }, { inspectUnassociated })).resolves.toEqual({ outcome: "wait", reason: "awaiting-finalization" });
   });
 
   it("waits while a draft or an unfinalized head is not deliverable", async () => {

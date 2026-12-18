@@ -1,5 +1,6 @@
 import { labelNames } from "./repository-labels.mjs";
 import { proveDeliveryRestore } from "./ready-label-restore.mjs";
+import { deliveryText } from "./story-description.mjs";
 
 export const SHA = /^[a-f0-9]{40}$/;
 export const READY_RECORD = "<!-- delivery-review-v1\n";
@@ -56,7 +57,7 @@ export async function coveredApproval({ pull, approvedHead, get, pages, appSlug,
   if (head === approvedHead) return true;
   if (!/^[a-zA-Z0-9-]+$/.test(appSlug ?? "")) return false;
   let association;
-  try { association = JSON.parse(/```openspec-implementation\s*\n([\s\S]*?)\n```/.exec(pull.body ?? "")?.[1] ?? "null"); } catch { return false; }
+  try { association = JSON.parse(/```openspec-implementation\s*\n([\s\S]*?)\n```/.exec(deliveryText(pull.body ?? ""))?.[1] ?? "null"); } catch { return false; }
   const change = association?.change;
   let prefixes = [];
   if (/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(change ?? "")) {

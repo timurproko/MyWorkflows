@@ -14,6 +14,7 @@ import { checkLocalLiveMarkers, checkPullLiveMarkers } from "./live-marker-check
 import { archiveReaderFromGet } from "./openspec-archive-github.mjs";
 import { readAcceptedRepositoryRules, readRulesGit } from "./repository-rules.mjs";
 import { inspectSmallBatchBody, isSmallBatchBranch, isSmallBatchPull, requireBatchAncestry } from "./small-batch.mjs";
+import { deliveryText } from "./story-description.mjs";
 
 async function checkLocalPublication(body, context) {
   await checkLocalLiveMarkers();
@@ -27,7 +28,7 @@ async function checkPullPublication(body, number, context) {
 /** Check every Implementation item so `--final` validates the body the author is about to complete. */
 function withImplementationChecked(body) {
   let inImplementation = false;
-  return body.split("\n").map(line => {
+  return deliveryText(body).split("\n").map(line => {
     if (/^##\s/.test(line.replace(/\r$/, ""))) inImplementation = line.replace(/\r$/, "") === "## Implementation";
     return inImplementation ? line.replace(/^- \[ \] /, "- [x] ") : line;
   }).join("\n");

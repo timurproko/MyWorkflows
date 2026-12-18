@@ -1,3 +1,5 @@
+import { deliveryText } from "./story-description.mjs";
+
 export const ARCHIVE_TASKS = Object.freeze({
   recordEvidence: "Record verified implementation acceptance and merge evidence for archive preparation.",
   stageArchive: "Stage and verify delta synchronization and the archive move in an OpenSpec-only candidate.",
@@ -75,7 +77,7 @@ export function strictJson(text, limit = 16 * 1024) {
 }
 
 export function parseImplementation(text) {
-  const value = metadataBlock(text, "openspec-implementation");
+  const value = metadataBlock(deliveryText(text), "openspec-implementation");
   if (value === null) return null;
   object(value, ["version", "change"], ["specificationPr", "archivePreparationTasks", "archive", "acceptanceManifest", "finalizedHead"]);
   requireValue([1, 2, 3].includes(value.version) && typeof value.change === "string" && CHANGE.test(value.change), "implementation-identity");
