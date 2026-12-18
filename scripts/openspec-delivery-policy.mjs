@@ -56,7 +56,7 @@ export function parseConditionalAcceptance(text) {
 export function conditionalAcceptanceBytes(manifest) {
   const json = JSON.stringify(manifest, null, 2);
   parseConditionalAcceptance(`\`\`\`openspec-delivery\n${json}\n\`\`\``);
-  return `# Conditional implementation acceptance\n\nVerdict: accepted only when an authorized human directly merges the containing exact pull-request head after required current-head validation, explicitly asks the active agent to execute that protected exact-head merge while it is currently eligible, or personally enables native auto-merge for the unchanged head and GitHub integrates it after validation succeeds.\n\nThe maintainer integration decision accepts these scenarios:\n${manifest.acceptanceScenarios.map(item => `- ${item}`).join("\n")}\n\n\`\`\`openspec-delivery\n${json}\n\`\`\`\n`;
+  return `# Conditional implementation acceptance\n\nVerdict: accepted only when an authorized human directly merges the containing exact pull-request head after required current-head validation, explicitly asks the active agent to execute that protected exact-head merge while it is currently eligible, or, only when delivery policy permits it and repository auto-merge is enabled, personally enables native auto-merge for the unchanged head and GitHub integrates it after validation succeeds. The native auto-merge route does not apply to pull requests changing \`.delivery/repo.json\` or the repository skill catalog.\n\nThe maintainer integration decision accepts these scenarios:\n${manifest.acceptanceScenarios.map(item => `- ${item}`).join("\n")}\n\n\`\`\`openspec-delivery\n${json}\n\`\`\`\n`;
 }
 
 export function verifyConditionalAcceptance(manifest, { implementation, repository, sourcePr, archiveEntries, specEntries,
