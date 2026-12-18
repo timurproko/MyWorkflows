@@ -1,6 +1,6 @@
 # Stop routine review-label check cancellations
 
-Status: proposed; implementation waits for approval. MyWorkflows has no OpenSpec root, so this is the repository-local plan and the draft PR has no Automation section.
+Status: implemented after coordinator approval. MyWorkflows has no OpenSpec root, so this is the repository-local plan and the PR has no Automation section.
 
 ## Problem and evidence
 
@@ -28,6 +28,6 @@ Do not change any of those groups. The fix is only for Review labels; a syntacti
 
 ## Verification and rollout
 
-Update the existing YAML-aware scheduling contract and replace its single-slot example with a burst regression driven by the parsed config. Model reversal of event discovery and drain, assert no cancellation for both Review labels lanes on a normal burst, and exercise last-live-state convergence and successful settled checks with the existing readiness rules. Keep historical cancellation fixtures for policy regressions; verify capture ordering, cleanup-only and early skips still work. Run only the repository's targeted Vitest tests (`test/ready-label-coalescing.test.ts`, `test/ready-label-capture-workflow.test.ts`, `test/ready-label-ingress.test.ts`, `test/ready-label-unprotected.test.ts`, `test/ready-label-runner.test.ts`, `test/review-label-workflow-isolation.test.ts` and `test/review-label-sweep-workflow.test.ts`), not the full suite. Update the active README, label contract, rollout and shared-skill scheduling guidance; leave historical plans intact.
+The YAML-aware burst regression models reverse discovery and shows no pending replacements for either Review labels lane. The readiness tests exercise the last writer with settled checks, plus an old-head event that arrives late and evaluates the live head without repeating settled label writes. Historical cancellation fixtures, capture ordering, cleanup-only and early-skip contracts remain in place. The targeted Vitest run passed 194 tests across nine workflow, readiness and documentation files; the full suite was not run. The active README, label contract, rollout and shared-skill guidance document the queue and its limits.
 
 xrbuild and other callers using `@main` pick this up on new invocations after merge with no caller edit or permission change. Existing cancelled checks are not retroactively rewritten. An immutable pin must update the reusable reference and matching `tools_ref` together to take the fix. Legacy subscriptions may still create skipped workflow records; the completed-only template remains the optional caller-side noise reduction. No consumer is edited or triggered for validation.

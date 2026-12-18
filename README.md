@@ -167,13 +167,13 @@ It ranks each currently assigned managed name by its latest exact-name `labeled`
 with event-id ordering for equal timestamps, regardless of bot or person; current/historical aliases participate equally.
 `unlabeled` events never rank survivors. One missing addition is oldest; two or more missing additions warn without writes. Before any deletion, a separate safety guard defers if a currently assigned Review/Build lacks a valid exact-name addition or its latest visible action is removal. Nonempty older history for another role or alias cannot date that assignment, so readiness also defers without certifying Ready; the veto label is retained until history reconciles.
 Closed/merged PRs use the same all-role cleanup, including late additions after close. The sole live-state
-assignment writer uses native per-PR single-pending concurrency: running work finishes and the newest pending
-wake-up replaces older pending work. Immutable approval/push capture happens first in a separate event-preserving
-lane. Delivery's old readiness job now only captures push evidence, with no competing judgement or stage writes;
-closure recovery has its own closure-only group. Every survivor evaluates current facts, independent of discovery
-order. The zero-context self-check exclusion is unchanged; no differently named canceled auxiliary check is hidden.
-No fixed scheduling SLA is claimed. API failures, history delays, queue cancellation and the non-atomic
-read/DELETE race remain best-effort limits; the exclusivity subroutine adds/restores nothing. The readiness
+assignment writer runs one job per PR at a time with `queue: max` and `cancel-in-progress: false`, so normal
+bursts drain without cancelling pending work. Immutable approval/push capture happens first in a separate
+multi-pending lane. Delivery's old readiness job now only captures push evidence, with no competing judgement
+or stage writes; closure recovery has its own closure-only group. Every admitted evaluator checks current facts,
+independent of discovery order. The zero-context self-check exclusion is unchanged. Bursts can take longer to
+settle; GitHub limits each group to 100 pending jobs. API failures, history delays, overflow/explicit cancellation,
+and the non-atomic read/DELETE race remain limits. The exclusivity subroutine adds/restores nothing. The readiness
 subroutine separately captures head-bound approval and computes stages; drafts, open outcomes or non-green required CI never qualify for Ready, but valid approval can show Approved while waiting.
 Add the separate caller from `templates/review-labels-caller.yml` with review/push/body/draft/check subscriptions;
 keep both label actions out of delivery and test triggers. The [exact seven-consumer caller files and policy/test audit](docs/delivery-labels.md#scheduling-and-assignment-only-events)
