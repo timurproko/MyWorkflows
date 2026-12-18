@@ -241,6 +241,11 @@ Body rules, enforced by the bot:
   or manual testing.
 - The Automation block keeps that exact summary line. A repository without OpenSpec, or a PR that implements
   no change, omits the whole Automation section.
+- A description Infinitary publishes as a story is also accepted. Its `## Why`, `## What changed`,
+  `## Before and after` and `## Checked` sections come first, these sections follow as the story's own `##`
+  sections with each line escaped, and `### Risk` closes it. The bot reads only these sections, unescaped, under the
+  same rules, and records finalization in the same escaped form. A story that repeats one of these headings
+  anywhere else is read as written and refused.
 
 Then hand off and **stop**. Implement only after the maintainer approves the plan and asks for the
 implementation. One explicit instruction can do both for a plan already presented; ask only about a decision
