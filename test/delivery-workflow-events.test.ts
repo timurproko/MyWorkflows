@@ -167,9 +167,11 @@ describe("label-only delivery events", () => {
     expect(labels.match(/^  [a-z][\w-]*:/gm)).toEqual(["  workflow_call:", "  discover:", "  capture:", "  review-label-reconciliation:"]);
     expect(section).toContain("    continue-on-error: true");
     expect(section).toContain("    needs: [discover, capture]");
-    expect(section).toContain("group: delivery-review-label-reconciliation-${{ github.repository }}-${{ matrix.pr }}");
-    expect(section).not.toContain("queue: max");
-    expect(section).toContain("cancel-in-progress: false");
+    const concurrency = section.match(/^    concurrency:\n((?:      .*\n)+)/m)?.[1];
+    expect(concurrency).toBeDefined();
+    expect(concurrency).toContain("group: delivery-review-label-reconciliation-${{ github.repository }}-${{ matrix.pr }}");
+    expect(concurrency).toMatch(/^      queue: max$/m);
+    expect(concurrency).toMatch(/^      cancel-in-progress: false$/m);
     expect(section).toContain("repository: timurproko/MyWorkflows");
     expect(section).toContain("ref: ${{ inputs.tools_ref }}");
     expect(section).toContain("persist-credentials: false");

@@ -181,7 +181,7 @@ describe("open-PR stage continuity", () => {
   });
 });
 
-describe("capture before coalescing and final-state evaluation", () => {
+describe("capture before queued live-state evaluation", () => {
   it("captures immutable approval once before a later head/pending/closure wake-up", async () => {
     const f = await fixture();
     const options = { ...f.options, sourceId: 10 };
@@ -194,7 +194,7 @@ describe("capture before coalescing and final-state evaluation", () => {
     await f.reconcile({ event: { action: "completed" }, liveState: true, captureEvidence: false });
     expect(f.labels).toEqual(["unrelated"]);
   });
-  it("a captured push cannot finish an active Review when completion supersedes synchronize", async () => {
+  it("a captured push cannot finish an active Review when completion arrives after synchronize", async () => {
     const f = await fixture(); f.labels.splice(0, f.labels.length, f.name("under-review"));
     f.events[0].label.name = f.name("under-review"); f.runs[0].status = "queued";
     const event = { ...f.event, action: "synchronize", pull_request: { ...structuredClone(f.pull), updated_at: "2026-12-03T11:00:00Z" } };
@@ -270,11 +270,17 @@ describe("capture before coalescing and final-state evaluation", () => {
     expect(await f.reconcile({ event: undefined, sleep })).toMatchObject({ disposition: "review-changes-needed", mergeStateUnknown: true });
     expect(sleep).toHaveBeenCalledTimes(2); expect(f.labels).not.toContain(f.name("merge-ready"));
   });
-  it("a delayed old-head completion does not constrain fresh replacement-head checks", async () => {
+  it("a late old-head completion still evaluates the current head without repeating settled label writes", async () => {
     const f = await fixture(); f.events.splice(0); f.labels.splice(0); f.pull.head.sha = next; f.runs[0].head_sha = next;
     const original = f.api.getMockImplementation()!;
     f.api.mockImplementation(async (method, path, body) => path.endsWith("/actions/runs/99") ? { head_sha: head, status: "completed" } : original(method, path, body));
-    expect(await f.reconcile({ event: { action: "completed", workflow_run: { id: 99 } }, liveState: true })).toMatchObject({ disposition: "merge-ready", head: next });
+    const writerOptions = { liveState: true, captureEvidence: false };
+    expect(await f.reconcile({ ...writerOptions, event: { action: "edited", pull_request: structuredClone(f.pull) } })).toMatchObject({ disposition: "merge-ready", head: next });
+    expect(f.labels).toEqual([f.name("merge-ready")]);
+    f.api.mockClear();
+    expect(await f.reconcile({ ...writerOptions, event: { action: "completed", workflow_run: { id: 99 } } })).toMatchObject({ disposition: "merge-ready", head: next });
+    expect(f.labels).toEqual([f.name("merge-ready")]);
+    expect(f.api.mock.calls.some(([method, path]) => method !== "GET" && path !== "graphql")).toBe(false);
   });
 });
 
