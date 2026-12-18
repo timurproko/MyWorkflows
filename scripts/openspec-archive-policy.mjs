@@ -82,11 +82,11 @@ export function parseImplementation(text) {
 
 /**
  * The implementation record as finalization reads it before rewriting it from the head's tree. `archive` and
- * `acceptanceManifest` are finalization's own output, so a version-3 record that carries only one of them is read as
- * not finalized instead of refused, and the next run writes the whole record back. This happens when a description
- * is republished from an older copy, as Infinitary republishes a story with only the Automation lines its author saved.
- * A finalization field the record does carry must still be valid, and a valid `finalizedHead` is kept so a record
- * certified for this exact head is only verified, never repaired.
+ * `acceptanceManifest` are finalization's own output, so a version-3 record with finalization fields that lacks
+ * either of them is read as not finalized instead of refused, and the next run writes the whole record back. This
+ * happens when a description is republished from an older copy, as Infinitary republishes a story with only the
+ * Automation lines its author saved. A finalization field the record does carry must still be valid, and a valid
+ * `finalizedHead` is kept so a record certified for this exact head is only verified, never repaired.
  */
 export function parseImplementationToFinalize(text) {
   return readImplementation(text, true);
