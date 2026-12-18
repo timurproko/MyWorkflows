@@ -113,7 +113,7 @@ export async function automationMain(options = {}) {
     return 0;
   } catch (error) {
     const detail = formatApiError(error) || (error instanceof ReadyCleanupError ? error.message : "");
-    const message = `Delivery label automation failed${error.status ? ` (HTTP ${error.status})` : ""}${detail ? `; ${detail}` : ""}; check trusted inputs, App secrets, repository Pull requests write access and caller Actions/checks/statuses/protection read access. Promotion/finalization are independent. No fallback credential was used for writes.`;
+    const message = `Delivery label automation failed${error.status ? ` (HTTP ${error.status})` : ""}${detail ? `; ${detail}` : ""}${error.archiveCode ? ` [${error.archiveCode}]` : ""}; check trusted inputs, App secrets, repository Pull requests write access and caller Actions/checks/statuses/protection read access. Promotion/finalization are independent. No fallback credential was used for writes.`;
     messages.push(message);
     report(`::warning::${message}`);
     return 1;

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { loadBaseLabels } from "../scripts/repository-labels.mjs";
-import { reconcileReadyLabel, readinessProtection } from "../scripts/ready-label.mjs";
+import { reconcileReadyLabel, readinessProtection, deliverable } from "../scripts/ready-label.mjs";
 import { coveredApproval, selectApproval, READY_RECORD } from "../scripts/ready-label-policy.mjs";
 import replay from "./fixtures/ready-label/xrbuild-34-unprotected.json";
 import private403 from "./fixtures/ready-label/private-readiness-403.json";
@@ -495,6 +495,12 @@ describe("head-bound readiness", () => {
     expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "review-changes-needed" });
     f.pull.draft = false; f.options.validateDelivery.mockResolvedValue(true);
     expect(await f.reconcile({ event: undefined })).toMatchObject({ disposition: "merge-ready" });
+  });
+  it("a story description without an Implementation checklist is incomplete delivery, not a crash", async () => {
+    const f = await unprotectedReplay();
+    f.pull.body = "## Why\nStop the crash.\n\n## What changed\n- Readiness reports incomplete delivery.\n\n## After\nChecked locally.";
+    expect(await deliverable(f.api, f.pull)).toBe(false);
+    expect(await f.reconcile({ event: undefined, validateDelivery: deliverable })).toMatchObject({ disposition: "review-changes-needed", reason: "incomplete delivery" });
   });
   it("incomplete delivery retains covered Approved, without treating CI-generated Build as revocation", async () => {
     const f = await fixture(); f.options.validateDelivery.mockResolvedValue(false);

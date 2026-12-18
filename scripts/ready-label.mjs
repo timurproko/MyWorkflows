@@ -18,7 +18,13 @@ import { formatApiError } from "./label-api.mjs";
 import { cleanupUnavailableReady } from "./ready-label-cleanup.mjs";
 
 export async function deliverable(reader, pull) {
-  const progress = parseImplementationProgress(pull.body ?? "");
+  let progress;
+  try { progress = parseImplementationProgress(pull.body ?? ""); }
+  catch (error) {
+    // A body without an Implementation checklist (such as a story description) is incomplete delivery, not a crash.
+    if (error?.archiveCode) return false;
+    throw error;
+  }
   if (progress.format !== "checklist" || !progress.complete) return false;
   if (!parseImplementation(pull.body ?? "")) {
     const body = inspectPlainBody(pull.body ?? "");
