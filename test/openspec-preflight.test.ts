@@ -198,11 +198,11 @@ describe("pinned OpenSpec publication preflight", () => {
     const { root, base, checkLocal } = await fixture();
     await write(root, { "openspec/changes/example/tasks.md": "## 1. Work\n\n- [x] 1.1 Implement example behavior.\n" });
     const complete = body.replace("- [ ]", "- [x]").replace("## Automation", "## Acceptance\n\n- Example behavior preserves the expected observable result.\n\n## Automation");
-    const prepared = await prepareSinglePrDelivery({ root, body: complete, change: "example", repository: "owner/repo", sourcePr: 7,
+    await prepareSinglePrDelivery({ root, body: complete, change: "example", repository: "owner/repo", sourcePr: 7,
       specBaseSha: base, date: "2026-09-15", write: true, toolRoot });
-    await expect(checkLocal(prepared.body)).resolves.toBeUndefined();
+    await expect(checkLocal(complete)).resolves.toBeUndefined();
     await write(root, { "openspec/changes/archive/2026-09-15-example/tasks.md": "corrupted" });
-    await expect(checkLocal(prepared.body)).rejects.toMatchObject({ archiveCode: expect.stringMatching(/^delivery-|tasks-/) });
+    await expect(checkLocal(complete)).rejects.toMatchObject({ archiveCode: expect.stringMatching(/^delivery-|tasks-/) });
   }, 20_000);
 
   it("validates --pr's immutable head, not files from the local checkout, and rejects snapshot drift", async () => {

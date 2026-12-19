@@ -15,7 +15,8 @@ See [live-folder commands, expiry and coordinator briefs](docs/delivery-live.md)
    publishes as a story may carry these sections, escaped, after its own; see the skill's body rules.
 2. The agent ticks each Implementation checkbox as that outcome is written and pushed.
 3. When every checkbox is ticked and the body is valid, the delivery bot marks the PR ready for review.
-4. The bot finalizes the linked OpenSpec change in the PR branch (sync specs, archive, record the finalized head).
+4. The bot finalizes the linked OpenSpec change in the PR branch (sync specs, archive with an acceptance record).
+   The branch is the record: the bot never edits the PR description.
 5. The agent reports as soon as the work is pushed; CI and the review start together. Approved is code-review
    evidence (lime); green Ready means complete non-draft delivery and successful required checks on the head, with or without review. The maintainer merges, or arms auto-merge except on repository policy PRs.
 6. After a merge, the bot deletes the merged branch and preserves ready heads unless conflict/spec-state repair is necessary.

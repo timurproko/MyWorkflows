@@ -10,11 +10,22 @@ import { checkDelivery, deliveryCheckExitCode, describeResult, main, reportCheck
 const head = "b".repeat(40);
 const archive = "openspec/changes/archive/2026-01-02-example-change/";
 const fence = (value: unknown) => `## Proposal\n\nDeliver the example behavior.\n\n## Automation\n\n\`\`\`openspec-implementation\n${JSON.stringify(value)}\n\`\`\`\n`;
-const finalized = { version: 3, change: "example-change", archive, acceptanceManifest: `${archive}acceptance.md`, finalizedHead: head };
+const link = { version: 3, change: "example-change" };
+// The record an earlier bot wrote into the description; the branch, not this record, now says the change is finalized.
+const recorded = { ...link, archive, acceptanceManifest: `${archive}acceptance.md`, finalizedHead: head };
+const archivedTree = [`${archive}acceptance.md`, `${archive}tasks.md`, "openspec/specs/example/spec.md"];
+const activeTree = ["openspec/changes/example-change/tasks.md", "openspec/specs/example/spec.md"];
 
-function run(pull: Record<string, unknown>, overrides: Record<string, unknown> = {}) {
+/** A pull request read that also answers the head's recursive tree, as GitHub lists it. */
+function serve(pull: () => Record<string, unknown>, paths: string[]) {
+  return async (path: string) => path.includes("/git/trees/")
+    ? { truncated: false, tree: paths.map(item => ({ path: item, type: "blob", mode: "100644", sha: "e".repeat(40) })) }
+    : pull();
+}
+
+function run(pull: Record<string, unknown>, overrides: Record<string, unknown> = {}, paths = archivedTree) {
   const reader = { prefix: "/repos/owner/repo", repository: "owner/repo",
-    get: async () => ({ number: 5, state: "open", draft: false, body: "", head: { sha: head }, ...pull }) };
+    get: serve(() => ({ number: 5, state: "open", draft: false, body: "", head: { sha: head }, ...pull }), paths) };
   return checkDelivery({ reader, number: 5, expectedHead: head,
     inspectMarkers: async () => null,
     inspectUnassociated: async () => ({ blocked: false }), validateFinalized: async () => ({}), inspectAttribution: async () => null, inspectInstructions: async () => null, ...overrides });
@@ -35,26 +46,53 @@ describe("delivery check", () => {
   it("reads the change a story description links instead of refusing the carried change as unlinked", async () => {
     const story = readFileSync("test/fixtures/story-description/published.md", "utf8");
     const inspectUnassociated = async () => ({ blocked: true, reason: "missing-implementation-association", changes: ["count-each-pinch-once"] });
-    await expect(run({ body: story }, { inspectUnassociated })).resolves.toEqual({ outcome: "wait", reason: "awaiting-finalization" });
+    await expect(run({ body: story }, { inspectUnassociated }, ["openspec/changes/count-each-pinch-once/tasks.md"]))
+      .resolves.toEqual({ outcome: "wait", reason: "awaiting-finalization" });
   });
 
-  it("waits while a draft or an unfinalized head is not deliverable", async () => {
+  it("waits while a draft or a head that still holds the active change is not deliverable", async () => {
     await expect(run({ draft: true })).resolves.toEqual({ outcome: "wait", reason: "draft" });
-    await expect(run({ body: fence({ version: 3, change: "example-change" }) })).resolves.toEqual({ outcome: "wait", reason: "awaiting-finalization" });
-    await expect(run({ body: fence({ ...finalized, finalizedHead: "c".repeat(40) }) })).resolves.toEqual({ outcome: "wait", reason: "awaiting-finalization" });
+    await expect(run({ body: fence(link) }, {}, activeTree)).resolves.toEqual({ outcome: "wait", reason: "awaiting-finalization" });
+    // A record left in the description does not make an active head finalized.
+    await expect(run({ body: fence(recorded) }, {}, activeTree)).resolves.toEqual({ outcome: "wait", reason: "awaiting-finalization" });
   });
 
-  it("passes only a finalized record that validates at the exact head", async () => {
-    await expect(run({ body: fence(finalized) })).resolves.toEqual({ outcome: "pass", reason: "finalized" });
+  it("passes a head whose tree holds the archived change and validates", async () => {
+    await expect(run({ body: fence(link) })).resolves.toEqual({ outcome: "pass", reason: "finalized" });
     const refusal = Object.assign(new Error("refused"), { archiveCode: "delivery-target-stale" });
-    await expect(run({ body: fence(finalized) }, { validateFinalized: async () => { throw refusal; } }))
+    await expect(run({ body: fence(link) }, { validateFinalized: async () => { throw refusal; } }))
       .resolves.toEqual({ outcome: "fail", reason: "delivery-target-stale" });
-    await expect(run({ body: fence(finalized) }, { validateFinalized: async () => { throw new Error("network"); } })).rejects.toThrow("network");
+    await expect(run({ body: fence(link) }, { validateFinalized: async () => { throw new Error("network"); } })).rejects.toThrow("network");
+  });
+
+  // Intent: a story Infinitary publishes is never edited by the bot, so its Automation block keeps only version and change.
+  it("passes a finalized story description whose Automation block holds only the link", async () => {
+    const story = readFileSync("test/fixtures/story-description/published.md", "utf8");
+    const storyArchive = "openspec/changes/archive/2026-12-18-count-each-pinch-once/";
+    await expect(run({ body: story }, {}, [`${storyArchive}acceptance.md`, `${storyArchive}tasks.md`]))
+      .resolves.toEqual({ outcome: "pass", reason: "finalized" });
+  });
+
+  // Intent: pull requests whose description already holds the bot's old record, whole or in part, keep passing.
+  it("keeps passing a description that still carries the old record, whole or in part, and refuses a malformed one", async () => {
+    await expect(run({ body: fence(recorded) })).resolves.toEqual({ outcome: "pass", reason: "finalized" });
+    await expect(run({ body: fence({ ...recorded, finalizedHead: "c".repeat(40) }) })).resolves.toEqual({ outcome: "pass", reason: "finalized" });
+    const republished = readFileSync("test/fixtures/story-description/republished.md", "utf8");
+    const storyArchive = "openspec/changes/archive/2026-12-18-count-each-pinch-once/";
+    await expect(run({ body: republished }, {}, [`${storyArchive}acceptance.md`, `${storyArchive}tasks.md`]))
+      .resolves.toEqual({ outcome: "pass", reason: "finalized" });
+    await expect(run({ body: fence({ ...link, archive: "openspec/changes/archive/2026-01-02-other-change/" }) }))
+      .resolves.toEqual({ outcome: "fail", reason: "malformed-implementation-metadata", detail: "delivery-paths" });
+  });
+
+  it("refuses a head that holds both the active change and its archive", async () => {
+    await expect(run({ body: fence(link) }, {}, [...archivedTree, ...activeTree]))
+      .resolves.toEqual({ outcome: "fail", reason: "finalization-archive-ambiguous" });
   });
 
   it("refuses a ready pull request that carries agent attribution, before any pass", async () => {
     const inspectAttribution = async () => "abc1234 co-authored by Copilot";
-    await expect(run({ body: fence(finalized) }, { inspectAttribution }))
+    await expect(run({ body: fence(link) }, { inspectAttribution }))
       .resolves.toEqual({ outcome: "fail", reason: "agent-attribution", detail: "abc1234 co-authored by Copilot" });
     await expect(run({ draft: true }, { inspectAttribution })).resolves.toEqual({ outcome: "wait", reason: "draft" });
   });
@@ -65,7 +103,7 @@ describe("delivery check", () => {
     await expect(checkDelivery({ reader: {}, number: 0, expectedHead: head })).resolves.toEqual({ outcome: "fail", reason: "event-identity" });
   });
 
-  it("re-reads while the bot is still recording the finalized head, and only then reports wait", async () => {
+  it("re-reads while the bot is still finalizing the head, and only then reports wait", async () => {
     const waiting = { outcome: "wait", reason: "awaiting-finalization" };
     const answers = [waiting, waiting, { outcome: "pass", reason: "finalized" }];
     let sleeps = 0;
@@ -80,11 +118,11 @@ describe("delivery check", () => {
 
   it.each([[false, false], [true, false], [true, true]])("retires an obsolete event (during=%s, refused=%s) without passing its replacement", async (during, refused) => {
     const replacement = "d".repeat(40);
-    const current = { number: 5, state: "open", draft: false, body: fence(finalized), head: { sha: head, repo: { full_name: "owner/repo" } },
+    const current = { number: 5, state: "open", draft: false, body: fence(link), head: { sha: head, repo: { full_name: "owner/repo" } },
       base: { sha: "a".repeat(40), repo: { full_name: "owner/repo" } } };
     let reads = 0;
-    const reader = { repository: "owner/repo", prefix: "/repos/owner/repo", get: async () => ({ ...current,
-      head: { ...current.head, sha: !during || ++reads > 1 ? replacement : head } }) };
+    const reader = { repository: "owner/repo", prefix: "/repos/owner/repo", get: serve(() => ({ ...current,
+      head: { ...current.head, sha: !during || ++reads > 1 ? replacement : head } }), archivedTree) };
     const result = await run({}, { reader, validateFinalized: async () => {
       if (refused) throw Object.assign(new Error("missing"), { archiveCode: "delivery-artifact-missing" });
     } });
@@ -93,7 +131,6 @@ describe("delivery check", () => {
     expect(result.outcome).not.toBe("pass");
     // The replacement's own event still refuses a missing archive; old-event retirement cannot certify it.
     current.head.sha = replacement;
-    current.body = fence({ ...finalized, finalizedHead: replacement });
     const newest = await run({}, { reader, expectedHead: replacement,
       validateFinalized: async () => { throw Object.assign(new Error("missing"), { archiveCode: "delivery-artifact-missing", archiveDetail: archive + ".openspec.yaml" }); } });
     expect(newest).toMatchObject({ outcome: "fail", reason: "delivery-artifact-missing" });
@@ -101,9 +138,10 @@ describe("delivery check", () => {
   });
 
   it("pins the validator's independent PR reads and retries changed body/target snapshots", async () => {
-    const original = { number: 5, state: "open", draft: false, body: fence(finalized), head: { sha: head }, base: { sha: "a".repeat(40) } };
+    const original = { number: 5, state: "open", draft: false, body: fence(link), head: { sha: head }, base: { sha: "a".repeat(40) } };
     let changed = false;
-    const reader = { repository: "owner/repo", prefix: "/repos/owner/repo", get: async () => changed ? { ...original, body: fence({ ...finalized, change: "changed" }) } : original };
+    const reader = { repository: "owner/repo", prefix: "/repos/owner/repo",
+      get: serve(() => changed ? { ...original, body: fence({ ...link, change: "changed" }) } : original, archivedTree) };
     const result = await run({}, { reader, validateFinalized: async (pinned: any) => {
       changed = true;
       expect(await pinned.get("/repos/owner/repo/pulls/5")).toBe(original);
@@ -118,18 +156,18 @@ describe("delivery check", () => {
 
   it("does not authorize an old success after head movement or unknown replacement identity", async () => {
     let reads = 0;
-    const reader = { repository: "owner/repo", prefix: "/repos/owner/repo", get: async () => ({ number: 5, state: "open", draft: false,
-      body: fence(finalized), head: { sha: ++reads > 1 ? "d".repeat(40) : head } }) };
+    const reader = { repository: "owner/repo", prefix: "/repos/owner/repo", get: serve(() => ({ number: 5, state: "open", draft: false,
+      body: fence(link), head: { sha: ++reads > 1 ? "d".repeat(40) : head } }), archivedTree) };
     await expect(run({}, { reader })).resolves.toEqual({ outcome: "fail", reason: "event-drift" });
     expect(deliveryCheckExitCode({ outcome: "superseded", reason: "unknown" })).toBe(1);
   });
 
   it("keeps stable missing files and unfinished ready heads red after bounded settling", async () => {
     const error = Object.assign(new Error("missing"), { archiveCode: "delivery-artifact-missing" });
-    const result = await settleDelivery(() => run({ body: fence(finalized) }, { validateFinalized: async () => { throw error; } }), { attempts: 2, sleep: async () => {} });
+    const result = await settleDelivery(() => run({ body: fence(link) }, { validateFinalized: async () => { throw error; } }), { attempts: 2, sleep: async () => {} });
     expect(result).toEqual({ outcome: "fail", reason: "delivery-artifact-missing" });
     expect(deliveryCheckExitCode(result)).toBe(1);
-    const waiting = await settleDelivery(() => run({ body: fence({ version: 3, change: "example-change" }) }), { attempts: 2, sleep: async () => {} });
+    const waiting = await settleDelivery(() => run({ body: fence(link) }, {}, activeTree), { attempts: 2, sleep: async () => {} });
     expect(waiting.outcome).toBe("wait");
     expect(deliveryCheckExitCode(waiting)).toBe(1);
   });
@@ -151,16 +189,16 @@ describe("delivery check", () => {
   });
 
   it.each(["body", "target", "draft"])("does not certify a same-head %s mutation", async kind => {
-    const pull = { number: 5, state: "open", draft: false, body: fence(finalized), head: { sha: head }, base: { sha: "a".repeat(40) } };
+    const pull = { number: 5, state: "open", draft: false, body: fence(link), head: { sha: head }, base: { sha: "a".repeat(40) } };
     const changed = { ...pull, ...(kind === "body" ? { body: "changed" } : kind === "target" ? { base: { sha: "c".repeat(40) } } : { draft: true }) };
     let reads = 0;
-    const reader = { prefix: "/repos/owner/repo", get: async () => ++reads === 1 ? pull : changed };
+    const reader = { prefix: "/repos/owner/repo", get: serve(() => ++reads === 1 ? pull : changed, archivedTree) };
     await expect(run({}, { reader })).resolves.toEqual({ outcome: "wait", reason: "snapshot-changed" });
   });
 
   it.each(["delivery-artifact-missing", "delivery-unexpected-openspec-path", "openspec-operation", "finalization-merge-conflict",
     "missing-implementation-association", "implementation-progress-incomplete", "tasks-incomplete", "new-refusal"])("keeps stable %s red with a safe repair", async reason => {
-    const result = await run({ body: fence(finalized) }, { validateFinalized: async () => {
+    const result = await run({ body: fence(link) }, { validateFinalized: async () => {
       throw Object.assign(new Error(reason), { archiveCode: reason, archiveDetail: "diagnostic\n::error:: <script> %0A" });
     } });
     expect(deliveryCheckExitCode(result)).toBe(1);

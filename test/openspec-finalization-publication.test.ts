@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
-import { parseImplementation } from "../scripts/openspec-archive-policy.mjs";
 import { parseConditionalAcceptance } from "../scripts/openspec-delivery-policy.mjs";
 import { archiveReaderFromGet, validateVersion3Candidate } from "../scripts/openspec-archive-github.mjs";
 import { refreshReadyPullRequests } from "../scripts/ready-pull-request-refresh.mjs";
@@ -20,10 +19,7 @@ const toolRoot = resolve("node_modules/@fission-ai/openspec");
 const requirement = (name: string, text: string) => `### Requirement: ${name}\nThe system SHALL ${text}.\n\n#### Scenario: ${name}\n- **WHEN** ${name.toLowerCase()} is evaluated\n- **THEN** it SHALL ${text}\n`;
 const spec = (body: string) => `# example Specification\n\n## Purpose\n\nDefine an example capability with enough detail for finalization tests.\n\n## Requirements\n\n${body}`;
 const proposal = `## Why\n\nImprove example behavior.\n\n## What Changes\n\n- Improve it.\n\n## Capabilities\n\n### New Capabilities\n\nNone.\n\n### Modified Capabilities\n\n- \`example\`: Improve behavior.\n\n## Impact\n\nFixture only.\n`;
-const finalizedHeadFromBody = (text: string) => {
-  const implementation = parseImplementation(text);
-  return implementation?.version === 3 ? implementation.finalizedHead : undefined;
-};
+const checks = { inspectMarkers: async () => null, inspectAttribution: async () => null, inspectInstructions: async () => null };
 const body = (metadata: unknown = { version: 3, change: "example" }) => `## Proposal\n\nDeliver the example behavior.\n\n## Implementation\n\n- [x] Implement the updated example behavior and its focused fixture evidence.\n- [x] Reconcile the detailed example tasks and delivery documentation.\n\n## Acceptance\n\n- Using the example preserves the updated observable behavior.\n\n## Automation\n\n<details>\n<summary>Used by CI to link this PR to its OpenSpec change</summary>\n\n\`\`\`openspec-implementation\n${JSON.stringify(metadata, null, 2)}\n\`\`\`\n\n</details>\n`;
 
 async function git(cwd: string, args: string[]) {
@@ -153,9 +149,8 @@ describe("trusted finalization publication", () => {
     await expect(f.reconcile()).resolves.toMatchObject({ disposition: "already-finalized" });
     expect(await f.remoteFile("openspec/changes/archive/2026-01-01-first/design.md")).toBe("Corrected first design.");
     expect(await f.remoteFile("openspec/changes/archive/2026-01-02-second/design.md")).toBe("Corrected second design.");
-    // Recover the bot push/body-update window without requiring an active path in the final PR diff.
-    f.state.body = body();
-    await expect(f.reconcile()).resolves.toMatchObject({ disposition: "body-updated", commits: [] });
+    expect(f.state.body).toBe(body());
+    expect(f.mutations).toEqual([]);
   }, 120_000);
 
   it("promotes archive-only edits without an Automation association or finalization", async () => {
@@ -304,19 +299,16 @@ describe("trusted finalization publication", () => {
     const finalized = await f.reconcile();
     expect(finalized.disposition).toBe("finalized");
     f.state.draft = true;
-    const writes = f.mutations.length;
     await expect(f.reconcile()).resolves.toMatchObject({ disposition: "promoted", head: finalized.pushedHead, promoted: true });
     expect(f.state).toMatchObject({ draft: false, readyCalls: 1 });
     expect(await f.remoteHead()).toBe(finalized.pushedHead);
-    expect(f.mutations).toHaveLength(writes);
+    expect(f.mutations).toEqual([]);
     await expect(f.reconcile()).resolves.toMatchObject({ disposition: "already-finalized", commits: [] });
 
-    // Invariant: a fence that claims the head is finalized while the active change is back is not promoted unchecked.
+    // Invariant: a head whose tree holds the archived change and the active change again is not promoted unchecked.
     await git(f.seed, ["pull", "--quiet", "origin", "feature/example"]);
     await commit(f.seed, "docs: reopen example", { "openspec/changes/example/notes.md": "reopened\n" });
     await git(f.seed, ["push", "--quiet", "origin", "feature/example"]);
-    const reopened = await f.remoteHead();
-    f.state.body = f.state.body.replace(`"finalizedHead": "${finalized.pushedHead}"`, `"finalizedHead": "${reopened}"`);
     f.state.draft = true;
     await expect(f.reconcile()).resolves.toMatchObject({ disposition: "blocked", reason: "draft-finalization-redraft-form" });
     expect(f.state.readyCalls).toBe(1);
@@ -389,7 +381,8 @@ describe("trusted finalization publication", () => {
     expect(raced.state).toMatchObject({ draft: true, readyCalls: 0 });
   }, 120_000);
 
-  it("finalizes an active ready head, updates the body afterwards, and is a no-op on its own output", async () => {
+  // Intent: finalization records itself in the branch and never edits the pull request description.
+  it("finalizes an active ready head without writing its description, and is a no-op on its own output", async () => {
     const f = await fixture();
     const before = await f.remoteHead();
     const result = await f.reconcile();
@@ -402,66 +395,66 @@ describe("trusted finalization publication", () => {
     const archive = "openspec/changes/archive/2026-09-16-example/";
     expect((await git(f.root, ["--git-dir", f.remote, "diff", "--name-only", before, result.pushedHead!])).split("\n").every(path => path.startsWith("openspec/"))).toBe(true);
     expect(await f.remoteFile("openspec/specs/example/spec.md")).toContain("preserve updated behavior");
-    expect(f.mutations).toHaveLength(1);
-    expect(parseImplementation(f.mutations[0]!.body.body)).toMatchObject({
-      archive,
-      acceptanceManifest: `${archive}acceptance.md`,
-      finalizedHead: result.pushedHead,
-    });
+    expect(result.archive).toBe(archive);
+    expect(f.mutations).toEqual([]);
+    expect(f.state.body).toBe(body());
     expect(parseConditionalAcceptance(await f.remoteFile(`${archive}acceptance.md`)).sourcePr).toBe(7);
 
     const repeated = await f.reconcile();
-    expect(repeated).toMatchObject({ disposition: "already-finalized", commits: [], bodyUpdated: false });
+    expect(repeated).toMatchObject({ disposition: "already-finalized", commits: [] });
     expect(await f.remoteHead()).toBe(result.pushedHead);
-    expect(f.mutations).toHaveLength(1);
+    expect(f.mutations).toEqual([]);
   }, 90_000);
 
-  it("finalizes a ready head whose description Infinitary published as a story, keeping that layout", async () => {
+  // Intent: a story Infinitary publishes is never edited and needs no republishing to pass the Delivery check.
+  it("finalizes a ready head whose description Infinitary published as a story without editing it", async () => {
     const f = await fixture();
     const story = readFileSync("test/fixtures/story-description/published.md", "utf8")
       .replace('"change": "count\\-each\\-pinch\\-once"', '"change": "example"');
     f.state.body = story;
     const result = await f.reconcile();
-    expect(result).toMatchObject({ disposition: "finalized", bodyUpdated: true });
-    expect(f.mutations).toHaveLength(1);
-    const fence = "\\`\\`\\`openspec\\-implementation";
-    expect(f.state.body.split(fence)[0]).toBe(story.split(fence)[0]);
-    expect(finalizedHeadFromBody(f.state.body)).toBe(result.pushedHead);
+    expect(result).toMatchObject({ disposition: "finalized" });
+    expect(f.mutations).toEqual([]);
+    expect(f.state.body).toBe(story);
     await expect(validateVersion3Candidate(f.apiReader(), 7)).resolves.toMatchObject({ disposition: "ready-for-maintainer-integration" });
-    await expect(f.reconcile()).resolves.toMatchObject({ disposition: "already-finalized", bodyUpdated: false });
-    expect(f.mutations).toHaveLength(1);
+    await expect(checkDelivery({ reader: f.apiReader(), number: 7, expectedHead: result.pushedHead!, ...checks }))
+      .resolves.toEqual({ outcome: "pass", reason: "finalized" });
+    await expect(f.reconcile()).resolves.toMatchObject({ disposition: "already-finalized", commits: [] });
+    expect(f.mutations).toEqual([]);
   }, 90_000);
 
-  it("writes back the record a republished story description dropped, so the Delivery check passes again", async () => {
+  // Intent: pull requests whose description already holds the old record, whole or in part, keep passing.
+  it("passes the Delivery check on a story republished from an older copy, without writing the record back", async () => {
     // Infinitary republished a finalized story from its author's saved copy: `archive` survived, while
-    // `acceptanceManifest` and `finalizedHead` were lost and both finalization and the Delivery check refused the body.
+    // `acceptanceManifest` and `finalizedHead` were lost. The branch still holds the whole record.
     const f = await fixture();
     const asExample = (text: string) => text.replaceAll("count\\-each\\-pinch\\-once", "example").replaceAll("2026\\-12\\-18", "2026\\-09\\-16");
     f.state.body = asExample(readFileSync("test/fixtures/story-description/published.md", "utf8"));
     const first = await f.reconcile();
     const republished = asExample(readFileSync("test/fixtures/story-description/republished.md", "utf8"));
     f.state.body = republished;
-    const result = await f.reconcile();
-    expect(result).toMatchObject({ disposition: "body-updated", pushedHead: first.pushedHead, commits: [], bodyUpdated: true });
+    await expect(f.reconcile()).resolves.toMatchObject({ disposition: "already-finalized", pushedHead: first.pushedHead, commits: [] });
     expect(await f.remoteHead()).toBe(first.pushedHead);
-    const archive = "openspec/changes/archive/2026-09-16-example/";
-    expect(parseImplementation(f.state.body)).toEqual({ version: 3, change: "example", archive,
-      acceptanceManifest: `${archive}acceptance.md`, finalizedHead: first.pushedHead });
-    const fence = "\\`\\`\\`openspec\\-implementation", closing = "&lt;\\/details&gt;";
-    expect(f.state.body.split(fence)[0]).toBe(republished.split(fence)[0]);
-    expect(f.state.body.slice(f.state.body.indexOf(closing))).toBe(republished.slice(republished.indexOf(closing)));
-    await expect(checkDelivery({ reader: f.apiReader(), number: 7, expectedHead: first.pushedHead, inspectMarkers: async () => null,
-      inspectAttribution: async () => null, inspectInstructions: async () => null })).resolves.toEqual({ outcome: "pass", reason: "finalized" });
+    expect(f.state.body).toBe(republished);
+    expect(f.mutations).toEqual([]);
+    await expect(checkDelivery({ reader: f.apiReader(), number: 7, expectedHead: first.pushedHead!, ...checks }))
+      .resolves.toEqual({ outcome: "pass", reason: "finalized" });
   }, 90_000);
 
-  it("normalizes an existing unbound finalized body without changing the branch", async () => {
+  // Intent: pull requests whose description already holds the old record keep passing.
+  it.each([false, true])("leaves a description that holds the old record (finalized head recorded=%s) as it is, and keeps it passing", async recordsHead => {
     const f = await fixture();
     const first = await f.reconcile();
-    f.state.body = f.state.body.replace(`,\n  "finalizedHead": "${first.pushedHead}"`, "");
-    const result = await f.reconcile();
-    expect(result).toMatchObject({ disposition: "body-updated", pushedHead: first.pushedHead, commits: [], bodyUpdated: true });
+    const archive = "openspec/changes/archive/2026-09-16-example/";
+    f.state.body = body({ version: 3, change: "example", archive, acceptanceManifest: `${archive}acceptance.md`,
+      ...(recordsHead ? { finalizedHead: first.pushedHead } : {}) });
+    const recorded = f.state.body;
+    await expect(f.reconcile()).resolves.toMatchObject({ disposition: "already-finalized", pushedHead: first.pushedHead, commits: [] });
     expect(await f.remoteHead()).toBe(first.pushedHead);
-    expect(finalizedHeadFromBody(f.mutations.at(-1)!.body.body)).toBe(first.pushedHead);
+    expect(f.state.body).toBe(recorded);
+    expect(f.mutations).toEqual([]);
+    await expect(checkDelivery({ reader: f.apiReader(), number: 7, expectedHead: first.pushedHead!, ...checks }))
+      .resolves.toEqual({ outcome: "pass", reason: "finalized" });
   }, 90_000);
 
   it("re-finalizes in place after a developer edits the archived tasks", async () => {
@@ -475,9 +468,8 @@ describe("trusted finalization publication", () => {
     const result = await f.reconcile();
     expect(result.disposition).toBe("refinalized");
     expect(result.commits.map(commit => commit.kind)).toEqual(["refinalize"]);
-    expect(result.bodyUpdated).toBe(true);
     expect(result.archive).toBe(archive);
-    expect(finalizedHeadFromBody(f.mutations.at(-1)!.body.body)).toBe(result.pushedHead);
+    expect(f.mutations).toEqual([]);
     expect(await f.remoteFile(`${archive}tasks.md`)).toContain("1.2");
     expect(parseConditionalAcceptance(await f.remoteFile(`${archive}acceptance.md`)).tasksDigest)
       .not.toBe(parseConditionalAcceptance(await f.remoteFile(`${archive}acceptance.md`, first.pushedHead)).tasksDigest);
@@ -511,14 +503,16 @@ describe("trusted finalization publication", () => {
       await git(f.seed, ["push", "--quiet", "origin", "develop"]);
     }
     expect(developerHead).not.toBe(first.pushedHead);
-    await expect(validateVersion3Candidate(f.apiReader(), 7)).rejects.toThrow("delivery-head-stale");
+    // The merged developer head is checked on its own tree: unchanged evidence passes as it is, renewed evidence needs refinalizing.
+    if (evidenceChanged) await expect(validateVersion3Candidate(f.apiReader(), 7)).rejects.toThrow("delivery-content-drift");
+    else await expect(validateVersion3Candidate(f.apiReader(), 7)).resolves.toMatchObject({ disposition: "ready-for-maintainer-integration" });
 
     const result = await f.reconcile();
-    expect(result).toMatchObject({ disposition: evidenceChanged ? "refinalized" : "body-updated", head: developerHead, bodyUpdated: true });
+    expect(result).toMatchObject({ disposition: evidenceChanged ? "refinalized" : "already-finalized", head: developerHead });
     expect(result.commits.map(commit => commit.kind)).toEqual(evidenceChanged ? ["refinalize"] : []);
     expect(await git(f.root, ["--git-dir", f.remote, "rev-parse", `${result.pushedHead}:openspec/specs/other/spec.md`]))
       .toBe(await git(f.root, ["--git-dir", f.remote, "rev-parse", `${target}:openspec/specs/other/spec.md`]));
-    expect(finalizedHeadFromBody(f.state.body)).toBe(result.pushedHead);
+    expect(f.mutations).toEqual([]);
     const updatedManifest = parseConditionalAcceptance(await f.remoteFile(`${archive}acceptance.md`));
     expect(updatedManifest.specBaseSha).toBe(evidenceChanged ? target : originalManifest.specBaseSha);
     if (evidenceChanged) {
@@ -531,10 +525,9 @@ describe("trusted finalization publication", () => {
       expect(updatedManifest).toEqual(originalManifest);
     }
     await expect(validateVersion3Candidate(f.apiReader(), 7)).resolves.toMatchObject({ disposition: "ready-for-maintainer-integration" });
-    const mutations = f.mutations.length;
-    await expect(f.reconcile()).resolves.toMatchObject({ disposition: "already-finalized", commits: [], bodyUpdated: false });
+    await expect(f.reconcile()).resolves.toMatchObject({ disposition: "already-finalized", commits: [] });
     expect(await f.remoteHead()).toBe(result.pushedHead);
-    expect(f.mutations).toHaveLength(mutations);
+    expect(f.mutations).toEqual([]);
   }, 120_000);
 
   it.each(["src/independent.txt", "openspec/specs/other/spec.md", "openspec/config.yaml"])("preserves exact finalized heads, metadata and gates after independent %s merges", async path => {
@@ -546,7 +539,7 @@ describe("trusted finalization publication", () => {
     await git(f.seed, ["checkout", "--quiet", "develop"]);
     const target = await commit(f.seed, "feat: independent", { [path]: path === "openspec/config.yaml" ? "schema: spec-driven\n# independent comment\n" : "independent\n" });
     await git(f.seed, ["push", "--quiet", "origin", "develop"]);
-    await expect(f.reconcile()).resolves.toMatchObject({ disposition: "already-finalized", commits: [], bodyUpdated: false });
+    await expect(f.reconcile()).resolves.toMatchObject({ disposition: "already-finalized", commits: [] });
     expect(await f.remoteHead()).toBe(first.pushedHead);
     expect(f.state.body).toBe(originalBody);
     expect(f.state.baseSha).not.toBe(target);
@@ -563,7 +556,7 @@ describe("trusted finalization publication", () => {
         : { ...await f.apiReader().get(url), ...(url.endsWith("/pulls/7") ? { mergeable: true } : {}) } }) });
     expect(results[0]).toMatchObject({ disposition: "skipped", headSha: first.pushedHead });
     expect(reconciles).toBe(0);
-    expect(f.mutations).toHaveLength(1);
+    expect(f.mutations).toEqual([]);
   }, 120_000);
 
   it.each(["malformed", "moved"])("refuses a %s canonical target despite an unchanged historical PR base", async mode => {
@@ -589,10 +582,11 @@ describe("trusted finalization publication", () => {
     await expect(validateVersion3Candidate(reader, 7)).rejects.toThrow(mode === "malformed" ? "delivery-target-identity" : "delivery-target-stale");
     expect(targetReads).toBe(mode === "malformed" ? 1 : 2);
     if (mode === "moved") expect(trees.some(path => path.includes(target))).toBe(true);
-    else expect(trees).toEqual([]);
+    // The head's own tree says whether it is finalized; a malformed target's tree is never read.
+    else expect(trees.every(path => path.includes(first.pushedHead!))).toBe(true);
     expect(await f.remoteHead()).toBe(first.pushedHead);
     expect(f.state.body).toBe(originalBody);
-    expect(f.mutations).toHaveLength(1);
+    expect(f.mutations).toEqual([]);
   }, 120_000);
 
   it("replays changed inputs without rewriting identical finalized output", async () => {
@@ -624,7 +618,7 @@ describe("trusted finalization publication", () => {
     };
     if (advanced) {
       const result = await f.reconcile({ gitImpl });
-      expect(result).toMatchObject({ disposition: "retry", reason: "head-changed-before-inspection", commits: [], bodyUpdated: false });
+      expect(result).toMatchObject({ disposition: "retry", reason: "head-changed-before-inspection", commits: [] });
       expect(reportResult(result, () => {})).toBe(0);
     } else await expect(f.reconcile({ gitImpl })).rejects.toMatchObject({ archiveCode: "finalization-head-changed" });
     expect(await f.remoteHead()).toBe(replacement);
@@ -644,7 +638,7 @@ describe("trusted finalization publication", () => {
       }
       return await f.reader.get(path);
     } };
-    await expect(f.reconcile({ reader })).resolves.toMatchObject({ disposition: "retry", reason: "target-changed-before-push", pushedHead: head, bodyUpdated: false });
+    await expect(f.reconcile({ reader })).resolves.toMatchObject({ disposition: "retry", reason: "target-changed-before-push", pushedHead: head });
     expect(await f.remoteHead()).toBe(head);
     expect(f.mutations).toHaveLength(0);
   }, 120_000);
@@ -668,7 +662,7 @@ describe("trusted finalization publication", () => {
     const head = await f.remoteHead();
     await expect(f.reconcile()).rejects.toThrow();
     expect(await f.remoteHead()).toBe(head);
-    expect(f.mutations).toHaveLength(1);
+    expect(f.mutations).toEqual([]);
   }, 120_000);
 
   it("restores, merges develop, and re-finalizes a finalized head that fell behind",  async () => {
@@ -712,7 +706,7 @@ describe("trusted finalization publication", () => {
     expect(f.mutations).toHaveLength(0);
   }, 90_000);
 
-  it("pushes nothing when the head moves before the leased push and leaves the body for the next event", async () => {
+  it("pushes nothing when the head moves before the leased push", async () => {
     const f = await fixture();
     const before = await f.remoteHead();
     let raced = false;
@@ -725,34 +719,42 @@ describe("trusted finalization publication", () => {
       return await execute(command, args, options as never);
     };
     const result = await f.reconcile({ gitImpl });
-    expect(result).toMatchObject({ disposition: "retry", reason: "head-changed-before-push", bodyUpdated: false });
+    expect(result).toMatchObject({ disposition: "retry", reason: "head-changed-before-push" });
     expect(await f.remoteHead()).not.toBe(before);
     expect(await f.remoteFile("src/app.txt")).toBe("racing");
     expect(f.mutations).toHaveLength(0);
+  }, 120_000);
 
+  // Intent: finalization never edits the description, so an author's edit made while it runs stays as written.
+  it("keeps a description edit made while finalization runs", async () => {
     const edited = await fixture();
+    let targetReads = 0;
+    // The second target read is the last one before the push, after the description was read.
     const readerWithEdit = { ...edited.reader, async get(path: string) {
-      if (path.endsWith("/pulls/7") && edited.state.bodyReads.length === 1) edited.state.body = `${edited.state.body}\nEdited.\n`;
+      if (path.endsWith("/git/ref/heads/develop") && ++targetReads === 2) edited.state.body = `${edited.state.body}\nEdited.\n`;
       return await edited.reader.get(path);
     } };
-    const raceResult = await reconcileFinalization({ reader: readerWithEdit, publisher: edited.publisher, number: 7, toolRoot, remoteUrl: edited.remote, date: "2026-09-16" });
-    expect(raceResult).toMatchObject({ disposition: "retry", reason: "body-changed-before-update", bodyUpdated: false });
-    expect(raceResult.commits.map(commit => commit.kind)).toEqual(["finalize"]);
-    expect(edited.mutations).toHaveLength(0);
+    const result = await reconcileFinalization({ reader: readerWithEdit, publisher: edited.publisher, number: 7, toolRoot, remoteUrl: edited.remote, date: "2026-09-16" });
+    expect(result).toMatchObject({ disposition: "finalized" });
+    expect(result.commits.map(commit => commit.kind)).toEqual(["finalize"]);
+    expect(targetReads).toBe(2);
+    expect(edited.state.body).toBe(`${body()}\nEdited.\n`);
+    expect(edited.mutations).toEqual([]);
+  }, 120_000);
 
-    const advanced = await fixture();
-    const readerWithHeadAdvance = { ...advanced.reader, async get(path: string) {
-      if (path.endsWith("/pulls/7") && advanced.state.bodyReads.length === 1) {
-        await git(advanced.seed, ["pull", "--quiet", "origin", "feature/example"]);
-        await commit(advanced.seed, "fix: advance after finalization", { "src/app.txt": "advanced\n" });
-        await git(advanced.seed, ["push", "--quiet", "origin", "feature/example"]);
-      }
-      return await advanced.reader.get(path);
-    } };
-    const headRace = await reconcileFinalization({ reader: readerWithHeadAdvance, publisher: advanced.publisher, number: 7,
-      toolRoot, remoteUrl: advanced.remote, date: "2026-09-16" });
-    expect(headRace).toMatchObject({ disposition: "retry", reason: "head-changed-before-body-update", bodyUpdated: false });
-    expect(advanced.mutations).toHaveLength(0);
+  // Intent: a story is never edited, so a code-only push after finalization needs no new bot commit and no description write.
+  it("keeps a code-only push after finalization finalized without a new commit or a description write", async () => {
+    const f = await fixture();
+    await f.reconcile();
+    await git(f.seed, ["pull", "--quiet", "origin", "feature/example"]);
+    const developerHead = await commit(f.seed, "fix: advance after finalization", { "src/app.txt": "advanced\n" });
+    await git(f.seed, ["push", "--quiet", "origin", "feature/example"]);
+    await expect(f.reconcile()).resolves.toMatchObject({ disposition: "already-finalized", head: developerHead, pushedHead: developerHead, commits: [] });
+    expect(await f.remoteHead()).toBe(developerHead);
+    expect(f.mutations).toEqual([]);
+    expect(f.state.body).toBe(body());
+    await expect(checkDelivery({ reader: f.apiReader(), number: 7, expectedHead: developerHead, ...checks }))
+      .resolves.toEqual({ outcome: "pass", reason: "finalized" });
   }, 120_000);
 
   it("skips drafts, closed, legacy, and unassociated PRs and refuses foreign heads", () => {

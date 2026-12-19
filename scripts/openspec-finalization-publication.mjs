@@ -7,11 +7,11 @@ import { inspectUnassociatedPull } from "./openspec-association-policy.mjs";
 import {
   assertImplementationOnlyProgress, parseImplementationAcceptanceScenarios, parseImplementationProgress,
 } from "./openspec-acceptance-checklist.mjs";
-import { prepareSinglePrDelivery, replaceImplementationMetadata } from "./openspec-delivery-finalization.mjs";
+import { prepareSinglePrDelivery } from "./openspec-delivery-finalization.mjs";
 import { gitOpenSpecSnapshot, readCanonicalSpecs } from "./openspec-delivery-git.mjs";
 import { parseConditionalAcceptance } from "./openspec-delivery-policy.mjs";
 import { classifySpecBase, replaySpecSnapshot } from "./spec-base-impact.mjs";
-import { archiveFailure, archivePaths, assertArchiveDiff, parseImplementation, parseImplementationToFinalize, SHA } from "./openspec-archive-policy.mjs";
+import { archiveFailure, archivePaths, assertArchiveDiff, parseImplementation, SHA } from "./openspec-archive-policy.mjs";
 import { targetBranch } from "./delivery-target.mjs";
 import { promotePlainDraft } from "./plain-delivery.mjs";
 import { inspectSmallBatchBody, isSmallBatchPull, validateSmallBatchScope } from "./small-batch.mjs";
@@ -38,7 +38,7 @@ export function classifyFinalizationCandidate(pull, repository, { allowDraft = f
   if (pull.draft !== false && pull.draft !== true) throw archiveFailure("finalization-candidate-identity");
   if (pull.draft && !allowDraft) return { skip: "draft" };
   let implementation = null;
-  try { implementation = parseImplementationToFinalize(pull.body ?? ""); } catch { return { skip: "malformed-metadata" }; }
+  try { implementation = parseImplementation(pull.body ?? ""); } catch { return { skip: "malformed-metadata" }; }
   if (!implementation) return { skip: "unassociated" };
   if (implementation.version !== 3) return { skip: `legacy-version-${implementation.version}` };
   if (pull.draft && outsidePromotionScope(pull, repository)) return { skip: "draft-ineligible-identity" };
@@ -67,6 +67,18 @@ async function archivedForm(checkout, change) {
   const matches = names.filter(name => new RegExp(`^\\d{4}-\\d{2}-\\d{2}-${change.replaceAll("-", "\\-")}$`).test(name));
   if (matches.length > 1) throw archiveFailure("finalization-archive-ambiguous");
   return matches.length ? `${ARCHIVE_ROOT}${matches[0]}/` : null;
+}
+
+const FINALIZATION_SUBJECTS = ["finalize", "refinalize"];
+
+/**
+ * Whether `sha` is this bot's own finalization commit of the change. A later run only verifies such a head and never
+ * repairs it: repairing its own output could push a new head on every run. A developer head is repaired instead.
+ */
+async function ownFinalization(git, sha, identity, change) {
+  const [author, committer, subject] = (await git(["log", "-1", "--format=%an <%ae>%x00%cn <%ce>%x00%s", sha])).split("\0");
+  const bot = `${identity.name} <${identity.email}>`;
+  return author === bot && committer === bot && FINALIZATION_SUBJECTS.some(verb => subject === `docs(openspec): ${verb} ${change}`);
 }
 
 async function archiveCapabilities(checkout, archive) {
@@ -150,9 +162,10 @@ async function promoteCompletedDraft({ reader, publisher, pull, implementation, 
     await git(["checkout", "--quiet", "--detach", pull.head.sha]);
     const baseline = await git(["merge-base", target, pull.head.sha]);
     const paths = await git(["diff", "--name-only", "--no-renames", "-z", baseline, pull.head.sha, "--", "openspec"]);
-    assertSingleChange(paths.split("\0").filter(Boolean), implementation);
+    const archive = await archivedForm(checkout, implementation.change);
+    assertSingleChange(paths.split("\0").filter(Boolean), { ...implementation, archive });
     const impact = await classifySpecBase({ baseline, target, head: pull.head.sha, change: implementation.change,
-      archive: implementation.archive, snapshot: sha => gitOpenSpecSnapshot({ cwd: checkout, sha, env, gitImpl }),
+      archive, snapshot: sha => gitOpenSpecSnapshot({ cwd: checkout, sha, env, gitImpl }),
       ancestor: async (base, tip) => {
         if (await git(["merge-base", "--is-ancestor", base, tip], { allowFailure: true }) === null) throw archiveFailure("commit-ancestry");
       } });
@@ -160,13 +173,12 @@ async function promoteCompletedDraft({ reader, publisher, pull, implementation, 
     if (baseline !== target && await git(["merge-tree", "--write-tree", pull.head.sha, target], { allowFailure: true }) === null) {
       throw archiveFailure("finalization-merge-conflict");
     }
-    // Invariant: a draft whose exact head finalization already produced holds its archived form, not an active
-    // change, so it is promoted on that tree; the ready reconciliation then re-validates it as usual.
-    if (implementation.finalizedHead === pull.head.sha) {
-      const archive = await archivedForm(checkout, implementation.change);
+    // Invariant: a finalized head returned to draft holds its archived form, not an active change, so it is promoted
+    // on that tree; the ready reconciliation then re-validates it as usual.
+    if (archive) {
       const activePresent = (await readdir(join(checkout, `openspec/changes/${implementation.change}/`)).catch(() => null)) !== null;
-      if (!archive || activePresent || archive !== implementation.archive) throw archiveFailure("finalization-redraft-form");
-      const manifest = parseConditionalAcceptance(await readFile(join(checkout, implementation.acceptanceManifest), "utf8"));
+      if (activePresent) throw archiveFailure("finalization-redraft-form");
+      const manifest = parseConditionalAcceptance(await readFile(join(checkout, archive, "acceptance.md"), "utf8"));
       await prepareSinglePrDelivery({ root: checkout, change: implementation.change, repository: reader.repository, sourcePr: number,
         body: pull.body, specBaseSha: manifest.specBaseSha, knownGaps: manifest.knownGaps, write: false, toolRoot });
     } else {
@@ -193,7 +205,8 @@ async function promoteCompletedDraft({ reader, publisher, pull, implementation, 
 
 /**
  * Promote one complete draft or reconcile one ready version-3 pull request to its finalized form: finalize an active
- * head, or re-finalize invalidated spec state. Independent target advancement never rewrites a ready head.
+ * head, or re-finalize invalidated spec state. Independent target advancement never rewrites a ready head. The record
+ * of finalization is the branch itself; the pull request description is read, never written.
  */
 export async function reconcileFinalization({ reader, publisher, number, toolRoot, gitImpl = execute, remoteUrl = null,
   date = utcDate(), deadline = Infinity }) {
@@ -233,7 +246,8 @@ export async function reconcileFinalization({ reader, publisher, number, toolRoo
   const checkout = join(root, "checkout");
   await mkdir(checkout);
   const env = scratchEnvironment(root, publisher.token);
-  const identity = ["-c", `user.name=${publisher.actor}`, "-c", `user.email=${publisher.actorEmail ?? `${publisher.actor}@users.noreply.github.com`}`];
+  const actor = { name: publisher.actor, email: publisher.actorEmail ?? `${publisher.actor}@users.noreply.github.com` };
+  const identity = ["-c", `user.name=${actor.name}`, "-c", `user.email=${actor.email}`];
   async function git(args, { allowFailure = false } = {}) {
     const remaining = deadline - Date.now();
     if (remaining <= 0) throw archiveFailure("archive-deadline");
@@ -259,21 +273,19 @@ export async function reconcileFinalization({ reader, publisher, number, toolRoo
     const activePresent = (await readdir(join(checkout, active)).catch(() => null)) !== null;
     if (archive && activePresent) throw archiveFailure("finalization-archive-ambiguous");
     let effectiveDate = archive ? archive.slice(ARCHIVE_ROOT.length, ARCHIVE_ROOT.length + 10) : date;
-    let body = pull.body ?? "";
-    // Invariant: the tree, not the fence, says whether the head is finalized; a body edit may lag a finalization push.
-    body = replaceImplementationMetadata(body, archive
-      ? { version: 3, change, archive, acceptanceManifest: `${archive}acceptance.md` } : { version: 3, change });
+    // Invariant: the tree, not the description, holds the finalization record. The body supplies the link and the
+    // Acceptance scenarios and is never written, so a story published from any saved copy stays as it was published.
+    const body = pull.body ?? "";
     const capabilities = archive ? await archiveCapabilities(checkout, archive) : [];
     const scope = archivePaths(change, effectiveDate, capabilities);
 
     const mergeBase = await git(["merge-base", target, head]);
     const changedPaths = await git(["diff", "--name-only", "--no-renames", "-z", mergeBase, head, "--", "openspec"]);
-    // A finalization push may precede its body update; use the archive established from this exact tree.
     assertSingleChange(changedPaths.split("\0").filter(Boolean), { ...implementation, archive });
     const manifest = archive ? parseConditionalAcceptance(await readFile(join(checkout, archive, "acceptance.md"), "utf8")) : null;
     const baseline = manifest?.specBaseSha ?? mergeBase;
-    // Never repair a corrupt record on the same certified head. Developer fixes on a new head can be re-finalized.
-    if (archive && implementation.finalizedHead === head) {
+    // Never repair a corrupt archive on the bot's own finalization head. Developer fixes on a new head can be re-finalized.
+    if (archive && await ownFinalization(git, head, actor, change)) {
       await prepareSinglePrDelivery({ root: checkout, change, repository: reader.repository, sourcePr: number, body,
         specBaseSha: baseline, knownGaps: manifest.knownGaps, write: false, toolRoot });
     }
@@ -308,7 +320,6 @@ export async function reconcileFinalization({ reader, publisher, number, toolRoo
         await git(["add", "-A", "--", "openspec"]);
         await git([...identity, "commit", "--quiet", "-m", `docs(openspec): restore ${change} for re-finalization`]);
         commits.push({ kind: "restore", sha: await git(["rev-parse", "HEAD"]) });
-        body = replaceImplementationMetadata(body, { version: 3, change });
         archive = null;
       }
       const merged = await git([...identity, "merge", "--quiet", "--no-ff", "--no-edit", "-m", `Merge ${targetBranch()} into ${branch} for finalization`, target], { allowFailure: true });
@@ -341,21 +352,8 @@ export async function reconcileFinalization({ reader, publisher, number, toolRoo
       await git([...identity, "commit", "--quiet", "-m", `docs(openspec): ${refinalized ? "refinalize" : "finalize"} ${change}`]);
       commits.push({ kind: refinalized ? "refinalize" : "finalize", sha: await git(["rev-parse", "HEAD"]) });
     }
-    const prospectiveHead = commits.at(-1)?.sha ?? head;
-    const finalizedImplementation = parseImplementation(result.body);
-    if (finalizedImplementation?.version !== 3 || !finalizedImplementation.archive || !finalizedImplementation.acceptanceManifest) {
-      throw archiveFailure("delivery-not-finalized");
-    }
-    const finalBody = replaceImplementationMetadata(result.body, {
-      version: 3,
-      change,
-      archive: finalizedImplementation.archive,
-      acceptanceManifest: finalizedImplementation.acceptanceManifest,
-      finalizedHead: prospectiveHead,
-    });
-    if (!commits.length && finalBody === (pull.body ?? "")) {
-      return { disposition: "already-finalized", head, pushedHead: head, commits: [], bodyUpdated: false };
-    }
+    if (!result.implementation?.archive) throw archiveFailure("delivery-not-finalized");
+    if (!commits.length) return { disposition: "already-finalized", head, pushedHead: head, commits: [] };
 
     // Security: every commit this run pushes is either a merge of the exact target or a change confined to the change's paths.
     const finalPaths = result.paths ?? scope;
@@ -375,31 +373,19 @@ export async function reconcileFinalization({ reader, publisher, number, toolRoo
       previous = commit.sha;
     }
 
-    let pushedHead = head;
-    if (commits.length) {
-      const latestTarget = (await reader.get(`${prefix}/git/ref/heads/${targetBranch()}`)).object?.sha;
-      if (latestTarget !== target) return { disposition: "retry", reason: "target-changed-before-push", head, pushedHead: head, commits, bodyUpdated: false };
-      const pushed = await git(["push", "--quiet", `--force-with-lease=refs/heads/${branch}:${head}`, "origin", `HEAD:refs/heads/${branch}`], { allowFailure: true });
-      if (pushed === null) return { disposition: "retry", reason: "head-changed-before-push", head, pushedHead: head, commits, bodyUpdated: false };
-      pushedHead = commits.at(-1).sha;
-    }
-    let bodyUpdated = false;
-    if (finalBody !== (pull.body ?? "")) {
-      const current = await reader.get(`${prefix}/pulls/${number}`);
-      if (current.body !== pull.body) return { disposition: "retry", reason: "body-changed-before-update", head, pushedHead, commits, bodyUpdated };
-      if (current.head?.sha !== pushedHead) return { disposition: "retry", reason: "head-changed-before-body-update", head, pushedHead, commits, bodyUpdated };
-      await publisher.mutate(`${prefix}/pulls/${number}`, "PATCH", { body: finalBody });
-      bodyUpdated = true;
-    }
-    return { disposition: commits.length ? refinalized ? "refinalized" : "finalized" : "body-updated",
-      head, pushedHead, commits, bodyUpdated, archive: result.paths?.archive ?? result.implementation?.archive ?? null };
+    const latestTarget = (await reader.get(`${prefix}/git/ref/heads/${targetBranch()}`)).object?.sha;
+    if (latestTarget !== target) return { disposition: "retry", reason: "target-changed-before-push", head, pushedHead: head, commits };
+    const pushed = await git(["push", "--quiet", `--force-with-lease=refs/heads/${branch}:${head}`, "origin", `HEAD:refs/heads/${branch}`], { allowFailure: true });
+    if (pushed === null) return { disposition: "retry", reason: "head-changed-before-push", head, pushedHead: head, commits };
+    return { disposition: refinalized ? "refinalized" : "finalized", head, pushedHead: commits.at(-1).sha, commits,
+      archive: result.implementation.archive };
   } catch (error) {
     if (error?.archiveCode === "finalization-head-changed") {
       const current = await reader.get(`${prefix}/pulls/${number}`);
       if (current.number === number && current.node_id === pull.node_id && SHA.test(current.head?.sha ?? "")
         && current.head.sha !== head && current.head.ref === branch && current.head.repo?.full_name === reader.repository
         && current.base?.ref === pull.base.ref && current.base.repo?.full_name === reader.repository) {
-        return { disposition: "retry", reason: "head-changed-before-inspection", head, commits: [], bodyUpdated: false };
+        return { disposition: "retry", reason: "head-changed-before-inspection", head, commits: [] };
       }
     }
     throw error;

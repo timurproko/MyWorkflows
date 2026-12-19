@@ -19,12 +19,6 @@ export function unescapeStoryText(line) {
   return line.replace(ESCAPED, "$1").replace(/&(lt|gt|amp);/g, (_, name) => ENTITIES[name]);
 }
 
-/** One author line as the story publishes it, so a rewritten line reads the same as its neighbours. */
-export function escapeStoryText(line) {
-  return line.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
-    .replace(/[\\`*_{}[\]()#+.!|~/-]/g, "\\$&").replaceAll("\n", " ");
-}
-
 /** Headings GitHub renders: outside code fences and HTML comments, as the Delivery layout check counts them. */
 function renderedHeadings(lines) {
   const headings = [];

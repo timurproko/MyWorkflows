@@ -66,7 +66,7 @@ export async function coveredApproval({ pull, approvedHead, get, pages, appSlug,
     // Capabilities must come from the approved snapshot, not attacker-supplied new paths.
     const tree = await get(`/git/trees/${approvedHead}?recursive=1`);
     if (tree.truncated || !Array.isArray(tree.tree)) return false;
-    // A restore temporarily removes archive metadata from the PR body. Recover
+    // Finalization records the archive only in the branch, never in the PR body. Recover
     // only this change's archive roots from the approved immutable snapshot.
     const archived = new RegExp(`^(openspec/changes/archive/\\d{4}-\\d{2}-\\d{2}-${change}/)`);
     for (const entry of tree.tree) {

@@ -6,7 +6,7 @@ import { inspectAgentAttribution } from "./agent-attribution.mjs";
 import { inspectRepositoryInstructions } from "./repository-instructions.mjs";
 import { inspectLiveMarkers } from "./live-marker-check.mjs";
 import { inspectUnassociatedPull } from "./openspec-association-policy.mjs";
-import { createArchiveReader, validateVersion3Candidate } from "./openspec-archive-github.mjs";
+import { createArchiveReader, readFinalization, validateVersion3Candidate } from "./openspec-archive-github.mjs";
 import { parseImplementation, SHA } from "./openspec-archive-policy.mjs";
 import { deliveryRepairAction, safeStatusText } from "./delivery-status.mjs";
 import { inspectSmallBatchBody, isSmallBatchPull, validateSmallBatchScope } from "./small-batch.mjs";
@@ -21,7 +21,7 @@ import { rulesAutoMergeFailure } from "./repository-rules.mjs";
  * `superseded` retires only an obsolete event with a notice; it certifies neither the old nor replacement head.
  */
 export async function checkDelivery({ reader, number, expectedHead, autoMergeEnabledEvent = false,
-  inspectUnassociated = inspectUnassociatedPull, validateFinalized = validateVersion3Candidate,
+  inspectUnassociated = inspectUnassociatedPull, readRecord = readFinalization, validateFinalized = validateVersion3Candidate,
   inspectAttribution = inspectAgentAttribution, inspectInstructions = inspectRepositoryInstructions, inspectMarkers = inspectLiveMarkers }) {
   if (!Number.isSafeInteger(number) || number < 1 || !SHA.test(expectedHead ?? "")) return fail("event-identity");
   const pull = await reader.get(`${reader.prefix}/pulls/${number}`);
@@ -93,10 +93,11 @@ export async function checkDelivery({ reader, number, expectedHead, autoMergeEna
       return association.blocked ? fail(association.reason, association.changes?.join(",")) : pass("unlinked");
     }
     if (implementation.version !== 3) return fail("delivery-version", `version ${implementation.version} is no longer delivered`);
-    if (!implementation.archive || implementation.finalizedHead !== expectedHead) return wait("awaiting-finalization");
+    // The validator must not independently fetch a replacement PR/body while certifying this event's head.
+    const pinnedReader = { ...reader, get: path => path === `${reader.prefix}/pulls/${number}` ? Promise.resolve(pull) : reader.get(path) };
+    // Invariant: the exact head's tree, not the description, says whether the change is finalized.
+    if (!(await readRecord(pinnedReader, implementation, expectedHead)).implementation.archive) return wait("awaiting-finalization");
     try {
-      // The validator must not independently fetch a replacement PR/body while certifying this event's head.
-      const pinnedReader = { ...reader, get: path => path === `${reader.prefix}/pulls/${number}` ? Promise.resolve(pull) : reader.get(path) };
       await validateFinalized(pinnedReader, number);
     } catch (error) {
       if (typeof error?.archiveCode !== "string") throw error;
@@ -149,7 +150,7 @@ const EXPLANATION = {
 };
 
 /**
- * GitHub's prospective merge and the bot's body update can lag the event. Re-read bounded, transient evidence
+ * GitHub's prospective merge and the bot's finalization push can lag the event. Re-read bounded, transient evidence
  * without turning a wait into a pass. Missing merge evidence at the retry limit remains a red required check.
  */
 export async function settleDelivery(check, { attempts = 9, delayMs = 10_000, sleep = ms => new Promise(done => setTimeout(done, ms)) } = {}) {

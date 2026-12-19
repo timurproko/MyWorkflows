@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { archiveFailure, assertRepositoryPath, parseImplementation } from "./openspec-archive-policy.mjs";
-import { archiveReaderFromGet, inspectVersion3DeliverySnapshot } from "./openspec-archive-github.mjs";
+import { archiveFailure, assertRepositoryPath, finalizationRecord, parseImplementation } from "./openspec-archive-policy.mjs";
+import { archiveReaderFromGet, inspectVersion3DeliverySnapshot, readFinalization } from "./openspec-archive-github.mjs";
 import { loadArchiveTool, snapshotOpenSpec } from "./openspec-archive-staging.mjs";
 import { parseConditionalAcceptance } from "./openspec-delivery-policy.mjs";
 import { verifyPrepared } from "./openspec-delivery-finalization.mjs";
@@ -52,9 +52,12 @@ async function stage(entries, action) {
 
 /** Read-only validation of the local worktree, including untracked plan files, against the default merge base. */
 export async function checkLocalOpenSpec(body, { cwd = process.cwd(), run = execute, toolRoot = TOOL_ROOT, batch = false, batchTarget } = {}) {
-  const implementation = parseImplementation(body);
+  const link = parseImplementation(body);
   const root = (await run("git", ["rev-parse", "--show-toplevel"], { ...OPTIONS, cwd })).stdout.trim();
   const info = await lstat(join(root, "openspec")).catch(error => { if (error.code === "ENOENT") return null; throw error; });
+  // A worktree that pulled the bot's finalization commit holds the archived form; the body links only the change.
+  const entries = link && info ? await localEntries(root) : null;
+  const implementation = link?.version === 3 ? finalizationRecord(link, entries?.keys() ?? []) : link;
   let target = batchTarget;
   if (!target) {
     const branch = (await run("gh", ["repo", "view", "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"], { ...OPTIONS, cwd: root })).stdout.trim();
@@ -85,7 +88,6 @@ export async function checkLocalOpenSpec(body, { cwd = process.cwd(), run = exec
     return;
   }
   if (!info) throw archiveFailure("delivery-change-missing", implementation.change);
-  const entries = await localEntries(root);
   await stage(entries, async sandbox => {
     if (implementation.archive) {
       const manifest = parseConditionalAcceptance((entries.get(implementation.acceptanceManifest) ?? Buffer.alloc(0)).toString());
@@ -119,7 +121,9 @@ export async function checkPullOpenSpec(body, number, { run = execute, cwd = pro
   });
   const pull = await reader.get(`${reader.prefix}/pulls/${number}`);
   if (pull.body !== body || pull.number !== Number(number)) throw archiveFailure("event-drift");
-  const implementation = parseImplementation(body);
+  const link = parseImplementation(body);
+  const head = link?.version === 3 ? await readFinalization(reader, link, pull.head.sha) : null;
+  const implementation = head?.implementation ?? link;
   const files = await reader.pages(`/pulls/${number}/files`, 3000);
   if (files.length !== pull.changed_files || files.some(file => typeof file?.filename !== "string"
     || (file.status === "renamed" || file.previous_filename !== undefined) && typeof file.previous_filename !== "string")) {
@@ -135,9 +139,9 @@ export async function checkPullOpenSpec(body, number, { run = execute, cwd = pro
     if (association.blocked) throw archiveFailure(association.reason, `Link the OpenSpec change ${association.changes.join(", ")} in the Automation block.`);
   }
   if (implementation?.archive) {
-    await inspectVersion3DeliverySnapshot(reader, pull, implementation, pull.head.sha);
+    await inspectVersion3DeliverySnapshot(reader, pull, implementation, pull.head.sha, { snapshot: head.snapshot });
   } else if (implementation) {
-    const snapshot = await snapshotOpenSpec(reader, pull.head.sha);
+    const snapshot = head?.snapshot ?? await snapshotOpenSpec(reader, pull.head.sha);
     const entries = new Map();
     for (const path of snapshot.entries.keys()) entries.set(path, await snapshot.blob(path));
     await stage(entries, async root => {

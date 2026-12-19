@@ -239,15 +239,16 @@ Body rules, enforced by the bot:
   No duplicates, URLs, `@` mentions, HTML or angle-bracket placeholders. No generic items (CI, review, merge).
   No item that starts with Manually, Validate, Verify, Confirm, Prove, Run or Test, or that is about evidence
   or manual testing.
-- The Automation block keeps that exact summary line. A repository without OpenSpec, or a PR that implements
-  no change, omits the whole Automation section.
+- The Automation block keeps that exact summary line and only `version` and `change`. A repository without
+  OpenSpec, or a PR that implements no change, omits the whole Automation section.
+- The bot never edits the description. The finalized branch is the finalization record: the change's dated
+  archive folder and its `acceptance.md`. A description republished from any saved copy therefore needs no repair.
+  An older description may still carry `archive`, `acceptanceManifest` or `finalizedHead` in Automation; it keeps
+  passing, each such line must still be valid, and none of them decides whether the change is finalized.
 - A description Infinitary publishes as a story is also accepted. Its `## Why`, `## What changed`,
   `## Before and after` and `## Checked` sections come first, these sections follow as the story's own `##`
   sections with each line escaped, and `### Risk` closes it. The bot reads only these sections, unescaped, under the
-  same rules, and records finalization in the same escaped form. A story that repeats one of these headings
-  anywhere else is read as written and refused. When a story is republished without some of the bot's
-  Automation lines, the bot writes the whole record back from the finalized branch on its next run; a line the
-  story still carries must be valid.
+  same rules. A story that repeats one of these headings anywhere else is read as written and refused.
 
 Then hand off and **stop**. Implement only after the maintainer approves the plan and asks for the
 implementation. One explicit instruction can do both for a plan already presented; ask only about a decision
@@ -283,8 +284,8 @@ For all other PRs, before ticking the **last** outcome:
 
 Then tick the last outcome and report as soon as the work is pushed. CI and the review start together; do not
 wait for green CI before reporting or starting review. The bot keeps its existing behavior: it verifies the
-completed draft snapshot and marks ready, then commits `docs(openspec): finalize <change-id>` and records the
-archive and finalized head in Automation. Agents never mark a pull request ready. Always `git pull` before
+completed draft snapshot and marks ready, then commits `docs(openspec): finalize <change-id>`, which archives the
+change in the branch; it leaves the description as written. Agents never mark a pull request ready. Always `git pull` before
 pushing again; never revert a finalization commit, push fixes on top. While outcomes or OpenSpec tasks are
 open, the **Promote or finalize the delivery** check stays green with `PR stays draft: N of M outcomes are open`
 in its summary; that is waiting, not a failure. Missing required draft planning files also wait green with their paths,
