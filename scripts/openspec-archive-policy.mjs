@@ -76,32 +76,14 @@ export function strictJson(text, limit = 16 * 1024) {
   return value;
 }
 
-export function parseImplementation(text) {
-  return readImplementation(text, false);
-}
-
 /**
- * The implementation record as finalization reads it before rewriting it from the head's tree. `archive` and
- * `acceptanceManifest` are finalization's own output, so a version-3 record with finalization fields that lacks
- * either of them is read as not finalized instead of refused, and the next run writes the whole record back. This
- * happens when a description is republished from an older copy, as Infinitary republishes a story with only the
- * Automation lines its author saved. A finalization field the record does carry must still be valid, and a valid
- * `finalizedHead` is kept so a record certified for this exact head is only verified, never repaired.
+ * The OpenSpec change a pull request body links in its Automation block. A version-3 link is only `version` and
+ * `change`: finalization records nothing in the description, so a story published from any saved copy reads the same
+ * (see `finalizationRecord`). A body written before that may still carry `archive`, `acceptanceManifest` and
+ * `finalizedHead`, all of them or some, as a story republished from an older copy does. Each one present must still be
+ * well formed, and none of them is returned: the branch, not the description, says whether the change is finalized.
  */
-export function parseImplementationToFinalize(text) {
-  return readImplementation(text, true);
-}
-
-function unfinalizedRecord(value) {
-  requireValue(value.finalizedHead === undefined || typeof value.finalizedHead === "string" && SHA.test(value.finalizedHead), "delivery-head");
-  const folder = `openspec/changes/archive/\\d{4}-\\d{2}-\\d{2}-${value.change.replaceAll("-", "\\-")}/`;
-  for (const [key, pattern] of [["archive", `^${folder}$`], ["acceptanceManifest", `^${folder}acceptance\\.md$`]]) {
-    if (Object.hasOwn(value, key)) requireValue(typeof value[key] === "string" && new RegExp(pattern).test(value[key]), "delivery-paths");
-  }
-  return { version: value.version, change: value.change, ...(value.finalizedHead === undefined ? {} : { finalizedHead: value.finalizedHead }) };
-}
-
-function readImplementation(text, toFinalize) {
+export function parseImplementation(text) {
   const value = metadataBlock(deliveryText(text), "openspec-implementation");
   if (value === null) return null;
   object(value, ["version", "change"], ["specificationPr", "archivePreparationTasks", "archive", "acceptanceManifest", "finalizedHead"]);
@@ -110,27 +92,51 @@ function readImplementation(text, toFinalize) {
   else requireValue(!Object.hasOwn(value, "specificationPr"), "metadata-fields");
   if (value.version === 3) {
     requireValue(!Object.hasOwn(value, "archivePreparationTasks"), "metadata-fields");
-    const finalized = Object.hasOwn(value, "archive") || Object.hasOwn(value, "acceptanceManifest") || Object.hasOwn(value, "finalizedHead");
-    if (finalized) {
-      if (toFinalize && !(Object.hasOwn(value, "archive") && Object.hasOwn(value, "acceptanceManifest"))) return unfinalizedRecord(value);
-      requireValue(typeof value.archive === "string" && typeof value.acceptanceManifest === "string", "delivery-paths");
-      requireValue(value.finalizedHead === undefined || typeof value.finalizedHead === "string" && SHA.test(value.finalizedHead), "delivery-head");
-      assertRepositoryPath(value.archive.slice(0, -1));
-      assertRepositoryPath(value.acceptanceManifest);
-      const escaped = value.change.replaceAll("-", "\\-");
-      requireValue(new RegExp(`^openspec/changes/archive/\\d{4}-\\d{2}-\\d{2}-${escaped}/$`).test(value.archive)
-        && value.acceptanceManifest === `${value.archive}acceptance.md`, "delivery-paths");
-    }
-  } else {
-    requireValue(!Object.hasOwn(value, "archive") && !Object.hasOwn(value, "acceptanceManifest")
-      && !Object.hasOwn(value, "finalizedHead"), "metadata-fields");
-    if (value.archivePreparationTasks !== undefined) {
-      object(value.archivePreparationTasks, [], Object.keys(ARCHIVE_TASKS));
-      const ids = Object.values(value.archivePreparationTasks);
-      requireValue(ids.every(id => typeof id === "string" && TASK_ID.test(id)) && new Set(ids).size === ids.length, "archive-task-map");
-    }
+    assertRecordedFinalization(value);
+    return { version: 3, change: value.change };
+  }
+  requireValue(!Object.hasOwn(value, "archive") && !Object.hasOwn(value, "acceptanceManifest")
+    && !Object.hasOwn(value, "finalizedHead"), "metadata-fields");
+  if (value.archivePreparationTasks !== undefined) {
+    object(value.archivePreparationTasks, [], Object.keys(ARCHIVE_TASKS));
+    const ids = Object.values(value.archivePreparationTasks);
+    requireValue(ids.every(id => typeof id === "string" && TASK_ID.test(id)) && new Set(ids).size === ids.length, "archive-task-map");
   }
   return value;
+}
+
+function assertRecordedFinalization(value) {
+  requireValue(value.finalizedHead === undefined || typeof value.finalizedHead === "string" && SHA.test(value.finalizedHead), "delivery-head");
+  const folder = `openspec/changes/archive/\\d{4}-\\d{2}-\\d{2}-${value.change.replaceAll("-", "\\-")}/`;
+  for (const [key, pattern] of [["archive", `^${folder}$`], ["acceptanceManifest", `^${folder}acceptance\\.md$`]]) {
+    if (Object.hasOwn(value, key)) requireValue(typeof value[key] === "string" && new RegExp(pattern).test(value[key]), "delivery-paths");
+  }
+  if (Object.hasOwn(value, "archive") && Object.hasOwn(value, "acceptanceManifest")) {
+    requireValue(value.acceptanceManifest === `${value.archive}acceptance.md`, "delivery-paths");
+  }
+}
+
+/**
+ * The finalization record of a linked version-3 change, read from the paths of one tree: the change's one dated
+ * archive folder and the acceptance manifest in it once finalization has moved the change there, or the bare link while
+ * the change is still active. The finalized branch is the record, so republishing the description cannot lose it.
+ */
+export function finalizationRecord(implementation, paths) {
+  requireValue(implementation?.version === 3 && typeof implementation.change === "string" && CHANGE.test(implementation.change), "implementation-identity");
+  const { change } = implementation;
+  const active = `openspec/changes/${change}/`;
+  const dated = new RegExp(`^openspec/changes/archive/\\d{4}-\\d{2}-\\d{2}-${change.replaceAll("-", "\\-")}/`);
+  const archives = new Set();
+  let activePresent = false;
+  for (const path of paths) {
+    if (path.startsWith(active)) activePresent = true;
+    const match = dated.exec(path);
+    if (match) archives.add(match[0]);
+  }
+  requireValue(archives.size <= 1 && !(archives.size && activePresent), "finalization-archive-ambiguous");
+  if (!archives.size) return { version: 3, change };
+  const [archive] = archives;
+  return { version: 3, change, archive, acceptanceManifest: `${archive}acceptance.md` };
 }
 
 export function assertRepositoryPath(value) {

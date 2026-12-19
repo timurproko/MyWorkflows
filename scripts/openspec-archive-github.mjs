@@ -1,5 +1,5 @@
 import { snapshotOpenSpec } from "./openspec-archive-staging.mjs";
-import { archiveFailure, inspectTasks, parseImplementation, retiredCapability, SHA } from "./openspec-archive-policy.mjs";
+import { archiveFailure, finalizationRecord, inspectTasks, parseImplementation, retiredCapability, SHA } from "./openspec-archive-policy.mjs";
 import { parseImplementationAcceptanceScenarios } from "./openspec-acceptance-checklist.mjs";
 import { assertManualAcceptanceMerge, requireAcceptance } from "./openspec-acceptance-policy.mjs";
 import { parseAssociationRepair } from "./openspec-association-repair.mjs";
@@ -64,12 +64,20 @@ async function snapshotBytes(snapshot, paths) {
   }));
 }
 
-export async function inspectVersion3DeliverySnapshot(reader, pull, implementation, sha, { allowLegacyVersion3Phase = false } = {}) {
-  requireAcceptance(implementation?.version === 3 && implementation.archive && implementation.acceptanceManifest
-    && implementation.acceptanceManifest === `${implementation.archive}acceptance.md`, "delivery-not-finalized");
+/** The finalization record of the change `link` names, read from the tree at `sha`, and the snapshot it was read from. */
+export async function readFinalization(reader, link, sha) {
   const snapshot = await snapshotOpenSpec(reader, sha);
-  const active = `openspec/changes/${implementation.change}/`;
-  requireAcceptance(![...snapshot.entries.keys()].some(path => path.startsWith(active)), "delivery-change-still-active");
+  return { implementation: finalizationRecord(link, snapshot.entries.keys()), snapshot };
+}
+
+/**
+ * Verify the archived form of the linked change at `sha`. The record comes from that tree: `link` names only the
+ * change, and a record the description may still carry is never trusted in place of the branch.
+ */
+export async function inspectVersion3DeliverySnapshot(reader, pull, link, sha, { allowLegacyVersion3Phase = false, snapshot: read = null } = {}) {
+  const snapshot = read ?? await snapshotOpenSpec(reader, sha);
+  const implementation = finalizationRecord(link, snapshot.entries.keys());
+  requireAcceptance(implementation.archive, "delivery-not-finalized");
   const archivePaths = [...snapshot.entries.keys()].filter(path => path.startsWith(implementation.archive)).sort();
   requireDeliveryArtifacts(snapshot.entries, implementation.archive, { archived: true });
   const manifestText = (await snapshot.blob(implementation.acceptanceManifest))?.toString();
@@ -103,7 +111,7 @@ export async function inspectVersion3DeliverySnapshot(reader, pull, implementati
     && associationRepair.change === implementation.change && associationRepair.correctivePr === pull.number,
   "association-repair-corrective");
   const retiredSpecPaths = [...retired].map(capability => `openspec/specs/${capability}/spec.md`);
-  return { snapshot, manifest, archiveEntries, specEntries, retiredSpecPaths, evidenceEntries, tasksBytes, scenarios, associationRepair, ...verified };
+  return { snapshot, implementation, manifest, archiveEntries, specEntries, retiredSpecPaths, evidenceEntries, tasksBytes, scenarios, associationRepair, ...verified };
 }
 
 /** Head integrity is verified first; this classifier then proves whether base advancement matters. */
@@ -145,20 +153,20 @@ async function verifyAssociationRepairSource(reader, correctivePull, record) {
 export async function validateVersion3Candidate(reader, number) {
   if (!Number.isSafeInteger(number) || number < 1) throw archiveFailure("implementation-pr");
   const pull = await reader.get(`${reader.prefix}/pulls/${number}`);
-  const implementation = parseImplementation(pull.body ?? "");
-  requireAcceptance(implementation?.version === 3, "delivery-version");
-  requireAcceptance(implementation.finalizedHead === pull.head?.sha, "delivery-head-stale");
+  const link = parseImplementation(pull.body ?? "");
+  requireAcceptance(link?.version === 3, "delivery-version");
   const files = await reader.pages(`/pulls/${number}/files`, 3000);
-  assertSingleChange(files.flatMap(file => [file.filename, ...(file.previous_filename ? [file.previous_filename] : [])]), implementation);
   requireAcceptance(pull.number === number && pull.state === "open" && pull.draft === false && pull.base?.ref === targetBranch()
     && pull.base?.repo?.full_name === reader.repository && pull.head?.repo?.full_name === reader.repository
     && SHA.test(pull.base?.sha ?? "") && SHA.test(pull.head?.sha ?? "")
     && files.length > 0 && files.length === pull.changed_files, "delivery-candidate-identity");
+  const { implementation, snapshot } = await readFinalization(reader, link, pull.head.sha);
+  assertSingleChange(files.flatMap(file => [file.filename, ...(file.previous_filename ? [file.previous_filename] : [])]), implementation);
   const targetPath = `${reader.prefix}/git/ref/heads/${targetBranch()}`;
   const target = await reader.get(targetPath);
   const targetSha = target.object?.sha;
   requireAcceptance(SHA.test(targetSha ?? ""), "delivery-target-identity");
-  const value = await inspectVersion3DeliverySnapshot(reader, pull, implementation, pull.head.sha);
+  const value = await inspectVersion3DeliverySnapshot(reader, pull, implementation, pull.head.sha, { snapshot });
   // The PR API base can be historical; classify and replay against this trusted canonical snapshot instead.
   const impact = await inspectDeliveryBaseImpact(reader, pull, implementation, value, { targetSha });
   requireAcceptance(impact.disposition === "valid", "delivery-spec-base-invalidated");

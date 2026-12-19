@@ -4,13 +4,11 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
-import { placeholderPurpose, prepareSinglePrDelivery, replaceImplementationMetadata } from "../scripts/openspec-delivery-finalization.mjs";
+import { placeholderPurpose, prepareSinglePrDelivery } from "../scripts/openspec-delivery-finalization.mjs";
 // The pinned tool's own skeleton builder (not a package export); used only to pin the placeholder wording.
 import { buildSpecSkeleton } from "../node_modules/@fission-ai/openspec/dist/core/specs-apply.js";
 import { parseConditionalAcceptance } from "../scripts/openspec-delivery-policy.mjs";
 import { inspectVersion3DeliverySnapshot, validateVersion3Candidate } from "../scripts/openspec-archive-github.mjs";
-import { parseImplementation } from "../scripts/openspec-archive-policy.mjs";
-import { replaceImplementationMetadata as bindHead } from "../scripts/openspec-delivery-finalization.mjs";
 
 const roots: string[] = [];
 const requirement = (text: string) => `### Requirement: Example behavior\nThe system SHALL ${text}.\n\n#### Scenario: Example\n- **WHEN** an example is evaluated\n- **THEN** it SHALL ${text}\n`;
@@ -84,34 +82,30 @@ describe("in-branch OpenSpec delivery finalization", () => {
   it("finalizes the first change of a repository that has no archive folder", async () => {
     const root = await fixture();
     await rm(join(root, "openspec/changes/archive"), { recursive: true, force: true });
-    const bodyPath = join(root, "body.md");
-    await writeFile(bodyPath, body());
     const written = await prepareSinglePrDelivery({ root, change: "example", repository: "owner/repo", sourcePr: 42, body: body(),
-      specBaseSha: "a".repeat(40), date: "2026-09-15", bodyPath, write: true, toolRoot: resolve("node_modules/@fission-ai/openspec") });
+      specBaseSha: "a".repeat(40), date: "2026-09-15", write: true, toolRoot: resolve("node_modules/@fission-ai/openspec") });
     expect(written.disposition).toBe("finalized");
     expect(await readFile(join(root, "openspec/changes/archive/2026-09-15-example/tasks.md"), "utf8")).toContain("[x]");
   });
 
   it("prepares and writes one deterministic synchronized archive without remote mutation", async () => {
     const root = await fixture();
-    const bodyPath = join(root, "body.md");
-    await writeFile(bodyPath, body());
     const options = { root, change: "example", repository: "owner/repo", sourcePr: 42, body: body(), specBaseSha: "a".repeat(40),
-      date: "2026-09-15", bodyPath, toolRoot: resolve("node_modules/@fission-ai/openspec") };
+      date: "2026-09-15", toolRoot: resolve("node_modules/@fission-ai/openspec") };
     const inspected = await prepareSinglePrDelivery(options);
     expect(inspected.disposition).toBe("would-finalize");
     expect(inspected.changes.some(change => change.filename === "openspec/specs/example/spec.md")).toBe(true);
     expect(await readFile(join(root, "openspec/changes/example/tasks.md"), "utf8")).toContain("[x]");
     const written = await prepareSinglePrDelivery({ ...options, write: true });
     expect(written.disposition).toBe("finalized");
-    const finalBody = await readFile(bodyPath, "utf8");
     const archive = "openspec/changes/archive/2026-09-15-example/";
-    expect(finalBody).toContain(`"archive": "${archive}"`);
+    expect(written.implementation).toEqual({ version: 3, change: "example", archive, acceptanceManifest: `${archive}acceptance.md` });
+    expect(written).not.toHaveProperty("body");
     expect(await readFile(join(root, "openspec/specs/example/spec.md"), "utf8")).toContain("updated behavior");
     expect(parseConditionalAcceptance(await readFile(join(root, archive, "acceptance.md"), "utf8"))).toMatchObject({
       version: 3, sourcePr: 42, acceptanceScenarios: scenarios, knownGaps: [],
     });
-    const repeated = await prepareSinglePrDelivery({ ...options, body: finalBody });
+    const repeated = await prepareSinglePrDelivery(options);
     expect(repeated).toMatchObject({ disposition: "already-finalized", changes: [] });
   }, 30_000);
 
@@ -120,50 +114,47 @@ describe("in-branch OpenSpec delivery finalization", () => {
     const options = { root, change: "example", repository: "owner/repo", sourcePr: 42, body: body(), specBaseSha: "a".repeat(40),
       date: "2026-09-15", toolRoot: resolve("node_modules/@fission-ai/openspec") };
     const prepared = await prepareSinglePrDelivery({ ...options, write: true });
-    const implementation = parseImplementation(prepared.body)!;
+    const { implementation } = prepared;
     const path = `${implementation.archive}.openspec.yaml`;
     await rm(join(root, path));
-    await expect(prepareSinglePrDelivery({ ...options, body: prepared.body })).rejects.toMatchObject({
+    await expect(prepareSinglePrDelivery(options)).rejects.toMatchObject({
       archiveCode: "delivery-artifact-missing", archiveDetail: path });
-    await expect(inspectVersion3DeliverySnapshot(await treeReader(root), { number: 42, body: prepared.body }, implementation, "c".repeat(40)))
+    await expect(inspectVersion3DeliverySnapshot(await treeReader(root), { number: 42, body: body() }, implementation, "c".repeat(40)))
       .rejects.toMatchObject({ archiveCode: "delivery-artifact-missing", archiveDetail: path });
   }, 30_000);
 
   it("re-finalizes a drifted archive in place and rebuilds specs from an advanced target", async () => {
     const root = await fixture();
-    const bodyPath = join(root, "body.md");
-    await writeFile(bodyPath, body());
     const baseline = Buffer.from(spec(requirement("preserve existing behavior")));
     const options = { root, change: "example", repository: "owner/repo", sourcePr: 42, body: body(), specBaseSha: "a".repeat(40),
-      date: "2026-09-15", bodyPath, toolRoot: resolve("node_modules/@fission-ai/openspec"),
+      date: "2026-09-15", toolRoot: resolve("node_modules/@fission-ai/openspec"),
       targetSpecs: new Map([["openspec/specs/example/spec.md", baseline]]) };
     await prepareSinglePrDelivery({ ...options, write: true });
-    const finalBody = await readFile(bodyPath, "utf8");
     const archive = "openspec/changes/archive/2026-09-15-example/";
     const tasksPath = join(root, archive, "tasks.md");
     await writeFile(tasksPath, `${await readFile(tasksPath, "utf8")}- [x] 1.2 Repair the example after validation.\n`);
-    await expect(prepareSinglePrDelivery({ ...options, body: finalBody, targetSpecs: null })).rejects.toThrow("delivery-content-drift");
-    const inspected = await prepareSinglePrDelivery({ ...options, body: finalBody, date: "2026-09-16" });
+    await expect(prepareSinglePrDelivery({ ...options, targetSpecs: null })).rejects.toThrow("delivery-content-drift");
+    const inspected = await prepareSinglePrDelivery({ ...options, date: "2026-09-16" });
     expect(inspected.disposition).toBe("would-refinalize");
     expect(inspected.changes.map(change => change.filename)).toEqual([`${archive}acceptance.md`]);
     expect(await readFile(join(root, archive, "acceptance.md"), "utf8")).not.toContain("1.2");
-    const repaired = await prepareSinglePrDelivery({ ...options, body: finalBody, date: "2026-09-16", write: true });
+    const repaired = await prepareSinglePrDelivery({ ...options, date: "2026-09-16", write: true });
     expect(repaired.disposition).toBe("refinalized");
     expect(repaired.paths?.archive).toBe(archive);
     expect(parseConditionalAcceptance(await readFile(join(root, archive, "acceptance.md"), "utf8")).tasksDigest)
       .toBe(createHash("sha256").update(await readFile(tasksPath)).digest("hex"));
-    expect(await prepareSinglePrDelivery({ ...options, body: finalBody })).toMatchObject({ disposition: "already-finalized", changes: [] });
+    expect(await prepareSinglePrDelivery(options)).toMatchObject({ disposition: "already-finalized", changes: [] });
 
     const advanced = new Map([["openspec/specs/example/spec.md",
       Buffer.from(spec(`${requirement("preserve existing behavior")}\n### Requirement: Other behavior\nThe system SHALL keep the other behavior.\n\n#### Scenario: Other\n- **WHEN** the other path runs\n- **THEN** it SHALL keep working\n`))]]);
-    const moved = await prepareSinglePrDelivery({ ...options, body: finalBody, specBaseSha: "b".repeat(40), targetSpecs: advanced, write: true });
+    const moved = await prepareSinglePrDelivery({ ...options, specBaseSha: "b".repeat(40), targetSpecs: advanced, write: true });
     expect(moved.disposition).toBe("refinalized");
     expect(moved.changes.map(change => change.filename).sort()).toEqual([`${archive}acceptance.md`, "openspec/specs/example/spec.md"]);
     const synchronized = await readFile(join(root, "openspec/specs/example/spec.md"), "utf8");
     expect(synchronized).toContain("preserve updated behavior");
     expect(synchronized).toContain("Other behavior");
     expect(parseConditionalAcceptance(await readFile(join(root, archive, "acceptance.md"), "utf8")).specBaseSha).toBe("b".repeat(40));
-    expect(await prepareSinglePrDelivery({ ...options, body: finalBody, specBaseSha: "b".repeat(40), targetSpecs: advanced }))
+    expect(await prepareSinglePrDelivery({ ...options, specBaseSha: "b".repeat(40), targetSpecs: advanced }))
       .toMatchObject({ disposition: "already-finalized" });
   }, 60_000);
 
@@ -172,13 +163,10 @@ describe("in-branch OpenSpec delivery finalization", () => {
     const delta = `## ADDED Requirements\n\n${requirement("publish accounts").replace("Example behavior", "Account publishing")}`;
     await mkdir(join(root, "openspec/changes/example/specs/accounts"), { recursive: true });
     await writeFile(join(root, "openspec/changes/example/specs/accounts/spec.md"), delta);
-    const bodyPath = join(root, "body.md");
-    await writeFile(bodyPath, body());
     const options = { root, change: "example", repository: "owner/repo", sourcePr: 42, body: body(), specBaseSha: "a".repeat(40),
-      date: "2026-09-15", bodyPath, toolRoot: resolve("node_modules/@fission-ai/openspec"),
+      date: "2026-09-15", toolRoot: resolve("node_modules/@fission-ai/openspec"),
       targetSpecs: new Map([["openspec/specs/example/spec.md", Buffer.from(spec(requirement("preserve existing behavior")))]]) };
     await prepareSinglePrDelivery({ ...options, write: true });
-    const finalBody = await readFile(bodyPath, "utf8");
     const main = join(root, "openspec/specs/accounts/spec.md");
     const placeholder = placeholderPurpose("example");
     // Guard against a silent wording change in a later OpenSpec pin: the keep step matches the tool's exact text.
@@ -189,7 +177,7 @@ describe("in-branch OpenSpec delivery finalization", () => {
     const archive = "openspec/changes/archive/2026-09-15-example/";
     const tasksPath = join(root, archive, "tasks.md");
     await writeFile(tasksPath, `${await readFile(tasksPath, "utf8")}- [x] 1.2 Repair the example after validation.\n`);
-    const untouched = await prepareSinglePrDelivery({ ...options, body: finalBody, write: true });
+    const untouched = await prepareSinglePrDelivery({ ...options, write: true });
     expect(untouched.disposition).toBe("refinalized");
     expect(await readFile(main, "utf8")).toContain(placeholder);
 
@@ -197,39 +185,34 @@ describe("in-branch OpenSpec delivery finalization", () => {
     const purpose = "Accounts that publish as the signed-in person, with sign-in and sign-out in the panel.";
     await writeFile(main, (await readFile(main, "utf8")).replace(placeholder, purpose));
     const authored = await readFile(main);
-    await expect(prepareSinglePrDelivery({ ...options, body: finalBody, targetSpecs: null })).rejects.toHaveProperty("archiveCode");
-    const repaired = await prepareSinglePrDelivery({ ...options, body: finalBody, write: true });
+    await expect(prepareSinglePrDelivery({ ...options, targetSpecs: null })).rejects.toHaveProperty("archiveCode");
+    const repaired = await prepareSinglePrDelivery({ ...options, write: true });
     expect(repaired.disposition).toBe("refinalized");
     expect(repaired.changes.map(change => change.filename)).toEqual([`${archive}acceptance.md`]);
     expect(await readFile(main)).toEqual(authored);
     expect(await readFile(join(root, archive, "specs/accounts/spec.md"), "utf8")).toBe(delta);
-    expect(await prepareSinglePrDelivery({ ...options, body: finalBody })).toMatchObject({ disposition: "already-finalized", changes: [] });
+    expect(await prepareSinglePrDelivery(options)).toMatchObject({ disposition: "already-finalized", changes: [] });
   }, 60_000);
 
   it("finalizes a change that retires a capability and verifies it again without that spec", async () => {
     const root = await fixture({ retire: true });
-    const bodyPath = join(root, "body.md");
-    await writeFile(bodyPath, body());
     const options = { root, change: "example", repository: "owner/repo", sourcePr: 42, body: body(), specBaseSha: "a".repeat(40),
-      date: "2026-09-15", bodyPath, toolRoot: resolve("node_modules/@fission-ai/openspec") };
+      date: "2026-09-15", toolRoot: resolve("node_modules/@fission-ai/openspec") };
     const written = await prepareSinglePrDelivery({ ...options, write: true });
     expect(written.disposition).toBe("finalized");
     expect(written.changes.some(change => change.filename === "openspec/specs/legacy/spec.md")).toBe(true);
     await expect(readFile(join(root, "openspec/specs/legacy/spec.md"), "utf8")).rejects.toThrow();
     expect(await readFile(join(root, "openspec/specs/example/spec.md"), "utf8")).toContain("updated behavior");
-    const repeated = await prepareSinglePrDelivery({ ...options, body: await readFile(bodyPath, "utf8") });
+    const repeated = await prepareSinglePrDelivery(options);
     expect(repeated).toMatchObject({ disposition: "already-finalized", changes: [] });
   }, 30_000);
 
   it("verifies a merged retiring delivery from the repository tree and still refuses an unretired missing spec", async () => {
     const root = await fixture({ retire: true });
-    const bodyPath = join(root, "body.md");
-    await writeFile(bodyPath, body());
     await prepareSinglePrDelivery({ root, change: "example", repository: "owner/repo", sourcePr: 42, body: body(), specBaseSha: "a".repeat(40),
-      date: "2026-09-15", bodyPath, toolRoot: resolve("node_modules/@fission-ai/openspec"), write: true });
-    const finalBody = await readFile(bodyPath, "utf8");
-    const pull = { number: 42, base: { sha: "a".repeat(40) }, body: finalBody };
-    const implementation = parseImplementation(finalBody);
+      date: "2026-09-15", toolRoot: resolve("node_modules/@fission-ai/openspec"), write: true });
+    const pull = { number: 42, base: { sha: "a".repeat(40) }, body: body() };
+    const implementation = { version: 3, change: "example" };
     const verified = await inspectVersion3DeliverySnapshot(await treeReader(root), pull, implementation, "c".repeat(40));
     expect(verified.specEntries.map(([path]: [string, Buffer]) => path)).toEqual(["openspec/specs/example/spec.md"]);
 
@@ -248,12 +231,9 @@ describe("in-branch OpenSpec delivery finalization", () => {
       }
     }
     await list("openspec");
-    const bodyPath = join(root, "body.md");
-    await writeFile(bodyPath, body());
     const written = await prepareSinglePrDelivery({ root, change: "example", repository: "owner/repo", sourcePr: 42, body: body(),
-      specBaseSha: "a".repeat(40), date: "2026-09-15", bodyPath, toolRoot: resolve("node_modules/@fission-ai/openspec"), write: true });
-    const finalized = parseImplementation(await readFile(bodyPath, "utf8"));
-    const candidateBody = bindHead(await readFile(bodyPath, "utf8"), { ...finalized, finalizedHead: "c".repeat(40) });
+      specBaseSha: "a".repeat(40), date: "2026-09-15", toolRoot: resolve("node_modules/@fission-ai/openspec"), write: true });
+    const candidateBody = body();
     const files = written.changes.map((change: { filename: string; status: string }) => ({ filename: change.filename, status: change.status }));
     const pull = { number: 42, state: "open", draft: false, body: candidateBody, changed_files: files.length,
       base: { ref: "develop", sha: "a".repeat(40), repo: { full_name: "owner/repo" } },
@@ -275,13 +255,11 @@ describe("in-branch OpenSpec delivery finalization", () => {
       .rejects.toThrow("openspec-operation");
 
     const root = await fixture();
-    const bodyPath = join(root, "body.md");
-    await writeFile(bodyPath, body());
     const options = { root, change: "example", repository: "owner/repo", sourcePr: 42, body: body(), specBaseSha: "a".repeat(40),
-      date: "2026-09-15", bodyPath, toolRoot: resolve("node_modules/@fission-ai/openspec") };
+      date: "2026-09-15", toolRoot: resolve("node_modules/@fission-ai/openspec") };
     await prepareSinglePrDelivery({ ...options, write: true });
     await rm(join(root, "openspec/specs/example/spec.md"));
-    await expect(prepareSinglePrDelivery({ ...options, body: await readFile(bodyPath, "utf8") })).rejects.toThrow("delivery-spec-missing");
+    await expect(prepareSinglePrDelivery(options)).rejects.toThrow("delivery-spec-missing");
   }, 30_000);
 
   it("refuses to finalize an active head whose canonical specs already differ from the target", async () => {
@@ -315,23 +293,19 @@ describe("in-branch OpenSpec delivery finalization", () => {
       toolRoot: resolve("node_modules/@fission-ai/openspec") })).rejects.toThrow("acceptance-layout-phase");
   });
 
-  it("replaces only the exact implementation metadata fence", () => {
-    const updated = replaceImplementationMetadata(body(), { version: 3, change: "example", archive: "openspec/changes/archive/2026-09-15-example/",
-      acceptanceManifest: "openspec/changes/archive/2026-09-15-example/acceptance.md" });
-    expect(updated).toContain("## Acceptance");
-    expect(updated.match(/openspec-implementation/g)).toHaveLength(1);
-  });
-
-  it("records metadata in a story description in the escaped layout it was published in", () => {
-    const story = readFileSync("test/fixtures/story-description/published.md", "utf8");
-    expect(replaceImplementationMetadata(story, { version: 3, change: "count-each-pinch-once" })).toBe(story);
-    const archive = "openspec/changes/archive/2026-12-18-count-each-pinch-once/";
-    const metadata = { version: 3, change: "count-each-pinch-once", archive, acceptanceManifest: `${archive}acceptance.md`, finalizedHead: "a".repeat(40) };
-    const updated = replaceImplementationMetadata(story, metadata);
-    expect(parseImplementation(updated)).toEqual(metadata);
-    const fence = "\\`\\`\\`openspec\\-implementation";
-    expect(updated.split(fence)[0]).toBe(story.split(fence)[0]);
-    expect(updated.slice(updated.indexOf("&lt;\\/details&gt;"))).toBe(story.slice(story.indexOf("&lt;\\/details&gt;")));
-    expect(updated).toContain('"archive": "openspec\\/changes\\/archive\\/2026\\-12\\-18\\-count\\-each\\-pinch\\-once\\/",');
-  });
+  // Intent: a story Infinitary publishes keeps only version and change in its Automation block, and finalization reads
+  // the record from the tree instead of writing it into that story.
+  it("finalizes from a story description and verifies it again, with no description to write back", async () => {
+    const root = await fixture();
+    const story = readFileSync("test/fixtures/story-description/published.md", "utf8")
+      .replace('"change": "count\\-each\\-pinch\\-once"', '"change": "example"');
+    const options = { root, change: "example", repository: "owner/repo", sourcePr: 42, body: story, specBaseSha: "a".repeat(40),
+      date: "2026-09-15", toolRoot: resolve("node_modules/@fission-ai/openspec") };
+    const archive = "openspec/changes/archive/2026-09-15-example/";
+    const written = await prepareSinglePrDelivery({ ...options, write: true });
+    expect(written).toMatchObject({ disposition: "finalized",
+      implementation: { version: 3, change: "example", archive, acceptanceManifest: `${archive}acceptance.md` } });
+    expect(written).not.toHaveProperty("body");
+    expect(await prepareSinglePrDelivery(options)).toMatchObject({ disposition: "already-finalized", changes: [] });
+  }, 30_000);
 });

@@ -49,12 +49,13 @@ The default-target conditions and required check name remain. Open drafts also c
 changed [repository policy and skill references](delivery-repo-rules.md). Invalid inputs stay red; an ordinary clean
 draft waits successfully without deliverability certification. An opted-in accumulating batch waits successfully
 while draft, but fails with `batch-unsealed` if made non-draft without valid Acceptance. Check jobs retain latest-run
-cancellation; the serialized publication job is not cancelled between branch push and body update.
+cancellation; the serialized publication job is not cancelled while it pushes the branch. Finalization never edits
+the PR description: the check reads whether the change is finalized from the exact head's tree.
 
 The check pins one PR/head/body/target snapshot, including the validator's otherwise independent PR read, and
 re-reads before returning either success or refusal:
 
-- Same-head body/draft/target mutation or the normal archive-push/body-update window gets bounded settling.
+- Same-head body/draft/target mutation or a ready head the bot has not yet finalized gets bounded settling.
   A target that moves during verification is also retried, not mistaken for an immutable missing artifact.
 - A stale or temporarily missing prospective policy merge waits with `repository-rules-merge-pending`. If the
   retry window expires (nine total attempts by default), the required check fails closed. Once GitHub has a

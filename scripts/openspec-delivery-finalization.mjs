@@ -2,14 +2,13 @@ import { createHash } from "node:crypto";
 import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
-import { archiveFailure, archivePaths, assertArchiveDiff, assertRepositoryPath, inspectTasks, parseImplementation, parseImplementationToFinalize, retiredCapability, SHA } from "./openspec-archive-policy.mjs";
+import { archiveFailure, archivePaths, assertArchiveDiff, assertRepositoryPath, finalizationRecord, inspectTasks, parseImplementation, retiredCapability, SHA } from "./openspec-archive-policy.mjs";
 import { parseImplementationAcceptanceScenarios } from "./openspec-acceptance-checklist.mjs";
 import { conditionalAcceptanceBytes, deliveryContentDigest, parseConditionalAcceptance,
   verifyConditionalAcceptance } from "./openspec-delivery-policy.mjs";
 import { loadArchiveTool } from "./openspec-archive-staging.mjs";
 import { validatePinnedChange } from "./openspec-validation.mjs";
 import { inspectPlanningArtifacts, requireDeliveryArtifacts } from "./openspec-artifacts.mjs";
-import { escapeStoryText, storyDeliveryBlock, unescapeStoryText } from "./story-description.mjs";
 
 const MAX_FILE = 8 * 1024 * 1024;
 
@@ -42,34 +41,6 @@ function diffEntries(before, after) {
   return changes;
 }
 
-export function replaceImplementationMetadata(body, metadata) {
-  parseImplementationToFinalize(body);
-  const story = storyDeliveryBlock(body);
-  const lines = story ? story.lines : body.replaceAll("\r\n", "\n").split("\n");
-  const [from, to] = story ? [story.from, story.to] : [0, lines.length];
-  const read = story ? unescapeStoryText : line => line;
-  let start = -1;
-  let end = -1;
-  let marker = "";
-  for (let index = from; index < to; index += 1) {
-    const opening = /^ {0,3}(`{3,}|~{3,})openspec-implementation\s*$/.exec(read(lines[index]));
-    if (!opening) continue;
-    if (start !== -1) throw archiveFailure("metadata-duplicate");
-    start = index;
-    marker = opening[1];
-    for (let cursor = index + 1; cursor < to; cursor += 1) {
-      if (new RegExp(`^ {0,3}${marker[0]}{${marker.length},}\\s*$`).test(read(lines[cursor]))) { end = cursor; break; }
-    }
-  }
-  if (start < 0 || end < 0) throw archiveFailure("metadata-unclosed");
-  const json = JSON.stringify(metadata, null, 2);
-  // A story keeps one escaped paragraph per line, so the record stays in the layout the description was published in.
-  const replacement = story
-    ? [lines[start], ...json.split("\n").flatMap(line => ["", escapeStoryText(line.trim())]), "", lines[end]]
-    : [lines[start], json, lines[end]];
-  return [...lines.slice(0, start), ...replacement, ...lines.slice(end + 1)].join("\n");
-}
-
 /**
  * The canonical spec of every capability an archived change has a delta for. A capability the change retires has
  * none and contributes nothing; any other missing spec blocks the delivery.
@@ -89,10 +60,13 @@ function artifactEntries(entries, prefix, except = new Set()) {
   return [...entries].filter(([path]) => path.startsWith(prefix) && !except.has(path));
 }
 
+/** Verify the archived form of the change the body links, as the tree at `root` holds it. */
 export async function verifyPrepared({ root, body, repository, sourcePr, specBaseSha, knownGaps }) {
-  const implementation = parseImplementation(body);
-  if (implementation?.version !== 3 || !implementation.archive || !implementation.acceptanceManifest) throw archiveFailure("delivery-not-finalized");
+  const link = parseImplementation(body);
+  if (link?.version !== 3) throw archiveFailure("delivery-not-finalized");
   const entries = await collect(root);
+  const implementation = finalizationRecord(link, entries.keys());
+  if (!implementation.archive) throw archiveFailure("delivery-not-finalized");
   requireDeliveryArtifacts(entries, implementation.archive, { archived: true });
   const manifestText = entries.get(implementation.acceptanceManifest).toString();
   const manifest = parseConditionalAcceptance(manifestText);
@@ -110,7 +84,7 @@ export async function verifyPrepared({ root, body, repository, sourcePr, specBas
     archiveEntries, specEntries, evidenceEntries, tasksBytes, scenarios: parseImplementationAcceptanceScenarios(body, 3), knownGaps }) };
 }
 
-async function applyChanges(root, changes, bodyPath, updatedBody) {
+async function applyChanges(root, changes) {
   const backups = [];
   try {
     for (const change of changes) {
@@ -120,12 +94,6 @@ async function applyChanges(root, changes, bodyPath, updatedBody) {
       backups.push([path, previous]);
       if (change.data === null) await unlink(path);
       else { await mkdir(join(path, ".."), { recursive: true }); await writeFile(path, change.data); }
-    }
-    if (bodyPath) {
-      let previous = null;
-      try { previous = await readFile(bodyPath); } catch (error) { if (error.code !== "ENOENT") throw error; }
-      backups.push([bodyPath, previous]);
-      await writeFile(bodyPath, updatedBody);
     }
   } catch (error) {
     for (const [path, bytes] of backups.reverse()) {
@@ -196,23 +164,26 @@ async function keepAuthoredPurposes(sandbox, change, before, targetSpecs, capabi
 }
 
 /**
- * Prepare, verify, or repeat the single-PR finalization of one change. With `targetSpecs` (the target's complete
- * `openspec/specs/**` bytes) a finalized head whose record no longer verifies is re-finalized from its archived form
- * under the same archive date instead of failing on drift.
+ * Prepare, verify, or repeat the single-PR finalization of one change. The tree at `root` says whether the change is
+ * still active or already archived; the body supplies only the link and the Acceptance scenarios and is never
+ * rewritten. With `targetSpecs` (the target's complete `openspec/specs/**` bytes) a finalized head whose archived form
+ * no longer verifies is re-finalized from that form under the same archive date instead of failing on drift.
  */
 export async function prepareSinglePrDelivery({ root, change, repository, sourcePr, body, specBaseSha, date,
-  knownGaps = [], write = false, bodyPath = null, targetSpecs = null, toolRoot = join(root, "node_modules/@fission-ai/openspec") }) {
+  knownGaps = [], write = false, targetSpecs = null, toolRoot = join(root, "node_modules/@fission-ai/openspec") }) {
   root = resolve(root);
   if (!SHA.test(specBaseSha ?? "")) throw archiveFailure("delivery-target-identity");
   if (targetSpecs !== null) assertTargetSpecs(targetSpecs);
-  const implementation = parseImplementation(body);
-  if (implementation?.version !== 3 || implementation.change !== change) throw archiveFailure("delivery-implementation-identity");
+  const link = parseImplementation(body);
+  if (link?.version !== 3 || link.change !== change) throw archiveFailure("delivery-implementation-identity");
   const active = `openspec/changes/${change}/`;
+  const before = await collect(root);
+  const implementation = finalizationRecord(link, before.keys());
   let refinalize = false;
-  if (implementation.archive || implementation.acceptanceManifest) {
+  if (implementation.archive) {
     try {
       const verified = await verifyPrepared({ root, body, repository, sourcePr, specBaseSha, knownGaps });
-      return { disposition: "already-finalized", changes: [], body, ...verified };
+      return { disposition: "already-finalized", changes: [], ...verified };
     } catch (error) {
       if (targetSpecs === null || !error.archiveCode || error.archiveCode === "delivery-not-finalized") throw error;
     }
@@ -221,7 +192,6 @@ export async function prepareSinglePrDelivery({ root, change, repository, source
   }
   const scenarios = parseImplementationAcceptanceScenarios(body, 3);
   if (!Array.isArray(knownGaps) || knownGaps.some(gap => typeof gap !== "string" || !gap.trim())) throw archiveFailure("delivery-known-gaps");
-  const before = await collect(root);
   if (targetSpecs !== null && !refinalize && !canonicalSpecsMatch(before, targetSpecs)) throw archiveFailure("delivery-specs-diverged");
   const sandbox = await realpath(await mkdtemp(join(tmpdir(), "openspec-delivery-")));
   try {
@@ -270,17 +240,15 @@ export async function prepareSinglePrDelivery({ root, change, repository, source
       tasksDigest: createHash("sha256").update(tasksBytes).digest("hex"), evidenceDigest: deliveryContentDigest(evidenceEntries), knownGaps };
     const acceptanceText = conditionalAcceptanceBytes(manifest);
     await writeFile(join(sandbox, manifest.acceptanceManifest), acceptanceText);
-    const finalized = { version: 3, change, archive: manifest.archive, acceptanceManifest: manifest.acceptanceManifest };
-    const updatedBody = replaceImplementationMetadata(body, finalized);
     const after = await collect(sandbox);
     const changes = diffEntries(before, after);
     assertArchiveDiff(changes, paths);
-    await verifyPrepared({ root: sandbox, body: updatedBody, repository, sourcePr, specBaseSha, knownGaps });
+    const verified = await verifyPrepared({ root: sandbox, body, repository, sourcePr, specBaseSha, knownGaps });
     if (write) {
-      await applyChanges(root, changes, bodyPath, updatedBody);
+      await applyChanges(root, changes);
       await rm(join(root, paths.active), { recursive: true, force: true });
     }
     const disposition = write ? (refinalize ? "refinalized" : "finalized") : (refinalize ? "would-refinalize" : "would-finalize");
-    return { disposition, refinalized: refinalize, paths, changes, body: updatedBody, manifest };
+    return { disposition, refinalized: refinalize, paths, changes, implementation: verified.implementation, manifest };
   } finally { await rm(sandbox, { recursive: true, force: true }); }
 }

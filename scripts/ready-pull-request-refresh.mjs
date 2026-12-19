@@ -1,6 +1,6 @@
 import { targetBranch } from "./delivery-target.mjs";
 import { parseImplementation } from "./openspec-archive-policy.mjs";
-import { archiveReaderFromGet, inspectDeliveryBaseImpact, inspectVersion3DeliverySnapshot } from "./openspec-archive-github.mjs";
+import { archiveReaderFromGet, inspectDeliveryBaseImpact, inspectVersion3DeliverySnapshot, readFinalization } from "./openspec-archive-github.mjs";
 const FULL_SHA = /^[0-9a-f]{40}$/;
 const PAGE_SIZE = 100;
 const DEFAULT_MAX_PAGES = 10;
@@ -140,14 +140,14 @@ export async function refreshReadyPullRequests({ repository, request, reconcileL
     const current = decideRefresh(eligibility, comparison, targetSha);
     if (current.disposition === "current" || current.disposition === "failed") return current;
     const decision = decideRefresh(eligibility, comparison, targetSha, { strict: await strict(), mergeable: pull.mergeable });
-    const implementation = parseImplementation(pull.body ?? "");
-    if (implementation) {
-      if (implementation.version !== 3 || !implementation.archive || implementation.finalizedHead !== eligibility.headSha) {
-        return { ...eligibility, disposition: "deferred", reason: "linked head awaits normal finalization" };
-      }
+    const link = parseImplementation(pull.body ?? "");
+    if (link) {
+      if (link.version !== 3) return { ...eligibility, disposition: "deferred", reason: "linked head awaits normal finalization" };
       const reader = archiveReaderFromGet(repository, async path => (await request(path)).body);
+      const { implementation, snapshot } = await readFinalization(reader, link, eligibility.headSha);
+      if (!implementation.archive) return { ...eligibility, disposition: "deferred", reason: "linked head awaits normal finalization" };
       const candidate = { ...pull, base: { ...pull.base, sha: targetSha } };
-      const value = await inspectVersion3DeliverySnapshot(reader, candidate, implementation, eligibility.headSha);
+      const value = await inspectVersion3DeliverySnapshot(reader, candidate, implementation, eligibility.headSha, { snapshot });
       const impact = await inspectDeliveryBaseImpact(reader, candidate, implementation, value);
       if (impact.disposition === "invalidated") {
         if (!reconcileLinked) return { ...eligibility, disposition: "blocked", reason: "spec base invalidated; trusted finalization required" };

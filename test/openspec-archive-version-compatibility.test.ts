@@ -19,12 +19,16 @@ describe("archive metadata version compatibility", () => {
 
   it.each([
     { version: 3, change },
-    { version: 3, change, archive: `openspec/changes/archive/2026-09-15-${change}/`,
-      acceptanceManifest: `openspec/changes/archive/2026-09-15-${change}/acceptance.md` },
     { version: 2, change },
     { version: 1, change, specificationPr: 137 },
   ])("preserves a valid version-$version link", value => {
     expect(parseImplementation(framed(JSON.stringify(value)))).toEqual(value);
+  });
+
+  it("reads a version-3 link that still carries its old finalization record as the link alone", () => {
+    const value = { version: 3, change, archive: `openspec/changes/archive/2026-09-15-${change}/`,
+      acceptanceManifest: `openspec/changes/archive/2026-09-15-${change}/acceptance.md` };
+    expect(parseImplementation(framed(JSON.stringify(value)))).toEqual({ version: 3, change });
   });
 
   it.each(invalidLegacyValues)("rejects a present version-3 legacy field valued %j", specificationPr => {

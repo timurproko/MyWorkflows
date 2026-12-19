@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ARCHIVE_TASKS, archivePaths, assertArchiveDiff, assertRepositoryPath, inspectTasks, metadataBlock, parseImplementation, parseImplementationToFinalize, retiredCapability } from "../scripts/openspec-archive-policy.mjs";
+import { ARCHIVE_TASKS, archivePaths, assertArchiveDiff, assertRepositoryPath, inspectTasks, metadataBlock, finalizationRecord, parseImplementation, retiredCapability } from "../scripts/openspec-archive-policy.mjs";
 
 const headSha = "a".repeat(40);
 const implementation = { version: 1 as const, change: "example-change", specificationPr: 10 };
@@ -21,28 +21,45 @@ describe("archive evidence metadata", () => {
     expect(parseImplementation(block("openspec-implementation", draft))).toEqual(draft);
     const legacyFinalized = { ...draft, archive: "openspec/changes/archive/2026-09-15-example-change/",
       acceptanceManifest: "openspec/changes/archive/2026-09-15-example-change/acceptance.md" };
-    expect(parseImplementation(block("openspec-implementation", legacyFinalized))).toEqual(legacyFinalized);
     const finalized = { ...legacyFinalized, finalizedHead: "a".repeat(40) };
-    expect(parseImplementation(block("openspec-implementation", finalized))).toEqual(finalized);
-    expect(() => parseImplementation(block("openspec-implementation", { ...draft, archive: finalized.archive }))).toThrow("delivery-paths");
-    expect(() => parseImplementation(block("openspec-implementation", { ...draft, finalizedHead: finalized.finalizedHead }))).toThrow("delivery-paths");
     expect(() => parseImplementation(block("openspec-implementation", { ...legacyFinalized, finalizedHead: "short" }))).toThrow("delivery-head");
     expect(() => parseImplementation(block("openspec-implementation", { ...finalized, specificationPr: 10 }))).toThrow("metadata-fields");
     expect(() => parseImplementation(block("openspec-implementation", { ...finalized, archivePreparationTasks: {} }))).toThrow("metadata-fields");
     expect(() => parseImplementation(block("openspec-implementation", { ...value, finalizedHead: "a".repeat(40) }))).toThrow("metadata-fields");
   });
 
-  it("lets finalization rewrite a record republished without part of its finalization, but not a wrong one", () => {
+  // Intent: pull requests whose description already holds the bot's old record, whole or in part, keep passing,
+  // while the description itself no longer says whether the change is finalized.
+  it("reads only the link from a description that still carries an old finalization record, whole or in part", () => {
     // A story republished from its author's saved copy kept `archive` and lost `acceptanceManifest` and `finalizedHead`.
     const draft = { version: 3, change: "example-change" };
     const archive = "openspec/changes/archive/2026-09-15-example-change/";
-    const read = (value: unknown) => parseImplementationToFinalize(block("openspec-implementation", value));
+    const read = (value: unknown) => parseImplementation(block("openspec-implementation", value));
+    expect(read({ ...draft, archive, acceptanceManifest: `${archive}acceptance.md`, finalizedHead: headSha })).toEqual(draft);
+    expect(read({ ...draft, archive, acceptanceManifest: `${archive}acceptance.md` })).toEqual(draft);
     expect(read({ ...draft, archive })).toEqual(draft);
-    expect(read({ ...draft, acceptanceManifest: `${archive}acceptance.md`, finalizedHead: headSha })).toEqual({ ...draft, finalizedHead: headSha });
+    expect(read({ ...draft, acceptanceManifest: `${archive}acceptance.md`, finalizedHead: headSha })).toEqual(draft);
+    expect(read({ ...draft, finalizedHead: headSha })).toEqual(draft);
     expect(() => read({ ...draft, archive: "openspec/changes/archive/2026-09-15-other-change/" })).toThrow("delivery-paths");
     expect(() => read({ ...draft, acceptanceManifest: `${archive}tasks.md` })).toThrow("delivery-paths");
     expect(() => read({ ...draft, archive, finalizedHead: "short" })).toThrow("delivery-head");
     expect(() => read({ ...draft, archive: `${archive}x/`, acceptanceManifest: `${archive}acceptance.md` })).toThrow("delivery-paths");
+    expect(() => read({ ...draft, archive, acceptanceManifest: "openspec/changes/archive/2026-09-16-example-change/acceptance.md" })).toThrow("delivery-paths");
+  });
+
+  // Intent: the finalized branch, not the description, holds the finalization record, so republishing a story cannot lose it.
+  it("derives the finalization record from the paths of the head's tree", () => {
+    const link = { version: 3, change: "example-change" };
+    const archive = "openspec/changes/archive/2026-09-15-example-change/";
+    const specs = ["openspec/specs/example/spec.md", "openspec/changes/archive/2026-09-14-earlier-change/tasks.md"];
+    expect(finalizationRecord(link, [...specs, "openspec/changes/example-change/tasks.md", "openspec/changes/example-change/proposal.md"])).toEqual(link);
+    expect(finalizationRecord(link, [...specs, `${archive}tasks.md`, `${archive}acceptance.md`]))
+      .toEqual({ ...link, archive, acceptanceManifest: `${archive}acceptance.md` });
+    // A change named as the suffix of another change's archive is not this change's archive.
+    expect(finalizationRecord(link, ["openspec/changes/archive/2026-09-15-old-example-change/tasks.md"])).toEqual(link);
+    expect(() => finalizationRecord(link, [`${archive}tasks.md`, "openspec/changes/example-change/tasks.md"])).toThrow("finalization-archive-ambiguous");
+    expect(() => finalizationRecord(link, [`${archive}tasks.md`, "openspec/changes/archive/2026-09-16-example-change/tasks.md"])).toThrow("finalization-archive-ambiguous");
+    expect(() => finalizationRecord({ version: 2, change: "example-change" }, [])).toThrow("implementation-identity");
   });
 
   it("rejects duplicate JSON keys, including escaped aliases", () => {
