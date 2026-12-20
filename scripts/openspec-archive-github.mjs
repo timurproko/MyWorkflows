@@ -9,6 +9,24 @@ import { classifySpecBase, replaySpecSnapshot } from "./spec-base-impact.mjs";
 import { assertSingleChange } from "./openspec-validation.mjs";
 import { requireDeliveryArtifacts } from "./openspec-artifacts.mjs";
 
+function refusalDetail(path, response) {
+  const segments = new Set(["repos", "search", "issues", "pulls", "files", "commits", "git", "trees", "blobs", "ref", "heads", "compare", "actions", "workflows", "runs", "jobs", "collaborators", "permission", "timeline", "contents", "check-runs", "statuses"]);
+  const route = path.split("?")[0].split("/").map(part => segments.has(part) ? part : part ? ":id" : "").join("/");
+  const rules = {
+    "x-github-request-id": /^[A-Fa-f0-9]+(?::[A-Fa-f0-9]+){1,5}$/,
+    "x-ratelimit-limit": /^\d{1,16}$/, "x-ratelimit-remaining": /^\d{1,16}$/,
+    "x-ratelimit-used": /^\d{1,16}$/, "x-ratelimit-reset": /^\d{1,16}$/,
+    "x-ratelimit-resource": /^(?:core|search|graphql|integration_manifest|code_scanning_upload|actions_runner_registration|scim|dependency_snapshots|audit_log|code_search)$/,
+    "retry-after": /^\d{1,10}$/,
+    "x-accepted-github-permissions": /^(?:[a-z_]{1,40}=(?:read|write|admin|none))(?:[;,] ?[a-z_]{1,40}=(?:read|write|admin|none))*$/,
+  };
+  const headers = Object.entries(rules).flatMap(([name, rule]) => {
+    const value = response.headers.get(name);
+    return value && value.length <= 200 && rule.test(value) ? [`${name}=${value}`] : [];
+  });
+  return [`${response.status} GET ${route}`, ...headers].join("; ");
+}
+
 export function createArchiveReader({ repository, token, fetchImpl = fetch, apiUrl = "https://api.github.com", deadline = Infinity }) {
   if (!/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(repository)) throw archiveFailure("repository-identity");
   const prefix = `/repos/${repository}`;
@@ -24,7 +42,7 @@ export function createArchiveReader({ repository, token, fetchImpl = fetch, apiU
         signal: AbortSignal.timeout(Math.min(20_000, remaining)), redirect: "error",
       });
     } catch { throw archiveFailure("github-unavailable"); }
-    if (!response.ok) throw archiveFailure(response.status === 404 ? "github-not-found" : "github-request", String(response.status));
+    if (!response.ok) throw archiveFailure(response.status === 404 ? "github-not-found" : "github-request", refusalDetail(path, response));
     const body = await response.text();
     if (Buffer.byteLength(body) > 8 * 1024 * 1024) throw archiveFailure("github-response-size");
     try { return JSON.parse(body); } catch { throw archiveFailure("github-response-json"); }
