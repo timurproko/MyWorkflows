@@ -17,14 +17,13 @@ describe("native multi-pending review-label queues", () => {
     expect(writer.steps.find((step: any) => step.env?.LABELS_OPERATION === "ready").env.READINESS_LIVE_STATE).toBe("true");
     expect(JSON.stringify(writer)).not.toContain("coalesce-ready-labels");
   });
-  it("capture cannot be replaced by a level-triggered completion", async () => {
-    const labels = await load(".github/workflows/review-labels.yml"), delivery = await load(".github/workflows/delivery.yml");
-    expect(labels.jobs.capture.concurrency).toMatchObject({ queue: "max", "cancel-in-progress": false });
-    expect(labels.jobs.capture.concurrency.group).not.toBe(labels.jobs["review-label-reconciliation"].concurrency.group);
-    expect(delivery.jobs.readiness.concurrency.group).toBe(labels.jobs.capture.concurrency.group);
-    expect(delivery.jobs.readiness.name).toBe("Capture delivery push evidence (advisory)");
-    expect(JSON.stringify(delivery.jobs.readiness)).not.toMatch(/LABELS_OPERATION.*ready|run-label-automation/);
-    expect(delivery.jobs["review-label-cleanup"].concurrency.group).not.toBe(labels.jobs["review-label-reconciliation"].concurrency.group);
+  it("keeps immutable capture ahead of the live-state writer in its own queue", async () => {
+    const { jobs } = await load(".github/workflows/review-labels.yml");
+    const writer = jobs["review-label-reconciliation"];
+    expect(jobs.capture.concurrency).toMatchObject({ queue: "max", "cancel-in-progress": false });
+    const slots = [jobs.capture.concurrency.group, writer.concurrency.group];
+    expect(new Set(slots).size).toBe(2);
+    expect(writer.needs).toContain("capture");
   });
   it.each(["capture", "review-label-reconciliation"])("drains a same-PR %s burst without any cancelled conclusions", async job => {
     const { jobs } = await load(".github/workflows/review-labels.yml");

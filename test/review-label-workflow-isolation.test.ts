@@ -122,7 +122,7 @@ describe("label workflow and required-check namespaces", () => {
     const own = await read(".github/workflows/self-review-labels.yml");
     expect(template.on.pull_request_target.types).toEqual(["opened", "labeled", "unlabeled", "synchronize", "edited", "converted_to_draft", "ready_for_review", "reopened", "closed"]);
     expect(template.on.pull_request_review.types).toEqual(["submitted", "dismissed"]);
-    expect(template.on.workflow_run).toEqual({ workflows: ["CI", "Delivery"], types: ["completed"] });
+    expect(Object.keys(template.on)).toEqual(["pull_request_target", "pull_request_review"]);
     expect(template.on).not.toHaveProperty("check_run");
     expect(template.on).not.toHaveProperty("check_suite");
     expect(template.on).not.toHaveProperty("status");
@@ -134,7 +134,7 @@ describe("label workflow and required-check namespaces", () => {
     });
     const { name: ignoredName, ...settings } = own;
     const { name: templateName, ...templateSettings } = template;
-    expect(settings).toEqual({ ...templateSettings, on: { ...templateSettings.on, workflow_run: { ...templateSettings.on.workflow_run, workflows: ["Test", "Delivery (this repository)"] } }, jobs: {
+    expect(settings).toEqual({ ...templateSettings, jobs: {
       "review-labels": { ...template.jobs["review-labels"] }, // review events never resolve PR-local reusable YAML
     } });
     const reusable = await read(".github/workflows/review-labels.yml");

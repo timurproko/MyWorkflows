@@ -47,10 +47,6 @@ on:
     types: [opened, labeled, unlabeled, synchronize, edited, converted_to_draft, ready_for_review, reopened, closed]
   pull_request_review:
     types: [submitted, dismissed]
-  workflow_run:
-    # Use this repository's actual CI/delivery workflow names; NEVER include Review labels.
-    workflows: [CI, Delivery]
-    types: [completed]
 
 permissions:
   contents: read
@@ -79,31 +75,31 @@ jobs:
 
 ### Fan-out, own writes and exact seven-consumer update
 
-The task's read-only default-branch inspection found expanded callers and existing App id 4942462 in all seven repositories. For **each row**, edit only `.github/workflows/review-labels.yml`: set workflow_run types to `[completed]`; delete check_run, check_suite and status mappings; add `opened` to the PR types if absent; add the caller-level own-App `if` above. Preserve all remaining events, permissions, secrets, reusable reference and exact workflow names. No external repository is edited here.
+The seven previously inspected label callers are in xrbuild, crew, a1, herdr-app, MyConfigs, .xrbuild and
+xrbuild.dev. To stop creating even a skipped run on CI completion, update only each installed label caller:
+remove `workflow_run`, `check_run`, `check_suite` and `status`. Keep the PR and review events and
+existing permissions. The MyWorkflows self-caller uses the same event list and keeps the reviewed remote
+`@main` graph, never a PR-local review graph. Historical adoption references herdr-app #163, crew #34,
+xrbuild #114 and MyConfigs #16 are not outstanding work.
 
-| Repository | Preserve `on.workflow_run.workflows` |
-| --- | --- |
-| `timurproko/xrbuild` | `[CI, Delivery]` |
-| `timurproko/crew` | `[CI, Delivery]` |
-| `timurproko/a1` | `[Development validation, Delivery, Full regression, Complete regression implementation, Stable candidate validation]` |
-| `timurproko/herdr-app` | `[CI, Delivery]` |
-| `timurproko/MyConfigs` | `[CI, Delivery]` |
-| `timurproko/.xrbuild` | `[Workspace CI, Delivery, MANO plugin contracts, SOMA harness contracts]` |
-| `timurproko/xrbuild.dev` | `[CI, Delivery]` |
+Existing callers tracking `main` do not need an edit to stop runner allocation for CI events. The reusable
+workflow rejects those events before discovery. Pinned installations align `uses` and `tools_ref` together.
+Own open-PR assignment events still skip through the existing App-id and Bot-login guard. Closed-PR late
+additions and changes from people and other bots still reach the separate label workflow.
 
-MyWorkflows self producers remain `[Test, Delivery (this repository)]`, using the reviewed remote @main reusable graph, never a PR-local review graph. Pinned installations align `uses` and `tools_ref` together. Existing superset Actions-policy allowlists need not change; there is no settings/declaration/policy apply. Historical adoption references herdr-app #163, crew #34, xrbuild #114 and MyConfigs #16 are not outstanding work; a1, .xrbuild and xrbuild.dev now also have callers.
+GitHub's required checks do not depend on these jobs. CI completion or reruns no longer refresh Ready by
+themselves. The label reflects the last subscribed PR, review or assignment event, not continuous CI state.
+The Delivery workflow no longer captures push evidence or clears labels on closure; use the separate caller
+for those operations. Use manual label tools to provision definitions and sweep historical closures.
 
-Installed moving-main callers remain valid without mandatory new inputs/scopes. Equivalent shared job-level guards immediately skip their redundant pending/check events and own open-PR label writes before runners, discovery or the concurrency group. The caller guard additionally skips the whole invocation. App id and Bot login are bound together, not a generic bot test or hard-coded managed label name. Unknown/custom App identities conservatively retain the normal downstream minted-App guard. Closed-PR late additions and people/other bots remain subscribed.
+### Queueing
 
-After the App sets Ready, its own add/remove-label events produce only immediately **skipped** advisory entries (or a skipped caller), not a new queued/pending reconciliation check behind the mutex. With other work complete, the checks list remains settled rather than showing “some non-required checks are still in progress” solely because Ready was added. This does not claim unrelated real CI is complete.
-
-### Queueing and expected lifecycle counts
-
-The live-state assignment writer uses per-PR `queue: max` and `cancel-in-progress: false`, with one active job and up to 100 pending. Normal bursts drain instead of cancelling pending jobs. Each writer rereads current state rather than replaying the triggering event's desired stage, even when discovery finishes out of order. Immutable capture comes first in its own multi-pending group; Delivery only captures push evidence, and closure recovery keeps its separate queue. The zero-context fallback's self-check exclusion is unchanged.
-
-Old workflow records are approximately `3W+P+L+A+R+C+S+T`, new records `W+P+L+A+R`: W=producer attempts, P=relevant lifecycle/body events, L=external labels, A=own App labels, R=reviews, C=check-run events, S=suite events, T=statuses (requested is absent for reruns). For W=2/P=4/L=2/A=4 and no other sources: 16 → 12 records and eight records eligible for evaluation under the new caller, with capture jobs counted separately. Own App records immediately skip. For P=synchronize/edited/ready_for_review/closed, Delivery removes its three former open-PR evaluations; its push-capture job and existing closed-PR cleanup fallback remain separately counted. Legacy callers keep their workflow records until edited, but shared guards already skip filtered events before discovery. Admitted jobs still do a fresh evaluation, so a held burst can take longer and pending advisory checks can delay Ready under the existing rules. Callers tracking `@main`, including xrbuild, get the queue change on new invocations after merge without editing their caller.
-
-Completion-only intentionally does not wake on a same-head rerun becoming pending or individual external check/status changes; the next subscribed lifecycle/review/label/producer-completion event recomputes current state. Preserve all relevant explicit CI/Delivery producer names. Missing subscriptions, GitHub startup/lazy-state computation, API/history delays, explicit cancellation and non-atomic external label writes remain limits; no fixed scheduling SLA, timer or automatic historical sweep exists.
+The live-state assignment writer uses per-PR `queue: max` and `cancel-in-progress: false`, with one active
+job and up to 100 pending. Each writer rereads current state rather than replaying the triggering event's stage.
+Immutable capture comes first in its own multi-pending group. There is no CI-triggered fan-out. The zero-context
+fallback's self-check exclusion is unchanged; pending advisory PR/review work can still delay Ready. Missing
+subscriptions, GitHub startup/lazy-state computation, API/history delays, explicit cancellation and non-atomic
+external writes remain limits; there is no fixed scheduling SLA, timer or automatic historical sweep.
 
 ## Private-repository red advisory checks: evidence access, not failed CI
 

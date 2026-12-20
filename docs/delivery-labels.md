@@ -39,7 +39,7 @@ Each entry has this shape (all four keys are present; during initial rollout the
 }
 ```
 
-`previousNames` is always an array, empty when there is no history. `reference.id` and the `nodeId` node id identify the source GitHub label across renames; they are **not ids of labels in consumers**. The remaining reference fields record the last accepted source observation. The lowercase migration deliberately requests lowercase names while retaining the last accepted capitalised reference snapshots; normal default-on sync after merge aligns those source labels in place. No agent runs a live label-write command for this change.
+`previousNames` is always an array, empty when there is no history. `reference.id` and the `nodeId` node id identify the source GitHub label across renames; they are **not ids of labels in consumers**. The remaining reference fields record the last accepted source observation. The lowercase migration deliberately requests lowercase names while retaining the last accepted capitalised reference snapshots; the separately authorized sync aligns source labels in place. No agent runs a live label-write command for this change.
 
 ## Reference UI edits, reconciliation and protection
 
@@ -80,11 +80,17 @@ GitHub has no atomic compare-and-update label endpoint: a UI edit between the la
 
 A missed rename recovers the accepted manifest name as an alias. Entirely missed multiple intermediate names cannot be inferred from the current Labels API: add those aliases in a reviewed correction. No new schedules, consumer inventory, central fan-out, automatic historical sweep or credential expansion is introduced. The separately authorized manual closed-PR sweep below is not part of reference reconciliation.
 
-## Default-on consumer sync and transition behavior
+## Manual definition sync and transition behavior
 
-Base-label sync, open-PR exclusivity, readiness and closed-PR cleanup are **enabled by default**. The **calling repository's** `DELIVERY_LABELS_ENABLED=false` opts out of all automatic writers (case-insensitive, without whitespace trimming). Unset, empty, `true` and any other value remain enabled; ` false ` does not disable writes. No variable is set automatically. Opt-out occurs before label API reads or token minting. Manual dry runs stay read-only even when opted out and do not mint a label App token.
+Open-PR exclusivity, readiness and closed-PR cleanup are **enabled by default** for repositories with the separate
+review-label caller. The **calling repository's** `DELIVERY_LABELS_ENABLED=false` opts out of automatic writers
+(case-insensitive, without whitespace trimming). Unset, empty, `true` and any other value remain enabled;
+` false ` does not disable writes. Opt-out occurs before label API reads or token minting. Manual dry runs stay read-only.
 
-Each consumer picks up a changed manifest after its next merge into the default branch, after a forwarded workflow completion on that branch, or on an explicit applying dispatch. Idle repositories wait. A reference UI edit alone does not immediately update consumers, and opening its PR does not publish the new contract. Sync compares the entire paginated listing before writing:
+CI and Delivery never create, rename or update label definitions. Repositories, including idle ones, pick up a
+changed manifest only through an explicitly authorized sync. Use `delivery labels --repo owner/name` to report
+changes and add `--apply` only with separate named-repository authorization. A reference UI edit alone does not
+publish a new contract. Sync compares the entire paginated listing before writing:
 
 | Existing state | Operation |
 | --- | --- |
@@ -95,7 +101,10 @@ Each consumer picks up a changed manifest after its next merge into the default 
 
 Renaming preserves the GitHub label id and existing issue/PR assignments. GitHub label names are case-insensitively unique: capitalised `Review` and lowercase `review` cannot be separate live definitions. The existing PATCH `new_name` path changes spelling on that same identity; folded lookup must not suppress the exact spelling comparison. Explicit same-role case aliases resolve that definition once, not as a collision or two previous definitions. An impossible listing containing both case spellings fails validation before writes. If genuinely distinct old and new definitions both exist (for example `🤖 Review` and `review`), the new one wins, the old one is left alone and reported; assignments are not merged automatically. Report mode shows each planned rename and conflict with zero mutation. Sync never deletes definitions or directly modifies assignments. Removed manifest entries become unmanaged. GitHub write payloads contain only the endpoint's supported fields, not reference metadata/history. Permission/API failures remain visible warnings and summaries, independently of promotion, finalization and the Delivery check. No label job is a prerequisite of required delivery jobs.
 
-Definition sync needs no caller edit for callers tracking `main`. Open-PR exclusivity and review/check-completion readiness separately require the advisory caller described below, not label additions to delivery triggers. Existing delivery push/body/draft events also reevaluate readiness without caller edits. Version-pinned callers must update the workflow reference and matching `tools_ref` to the same reviewed revision; `tools_ref` defaults to `main`. A workflow pin alone does not pin scripts: pin tooling to the same old revision until upgrading both together. A previous read-only snapshot found a1, crew, herdr-app, xrbuild and its private workspace tracking main with default tooling; MyWorkflows calls its local workflow. None of these six consumers needs an update for a moving-main definition-sync rollout; this is not a maintained inventory or a promise of automatic label-event subscription.
+Open-PR exclusivity, evidence capture and closure cleanup use the separate advisory caller below. Existing
+callers tracking `main` automatically stop allocating runners for forwarded CI events. Version-pinned callers
+update the workflow reference and matching `tools_ref` to the same reviewed revision; `tools_ref` defaults to `main`.
+A workflow pin alone does not pin scripts: pin tooling to the same old revision until upgrading both together.
 
 ### Lowercase rollout and consumers
 
@@ -107,8 +116,8 @@ would otherwise make the stage disappear from the Git panel. Presentation captio
 assigned-name matching must accept any case first.
 
 1. Herdr's any-case matcher is merged and installed in the person's updated Herdr, confirmed by the coordinator.
-2. Merge the reviewed lowercase manifest change. Moving-main consumers rename on their next definition sync,
-   preserving ids and assignments; idle repositories wait. No real-repository migration is run by this task.
+2. Merge the reviewed lowercase manifest change. An explicitly authorized definition sync renames in place,
+   preserving ids and assignments. No real-repository migration is run by this task.
 3. MyWorkflows' guarded sync renames recorded reference ids. The label `edited` events produce a bot
    `chore/reference-labels-*` follow-up PR updating `reference` snapshots to lowercase; the maintainer merges it.
    A pending reference PR can block remaining source renames: the next sync after its merge finishes them and can
@@ -135,22 +144,14 @@ coverage, not a claim that a live-server PATCH was performed. No live apply, pru
 
 ## Scheduling and assignment-only events
 
-The advisory `label-sync` job skips active PRs before entering concurrency, so a repository-wide label queue
-cannot keep their checks pending. It runs after a PR merges into the default branch, on a forwarded workflow
-completion from the same repository's default branch, or on a manual Delivery dispatch. Definition updates can
-therefore arrive later than a PR opening or push; a first merge or explicit applying dispatch also provisions a
-new consumer. This does not change the required Delivery check or the separate review-label jobs.
-
-Definition writers serialize in `delivery-label-definitions-write` with `cancel-in-progress: false`. A newer
-writer can replace a pending writer in GitHub's default queue. Both reconcile the accepted definitions rather
-than an event-specific delta, and a running writer finishes without interruption from newer requests. A manual
-dry run does not enter the writer group. This does not retroactively change queued runs from older revisions.
-
-See [GitHub's concurrency semantics](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency).
+Shared Delivery and product CI contain no label definition, evidence-capture or closure-cleanup jobs.
+CI completion does not run advisory label work either. The separate review-label workflow handles PR and review
+events and can reevaluate Ready only when one of those events arrives. On old callers that still forward CI
+events, the shared graph skips before scheduling a runner. Already queued legacy runs are not rewritten.
 
 Review-label **assignments** do not change source, implementation bodies, readiness or label definitions.
 Only advisory discovery/capture/reconciliation jobs in their own reusable `.github/workflows/review-labels.yml`
-run on label additions, including closed PRs. Its expanded separate caller also receives review/check/push/body/draft events. Delivery and test
+run on label additions, including closed PRs. Its separate caller also receives review/push/body/draft events. Delivery and test
 callers do not subscribe to either assignment action. Job guards in delivery are defensive only: **skipped required
 checks satisfy GitHub protection**, so calling the delivery workflow and skipping its jobs is not isolation.
 The label workflow never contains or calls delivery/test jobs, and publishes only the distinctly named non-required
@@ -251,8 +252,8 @@ Ranking is not deletion permission when current state and history disagree. A se
 The per-repository/PR `delivery-review-label-reconciliation` group uses `queue: max` with `cancel-in-progress: false`.
 It runs one writer at a time and retains up to 100 pending jobs without replacing them during normal bursts.
 Each admitted writer evaluates current PR, review, delivery and GitHub state independently of original event
-or discovery order. Immutable approval/push capture runs first in its own multi-pending group, shared with
-Delivery's capture-only job. Closure recovery still has a separate closure-only group. The zero-context
+or discovery order. The separate label workflow handles closure and runs immutable approval/push capture first,
+in its own multi-pending group. The zero-context
 current-evaluator-only exclusion is unchanged; every other latest advisory check still gates that fallback.
 Changed snapshots get up to three fresh evaluations; lazy GitHub UNKNOWN gets short bounded retries, then no
 Ready certification. Bursts can take longer to drain and pending advisory checks can delay Ready under the
@@ -268,10 +269,10 @@ still get cleanup. When Ready is added, its own webhook creates no queued/pendin
 only immediately skipped advisory entries (or a skipped caller). With otherwise-complete CI, the checks list
 stays settled, not “some non-required checks are still in progress” because of the App's own label churn.
 
-Use the minimal caller with workflow-run `[completed]` only, PR lifecycle/body/draft/head, submitted/dismissed
-reviews and human/other-bot label changes. Remove requested/in_progress, check_run/check_suite/status; same-head
-pending reruns alone intentionally do not wake the evaluator. Delivery no longer runs a competing stage writer.
-See [exact seven-consumer changes and before/after lifecycle counts](ready-label-rollout.md#fan-out-own-writes-and-exact-seven-consumer-update).
+Use the minimal caller with PR lifecycle/body/draft/head, submitted/dismissed reviews and human/other-bot label
+changes. Remove all `workflow_run`, `check_run`, `check_suite` and `status` subscriptions from existing
+label callers to stop creating even skipped runs. CI-only changes do not wake the evaluator. Delivery never runs
+label jobs. See the [caller update](ready-label-rollout.md#fan-out-own-writes-and-exact-seven-consumer-update).
 No consumer edit, permission increase, App reinstall, settings/declaration change or live policy apply occurs here.
 The workflow must not filter out closed webhook PRs: a late label addition needs cleanup even after the close job.
 Before each individual deletion the script twice reads current assignments, latest history
@@ -341,11 +342,13 @@ Closed/merged cleanup removes all four managed roles' current/historical assignm
 
 All four labels are **advisory**, never required checks or merge gates; absence is not approval. A retained verdict is not a promise that later commits were reviewed. The readiness evaluator adds a head-bound App-authored approval comment, but no lease, heartbeat, timer, supervisor or cross-controller lock. There is **no time-based crash-expiry guarantee**: a lost machine can leave an open PR labeled until recovery or a person clears it.
 
-## Closed-event fallback
+## Closed-event cleanup
 
-The already forwarded `pull_request_target: closed` event validates the original three stable roles and optional new Ready role from one manifest snapshot, then clears all managed current names and `previousNames` assignments on merged **and** unmerged closures. Unrelated labels survive. No verdict is added and no definition is deleted.
-
-Diagnosis: xrbuild #60's close run [45916017223](https://github.com/timurproko/xrbuild/actions/runs/45916017223) executed cleanup successfully; the previous code deliberately retained Approved. Its issue events show Approved added before the maintainer's merge, not re-added by reconciliation. Non-close delivery events legitimately skip this close-only job. The caller already forwards `closed`, App token creation succeeded, and no permission or bot-merge failure explains this example. A merge made with `GITHUB_TOKEN` may suppress `closed` entirely: that merging automation must use an event-producing App identity or explicitly invoke cleanup. A skipped non-close job cannot recover an event GitHub never emitted.
+The separate review-label caller handles `pull_request_target: closed` events. It clears all current and
+historical managed assignments on merged **and** unmerged closures. Unrelated labels survive. No verdict is added
+and no definition is deleted. Delivery no longer runs a fallback cleanup; a repository without the separate
+caller can use the manual sweep below. A merge made with `GITHUB_TOKEN` may suppress `closed` entirely;
+use an event-producing App or explicitly invoke authorized cleanup when the event is not emitted.
 
 Cleanup validates repository/event/PR identity and current closure state, paginates assignments, and checks for reopen before **each** removal. After removals or a DELETE 404, cleanup rescans all four roles' current/historical names so a concurrent definition rename cannot masquerade as assignment absence. A DELETE 404 succeeds only after confirming access and that exact assignment's absence; continued assignment churn fails visibly rather than reporting success. A final-read/reopen race cannot be made atomic. Opt-out, missed events and failed APIs can prevent cleanup; warnings do not hide these limits. The event handler does not sweep historical PRs or replay herdr-app #14's old closure. Use the explicit manual recovery below for older closed PRs.
 
@@ -374,13 +377,11 @@ No automatic delivery, label or test event invokes this sweep. Neither mode was 
 as part of implementation. With restrictive Actions policies, authorize the optional caller's `workflow_dispatch`
 path separately; do not apply live policy changes without named-repository consent.
 
-**Exactly what consumers need:** moving-main delivery callers already forwarding `closed` need **nothing** for
-all-role close cleanup. Pinned delivery callers update the workflow ref and matching `tools_ref` together.
-Recovery from late managed additions requires the separate `templates/review-labels-caller.yml` label-only caller
-and its applicable Actions-policy authorization, if not already adopted. The 2026-12-04 audit confirmed
-expanded callers installed on xrbuild, crew, herdr-app and MyConfigs; see the dated rollout table. Existing moving-main label callers need no edit; pinned label callers align both refs. Do not add
-label actions to delivery or CI. The optional manual sweep requires the new manual caller above, or the updated
-`delivery labels-sweep` CLI instead; no automatic historical backfill occurs. GITHUB_TOKEN-only merging paths
+**Exactly what consumers need:** close and late-addition cleanup use the separate
+`templates/review-labels-caller.yml` label-only caller and its applicable Actions-policy authorization. Existing
+callers tracking `main` need no change to suppress label jobs on forwarded CI events; pinned label callers align
+both refs. The optional manual sweep requires the manual caller above or the `delivery labels-sweep` CLI;
+there is no automatic historical backfill. Do not add label actions to delivery or CI. GITHUB_TOKEN-only merging paths
 need an event-producing merge identity or explicit cleanup invocation; the observed xrbuild merge used the
 maintainer identity and did emit `closed`. No permissions, policy or other repositories were changed here.
 

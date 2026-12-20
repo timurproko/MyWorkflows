@@ -219,37 +219,20 @@ describe("default-on label automation with explicit opt-out", () => {
     expect(report.mock.calls.flat().join("\n")).not.toContain("untrusted API body");
     expect(api).not.toHaveBeenCalled();
   });
+});
 
-  it("grants the sync job read permissions for private-repository dry runs without an App token", async () => {
-    const workflow = await readFile(".github/workflows/delivery.yml", "utf8");
-    // Scope to this job: caller grants and sibling jobs do not become the reusable job's permissions.
-    const sync = workflow.slice(workflow.indexOf("\n  label-sync:"), workflow.indexOf("\n  readiness:"));
-    const permissions = sync.match(/\n    permissions:\n((?:      [^\n]*\n)+)/)?.[1];
-    expect(permissions).toBe("      contents: read\n      pull-requests: read\n");
-    expect(sync).toContain("!(github.event_name == 'workflow_dispatch' && inputs.dry_run)");
-    expect(sync).toContain("GH_TOKEN: ${{ steps.labels-app.outputs.token || github.token }}");
-    for (const path of ["templates/delivery-caller.yml", ".github/workflows/self-delivery.yml"]) {
-      const caller = await readFile(path, "utf8");
-      expect(caller).toMatch(/\npermissions:\n  contents: write\n  pull-requests: read\n/);
-    }
+describe("explicit definition synchronization outside CI", () => {
+  it("reports missing definitions through the CLI without creating them", async () => {
+    const api = reads([custom]);
+    const report = await labelsMain(["--repo", repository], { api });
+    expect(report.labels).toEqual(Object.entries(definitions.labels).map(([key, label]) => ({ key, name: label.name, action: "create" })));
+    expect(api.mock.calls).toEqual([["GET", `repos/${repository}/labels?per_page=100&page=1`]]);
   });
 
-  it("keeps the reusable sync job isolated, pinned, gated and free of new caller contracts", async () => {
-    const workflow = await readFile(".github/workflows/delivery.yml", "utf8");
-    const sync = workflow.slice(workflow.indexOf("\n  label-sync:"), workflow.indexOf("\n  readiness:"));
-    expect(sync).toContain("continue-on-error: true");
-    expect(sync).not.toContain("needs:");
-    expect(sync).toContain("if: vars.DELIVERY_LABELS_ENABLED != 'false' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)");
-    expect(sync).toMatch(/\n    continue-on-error: true\n/);
-    expect(sync).not.toContain("vars.DELIVERY_LABELS_ENABLED == 'true'");
-    expect(sync).toContain("ref: ${{ inputs.tools_ref }}");
-    expect(sync).toContain("persist-credentials: false");
-    expect(sync).toContain("permission-pull-requests: write");
-    expect(sync).not.toContain("permission-issues:");
-    expect(sync).not.toContain("npm ci");
-    for (const path of ["templates/delivery-caller.yml", ".github/workflows/self-delivery.yml"]) {
-      const caller = await readFile(path, "utf8");
-      expect(caller).not.toMatch(/schedule:|review-start|review-finish|LABELS_ENABLED/);
-    }
+  it("applies definitions only when explicitly requested and preserves custom labels", async () => {
+    const api = reads([custom]);
+    const report = await labelsMain([`--repo=${repository}`, "--apply"], { api });
+    expect(report).toMatchObject({ repository, applied: true, preserved: ["custom"] });
+    expect(api.mock.calls).toEqual([["GET", `repos/${repository}/labels?per_page=100&page=1`], ...creates(repository)]);
   });
 });

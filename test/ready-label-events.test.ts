@@ -57,16 +57,12 @@ describe("minimal completed-workflow readiness ingress", () => {
     await expect(runLabelAutomation({ api, environment, event: event({ action: "edited", pull_request: pull() }) })).rejects.toThrow("not associated");
     expect(api).not.toHaveBeenCalled();
   });
-  it("legacy labeled-only callers remain valid, with unchanged partial wake-up coverage", async () => {
+  it("keeps installed label-only callers and trusted PR event discovery", async () => {
     expect(await discover("pull_request_target", event({ action: "labeled", pull_request: pull() }))).toEqual([1]);
     expect(await discover("pull_request_target", event({ action: "synchronize", pull_request: pull() }))).toEqual([1]);
-    const delivery = parse(await readFile(".github/workflows/delivery.yml", "utf8"));
-    expect(delivery.jobs.readiness.if).toBe("github.event_name == 'pull_request_target' && github.event.action == 'synchronize'");
-    expect(delivery.jobs.readiness.permissions).toEqual({ contents: "read", "pull-requests": "read" });
     expect(parse(await readFile("templates/delivery-caller.yml", "utf8")).permissions).toEqual({ contents: "write", "pull-requests": "read" });
-    expect(JSON.stringify(delivery.jobs.readiness)).not.toContain("run-label-automation");
-    expect(delivery.jobs.readiness.concurrency.group).not.toBe(delivery.jobs["review-label-cleanup"].concurrency.group);
-    for (const job of [delivery.jobs.readiness, ...Object.values(parse(await readFile(".github/workflows/review-labels.yml", "utf8")).jobs)] as any[]) {
+    const labels = parse(await readFile(".github/workflows/review-labels.yml", "utf8"));
+    for (const job of Object.values(labels.jobs) as any[]) {
       expect(job["continue-on-error"]).toBe(true);
       expect(job.steps[0].with).toMatchObject({ repository: "timurproko/MyWorkflows", ref: "${{ inputs.tools_ref }}", "persist-credentials": false });
       expect(JSON.stringify(job)).not.toMatch(/download-artifact|pull_request.head.ref/);

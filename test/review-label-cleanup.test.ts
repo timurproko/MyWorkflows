@@ -294,19 +294,21 @@ describe("closed-PR advisory review-label cleanup", () => {
     expect(report).toHaveBeenCalledWith(expect.stringContaining("::warning::Delivery label automation failed (HTTP 403)"));
   });
 
-  it("uses a separate isolated job on existing closure events without caller or merge-policy changes", async () => {
-    const workflow = await readFile(".github/workflows/delivery.yml", "utf8");
-    const cleanup = workflow.slice(workflow.indexOf("\n  review-label-cleanup:"));
-    expect(cleanup).toContain("github.event_name == 'pull_request_target' && github.event.action == 'closed'");
-    expect(cleanup).toContain("continue-on-error: true");
-    expect(cleanup).toContain("if: vars.DELIVERY_LABELS_ENABLED != 'false'\n");
-    expect(cleanup).toMatch(/\n    continue-on-error: true\n/);
-    expect(cleanup).not.toContain("vars.DELIVERY_LABELS_ENABLED == 'true'");
-    expect(cleanup).toContain("permission-pull-requests: write");
-    expect(cleanup).toContain("ref: ${{ inputs.tools_ref }}");
-    expect(cleanup).not.toMatch(/needs:|permission-issues:|base.ref|user.login|merged ==|GITHUB_TOKEN/);
-    expect(cleanup).toContain("GH_TOKEN: ${{ steps.cleanup-app.outputs.token }}");
-    const existing = workflow.slice(0, workflow.indexOf("\n  label-sync:"));
-    expect(existing).not.toMatch(/needs:.*label|DELIVERY_LABELS_ENABLED|LABELS_OPERATION/);
+  it.each([true, false])("retains standalone label cleanup for merged=%s closures", async merged => {
+    const manifest = JSON.parse(await readFile("labels/base.json", "utf8"));
+    const names = Object.values(manifest.labels).map((label: any) => label.name);
+    const source = fake({ labels: [...names, "keep-me"], removableNames: names });
+    const closure = event(merged);
+    const head = "3273186d4e026b118ac3ef52e8520512b0a92f7e";
+    const cleanupResult = await runLabelAutomation({
+      environment: environment({ LABELS_OPERATION: "ready", LABELS_APP_SLUG: "openspec-ci", READINESS_PR_NUMBER: "14", READINESS_LIVE_STATE: "true" }),
+      event: { ...closure, pull_request: { ...closure.pull_request, head: { sha: head } } }, manifest, report: vi.fn(),
+      api: async (method, path) => {
+        const result = await source.api(method, path);
+        return method === "GET" && path.endsWith("/pulls/14") ? { ...result, head: { sha: head } } : result;
+      },
+    });
+    expect(cleanupResult).toMatchObject({ number: 14, disposition: "removed" });
+    expect(source.applied).toEqual(["keep-me"]);
   });
 });
