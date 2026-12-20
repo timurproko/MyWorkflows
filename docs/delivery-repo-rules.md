@@ -106,8 +106,9 @@ workflow ref and matching `tools_ref`. Confirm [Allow auto-merge is off](#requir
 consumer's caller update on its default branch **before** adopting repo policy: update `.github/workflows/delivery.yml`
 from `templates/delivery-caller.yml` (or add `auto_merge_enabled` and `auto_merge_disabled` to its existing
 `pull_request_target.types`). Without those events, a previously green check is not woken by arming. There are no
-added permissions, protection changes or new check names. Refresh managed instructions through `delivery instructions --apply`
-and review the exact template diff. Consumers without a manifest retain their normal policy; none are edited automatically.
+added permissions, protection changes or new check names. For first-time setup, refresh managed instructions through
+`delivery instructions --apply` and review the exact template diff; enabling `planning.review` on an adopted
+repository changes no managed file and needs no refresh. Consumers without a manifest retain their normal policy; none are edited automatically.
 
 These are the contents for **separate follow-up PRs**. They are examples, not defaults built into MyWorkflows.
 

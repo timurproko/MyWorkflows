@@ -15,8 +15,10 @@ See [live-folder commands, expiry and coordinator briefs](docs/delivery-live.md)
    publishes as a story may carry these sections, escaped, after its own; see the skill's body rules.
    A repository that selects recorded plan approval skips the draft: the plan is approved in the agent host before
    code, and the first pull request is the finished one.
-2. The agent ticks each Implementation checkbox as that outcome is written and pushed.
-3. When every checkbox is ticked and the body is valid, the delivery bot marks the PR ready for review.
+2. The agent ticks each Implementation checkbox as that outcome is written and pushed (under recorded plan
+   approval, in the local body until the finished pull request is opened).
+3. On the draft route, when every checkbox is ticked and the body is valid, the delivery bot marks the PR ready for
+   review; a finished non-draft pull request is finalized as it is.
 4. The bot finalizes the linked OpenSpec change in the PR branch (sync specs, archive with an acceptance record).
    The branch is the record: the bot never edits the PR description.
 5. The agent reports as soon as the work is pushed; CI and the review start together. Approved is code-review
