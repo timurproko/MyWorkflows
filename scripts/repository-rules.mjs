@@ -19,7 +19,7 @@ const device = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])$/i;
 export const isLiveAppSegment = name => typeof name === "string" && segment.test(name) && !device.test(name);
 const fold = name => name.toLowerCase().replace(/[. ]+$/, "");
 const invalid = detail => archiveFailure("repository-rules", detail);
-const defaults = () => ({ version: 1, live: { agentCommits: false, defaultFolders: [] }, smallChanges: "separate", skills: [] });
+const defaults = () => ({ version: 1, live: { agentCommits: false, defaultFolders: [] }, planning: { review: "draft-pr" }, smallChanges: "separate", skills: [] });
 const skillPath = name => `${SKILLS}/${name}/SKILL.md`;
 
 function decode(bytes, path, limit) {
@@ -67,7 +67,7 @@ export function parseRepositoryRules(bytes) {
   let value;
   try { value = JSON.parse(text); } catch { throw invalid(`${RULES_PATH}: invalid JSON`); }
   uniqueKeys(text);
-  keys(value, ["version", "live", "smallChanges", "skills"], RULES_PATH);
+  keys(value, ["version", "live", "planning", "smallChanges", "skills"], RULES_PATH);
   if (value.version !== 1) throw invalid(`${RULES_PATH}: version must be 1`);
   const result = defaults();
   if (Object.hasOwn(value, "live")) {
@@ -81,6 +81,14 @@ export function parseRepositoryRules(bytes) {
       const parts = template.split("/");
       return parts.length >= 2 && parts.length <= 8 && parts.pop() === "{app}" && parts.every(isLiveAppSegment);
     }, `${at}.defaultFolders`);
+  }
+  if (Object.hasOwn(value, "planning")) {
+    const at = `${RULES_PATH}: planning`;
+    keys(value.planning, ["review"], at);
+    if (Object.hasOwn(value.planning, "review")) {
+      if (!["draft-pr", "recorded-approval"].includes(value.planning.review)) throw invalid(`${at}.review: must be draft-pr or recorded-approval`);
+      result.planning.review = value.planning.review;
+    }
   }
   if (Object.hasOwn(value, "smallChanges")) {
     if (!["separate", "batch"].includes(value.smallChanges)) throw invalid(`${RULES_PATH}: smallChanges must be separate or batch`);

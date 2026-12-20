@@ -1,5 +1,6 @@
 {
   "version": 1,
   "live": { "agentCommits": true },
-  "smallChanges": "batch"
+  "planning": { "review": "recorded-approval" },
+  "smallChanges": "separate"
 }

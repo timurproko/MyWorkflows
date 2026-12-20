@@ -52,9 +52,12 @@ const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd,
 
 describe("repository policy schema and snapshots", () => {
   it("inherits defaults and accepts only declared policy choices", () => {
-    expect(parseRepositoryRules(bytes({ version: 1 }))).toEqual({ version: 1, live: { agentCommits: false, defaultFolders: [] }, smallChanges: "separate", skills: [] });
+    expect(parseRepositoryRules(bytes({ version: 1 }))).toEqual({ version: 1, live: { agentCommits: false, defaultFolders: [] }, planning: { review: "draft-pr" }, smallChanges: "separate", skills: [] });
     expect(parseRepositoryRules(bytes({ version: 1, live: { agentCommits: true, defaultFolders: ["projects/apps/{app}"] }, smallChanges: "batch", skills: ["local"] })))
       .toMatchObject({ live: { agentCommits: true, defaultFolders: ["projects/apps/{app}"] }, smallChanges: "batch", skills: ["local"] });
+    expect(parseRepositoryRules(bytes({ version: 1, planning: { review: "recorded-approval" } })).planning).toEqual({ review: "recorded-approval" });
+    expect(parseRepositoryRules(bytes({ version: 1, planning: { review: "draft-pr" } })).planning).toEqual({ review: "draft-pr" });
+    expect(parseRepositoryRules(bytes({ version: 1, planning: {} })).planning).toEqual({ review: "draft-pr" });
   });
 
   it.each([
@@ -62,6 +65,9 @@ describe("repository policy schema and snapshots", () => {
     ['{"version":1,"live":{"push":true}}', "unknown key"], ['{"version":1,"smallChanges":true}', "smallChanges"],
     ['{"version":1,"live":{"agentCommits":"true"}}', "agentCommits"], ['{"version":1,"skills":null}', "skills"],
     ['{"version":1,"skills":["../local"]}', "skills"], ['{"version":1,"skills":["local","local"]}', "skills"],
+    ['{"version":1,"planning":null}', "planning"], ['{"version":1,"planning":"recorded-approval"}', "planning"],
+    ['{"version":1,"planning":[]}', "planning"], ['{"version":1,"planning":{"mode":"draft-pr"}}', "unknown key"],
+    ['{"version":1,"planning":{"review":"none"}}', "planning.review"], ['{"version":1,"planning":{"review":null}}', "planning.review"],
     ['{"version":1,"skills":["local\\n"]}', "skills"], ['{"version":1,"ver\\u0073ion":1}', "duplicate key"],
     ['{"version":1,"live":{"agentCommits":false,"agentCommits":true}}', "duplicate key"], ['{"version":1,}', "invalid JSON"],
   ])("rejects %s", (source, reason) => {
@@ -304,10 +310,10 @@ describe("repository policy schema and snapshots", () => {
 
   it("ships exact opt-in examples and keeps each consumer's app defaults repository-local", async () => {
     const docs = await readFile(new URL("../docs/delivery-repo-rules.md", import.meta.url), "utf8");
-    for (const [fixture, folders] of [["xrbuild", []], ["xrbuild-workspace", ["projects/apps/{app}"]]] as const) {
+    for (const [fixture, folders, review, smallChanges] of [["xrbuild", [], "recorded-approval", "separate"], ["xrbuild-workspace", ["projects/apps/{app}"], "draft-pr", "batch"]] as const) {
       const config = await readFile(new URL(`fixtures/repository-rules/${fixture}.json`, import.meta.url));
       expect(docs).toContain(`\`\`\`json\n${config.toString().replaceAll("\r\n", "\n")}\`\`\``);
-      expect(parseRepositoryRules(config)).toEqual({ version: 1, live: { agentCommits: true, defaultFolders: folders }, smallChanges: "batch", skills: [] });
+      expect(parseRepositoryRules(config)).toEqual({ version: 1, live: { agentCommits: true, defaultFolders: folders }, planning: { review }, smallChanges, skills: [] });
     }
   });
 

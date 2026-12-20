@@ -1,6 +1,6 @@
 ---
 name: change-delivery
-description: How to deliver any change to a repository through its pull-request flow - own worktree and branch, plan first as a draft PR, implementation after approval, ticking outcomes as they land, automatic readiness and OpenSpec finalization, handoff, merge rules and local cleanup. Use whenever asked to make, fix, plan or ship a change in a repository (code, docs, specs or CI), and before opening, updating, merging or cleaning up after a pull request.
+description: How to deliver any change to a repository through its pull-request flow - own worktree and branch, plan first as a draft PR or as a recorded approval where the repository selects it, implementation after approval, ticking outcomes as they land, automatic readiness and OpenSpec finalization, handoff, merge rules and local cleanup. Use whenever asked to make, fix, plan or ship a change in a repository (code, docs, specs or CI), and before opening, updating, merging or cleaning up after a pull request.
 ---
 
 # Change delivery
@@ -16,7 +16,7 @@ One shared workflow. This skill defines the delivery rules and the policy points
   `docs/` holds the detail its owner maintains: how to build, run and test it, and what must stay private.
   `openspec/specs/` is written by agents for agents and records what the product does; the owner does not read it.
 - The optional `.delivery/repo.json` (schema version 1) can set only `live.agentCommits`, `live.defaultFolders`,
-  and `smallChanges`; no repository prose can override delivery. It may also list project-only skills under
+  `planning.review` and `smallChanges`; no repository prose can override delivery. It may also list project-only skills under
   `.delivery/skills/`. Propose new policy points in `timurproko/MyWorkflows`.
 - Before adopting repo rules, the maintainer must verify that GitHub's repository setting **Allow auto-merge** is
   off, and keep it off while the layer is in use. If it is on or unknown, stop the opt-in. Do not change settings
@@ -31,7 +31,7 @@ Run `delivery repo-rules --json` from the current repository. It identifies the 
 manifest at the verified `origin` default-branch commit, not the current branch or dirty/untracked files. Do not
 inherit policy across checkouts or nested repositories. An absent manifest uses shared defaults. If policy is
 invalid, changed or unavailable (including a checkout without `origin`), report it and withhold only repo-granted
-app inference, live commits and batching. An explicit live-folder request still uses the shared Live folders flow
+app inference, live commits, batching and recorded plan approval. An explicit live-folder request still uses the shared Live folders flow
 and its receipt checks; otherwise use ordinary delivery where safe. Fetch a missing default commit outside live work.
 
 Precedence: **shared defaults → validated named repository overrides → the person's explicit instruction in this
@@ -130,6 +130,10 @@ out-of-scope dependencies instead of editing them. The ban on published markers 
   Commits and PR titles are `type(scope): subject`; the PR title becomes the squash commit.
 - Scratch files (PR bodies, logs, patches) go in the worktree's ignored `.artifacts/`, never the system temp
   folder, the home folder or another checkout.
+- With accepted `planning.review: "recorded-approval"`, an agent host that records plan approval (such as
+  Infinitary) may create the task's worktree and branch. Work in that checkout: do not also run `delivery start`
+  or create a second worktree, and do not remove it because `delivery` lists it outside the managed places. Name
+  the branch by the rule below when it is created; never rename a published branch.
 - Continue an existing task in its existing worktree, branch and PR. One concern per pull request; unrelated
   changes and non-blocking follow-ups belong in separate work, except for the opted-in small-change batch below.
 
@@ -189,7 +193,7 @@ rejects. Re-finalization keeps a Purpose already written in that new main spec. 
 validation and enforces change scope, not just body formatting; never substitute global validation for this
 pre-publication check.
 
-## 2. Plan as a draft PR
+## 2. Plan before code
 
 A change that needs a plan (new behaviour, a spec change, anything beyond a small fix) starts as an OpenSpec change
 in `openspec/changes/<change-id>/` when the repository has an `openspec/` folder. Write `tasks.md` as one task
@@ -203,8 +207,9 @@ its first push; never publish Markdown first and add metadata in a repair push.
 Prepare the body in a file using the format below. Stage the complete change directory, including dotfiles
 (`git add -- openspec/changes/<change-id>`), then run `delivery check-body --body-file .artifacts/pr-body.md` from its
 task worktree. It supports untracked authoring, but refuses missing/ignored artifacts and partially staged plans.
-Then commit the plan, push, and open a **draft** PR to the default branch
-(`gh pr create --draft --body-file .artifacts/pr-body.md`):
+With the default `planning.review: "draft-pr"`, commit the plan, push, and open a **draft** PR to the default
+branch (`gh pr create --draft --body-file .artifacts/pr-body.md`). With `"recorded-approval"`, publish nothing yet.
+Both use this body:
 
 ````markdown
 ## Proposal
@@ -252,16 +257,19 @@ Body rules, enforced by the bot:
 
 Then hand off and **stop**. Implement only after the maintainer approves the plan and asks for the
 implementation. One explicit instruction can do both for a plan already presented; ask only about a decision
-that is really missing.
+that is really missing. With accepted `planning.review: "recorded-approval"`, open no draft: present the checked
+plan in the agent host, whose recorded approval of that exact revision and the maintainer's answers is the gate
+before code. The builder starts from those approved files and answers.
 
 ## 3. Implement, one outcome at a time
 
 Work one Implementation outcome at a time: write its code and tests, tick its `tasks.md` tasks, commit and push,
-then tick that outcome in the PR body (`[ ]` to `[x]`, nothing else) before starting the next one.
+then tick that outcome in the PR body (`[ ]` to `[x]`, nothing else) before starting the next one. Under recorded approval there is no PR yet: tick it in `.artifacts/pr-body.md`.
 
 - A tick means the code and tests are written. CI, broad test runs and manual validation never delay it; a later
   defect is fixed in a new commit. Never save ticks for handoff, and never tick unfinished work.
 - Adding, removing, reordering or rewording an outcome is a scope change: get approval and update the plan first.
+  Under recorded approval, the maintainer approves the changed revision in the agent host before work continues.
   Exception: in an accumulating batch, append each eligible small item as one new outcome without a plan; leave
   prior outcomes intact and tick each completed item, even if it is the last open item.
 - Build: make the change, run only the tests for what you touched, and push. No full local test suite;
@@ -296,6 +304,11 @@ The required check follows finalization and retires a proven replaced event with
 of its replacement. A still-current ready head without valid archived artifacts remains blocked.
 Details: `docs/delivery-status.md` in MyWorkflows.
 
+5. Under recorded approval, compare the plan files and the body's Proposal and Implementation with the approved
+   revision. Only `[ ]` to `[x]` ticks may differ; any other difference waits for a new approval. Then open one
+   non-draft PR to the default branch with every outcome ticked, through the agent host's finished-PR route or
+   `gh pr create --body-file .artifacts/pr-body.md`.
+
 A PR that links no change follows the same flow with the Automation section left out: the bot marks it ready
 when every outcome is ticked and the body is valid, and there is nothing to finalize. The opted-in small-change
 batch also waits for its explicit seal and valid Acceptance. No review-approval dispatch is needed.
@@ -307,7 +320,7 @@ batch also waits for its explicit seal and valid Acceptance. No review-approval 
    to hand off. Read `delivery base-health --repo owner/name` once before the final push and include that exact default-head
    snapshot (passing/failing/pending/missing/unknown and run links) in the report; do not poll. A green PR is not proof of green main.
    Include worktree path, branch, exact commit, change, PR, behavior, known gaps, targeted commands and results,
-   and one command the maintainer can run. Plan handoff still stops for approval.
+   and one command the maintainer can run. Plan handoff, as a draft PR or a recorded approval, still stops for approval.
 3. **One combined fix round:** collect CI failures and review findings together, fix the blocking items in the
    same PR, run only the relevant tests and push once. Do not weaken tests or checks. Keep one concern per PR.
 4. **Approval and readiness:** lime Approved means covered head-bound code-review approval while readiness conditions remain unmet, even with pending/failing CI.
