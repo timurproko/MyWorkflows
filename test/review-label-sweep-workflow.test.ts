@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { runInNewContext } from "node:vm";
 import { parse } from "yaml";
 import { describe, expect, it, vi } from "vitest";
 import definitions from "./fixtures/bootstrap-labels.json";
@@ -98,17 +99,17 @@ describe("manual-only dispatched closed-PR sweep", () => {
     expect(workflow.jobs.test.if).toBeUndefined();
   });
 
-  it("does not skip closed label webhooks and isolates closure from live-state evaluations", async () => {
-    const labels = (await yaml(".github/workflows/review-labels.yml")).jobs["review-label-reconciliation"];
-    const close = (await yaml(".github/workflows/delivery.yml")).jobs["review-label-cleanup"];
-    expect(labels.if).toContain("needs.discover.outputs.numbers");
-    // State is allowed only in the negated own-App/open-PR fast path;
-    // ready-label-ingress executes this exact guard for closed late additions.
-    expect(labels.if).toContain("github.event.pull_request.state == 'open'");
-    expect(labels.if).toContain("github.event.sender.login == 'openspec-ci[bot]'");
-    expect(labels.if).not.toContain("pull_request.merged");
-    expect(close.concurrency.group).not.toBe(labels.concurrency.group.replace("matrix.pr", "github.event.pull_request.number"));
-    expect(labels.concurrency).toMatchObject({ queue: "max", "cancel-in-progress": false });
-    expect(close.concurrency).toMatchObject({ queue: "max", "cancel-in-progress": false });
+  it.each([true, false])("routes a merged=%s closure to the standalone writer, never to the manual sweep", async merged => {
+    const { discover, capture, "review-label-reconciliation": reconcile } = (await yaml(".github/workflows/review-labels.yml")).jobs;
+    const sweep = (await yaml(".github/workflows/review-label-sweep.yml")).jobs.sweep;
+    const ctx = {
+      github: { event_name: "pull_request_target", event: { action: "closed", pull_request: { state: "closed", merged } } },
+      vars: {}, always: () => true, cancelled: () => false,
+      needs: { discover: { result: "success", outputs: { numbers: "[1]", capture: "false" } }, capture: { result: "skipped", outputs: {} } },
+    };
+    expect(runInNewContext(discover.if, ctx)).toBe(true);
+    expect(runInNewContext(capture.if, ctx)).toBe(false);
+    expect(runInNewContext(reconcile.if, ctx)).toBe(true);
+    expect(runInNewContext(sweep.if, ctx)).toBe(false);
   });
 });

@@ -157,10 +157,8 @@ describe("repository protection configuration", () => {
     ]);
     const callerEvents = new Set((await Promise.all(own[1].workflows.map(async path =>
       Object.keys(parse(await readFile(path, "utf8")).on)))).flat());
-    // A narrowed subscription need not remove permissions from the existing
-    // allowlist. Keep the approved settings unchanged, but reject subscriptions
-    // outside that allowlist and any return of redundant check/status triggers.
-    expect([...callerEvents].sort()).toEqual(["pull_request_review", "pull_request_target", "workflow_dispatch", "workflow_run"]);
+    // The existing policy is an upper bound; label callers no longer subscribe to CI events.
+    expect([...callerEvents].sort()).toEqual(["pull_request_review", "pull_request_target", "workflow_dispatch"]);
     expect(unauthorizedEvents(callerEvents, own[1].events)).toEqual([]);
     expect(buildRuleset(own[0], "main").rules.some(rule => rule.type === "required_linear_history")).toBe(false);
     await expect(readFile("protection/repositories.json", "utf8")).rejects.toMatchObject({ code: "ENOENT" });
