@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
 import { readinessCandidates } from "../scripts/ready-label-events.mjs";
 
 const load = async (path: string) => (await readFile(path, "utf8")).replace(/\r\n/g, "\n");
@@ -44,16 +45,22 @@ function enabled(section: string, action: string, eventName = "pull_request_targ
 }
 
 describe("advisory label-sync scheduling", () => {
-  it("serializes repository-wide work with a multi-pending queue, not pending replacement", async () => {
-    const workflow = await load(sharedPath);
-    const section = job(workflow, "label-sync");
-    const concurrency = section.match(/^    concurrency:\n((?:      .*\n)+)/m)?.[1];
-    expect(concurrency).toBeDefined();
-    expect(concurrency).toMatch(/^      group: delivery-label-sync$/m);
-    expect(concurrency).toMatch(/^      queue: max$/m);
-    expect(concurrency).toMatch(/^      cancel-in-progress: false$/m);
-    expect(concurrency).not.toContain("pull_request.number");
-    expect(workflow).not.toMatch(/^concurrency:/m);
+  it("serializes repository-wide definition writes without making manual reports enter that queue", async () => {
+    const { jobs } = parse(await load(sharedPath));
+    const concurrency = jobs["label-sync"].concurrency;
+    const group = (event_name: string, run_id: string, dry_run = false) => {
+      const expression = concurrency.group.match(/\$\{\{\s*(.*?)\s*\}\}/)?.[1];
+      if (!expression) return concurrency.group;
+      return concurrency.group.replace(/\$\{\{.*?\}\}/, String(runInNewContext(expression, {
+        github: { event_name, run_id }, inputs: { dry_run },
+      })));
+    };
+    const merge = group("pull_request_target", "50626646261");
+    expect(group("workflow_run", "50626655159")).toBe(merge);
+    expect(group("workflow_dispatch", "50626655159")).toBe(merge);
+    expect(concurrency["cancel-in-progress"]).toBe(false);
+    expect(group("workflow_dispatch", "50626646261", true)).not.toBe(merge);
+    expect(group("workflow_dispatch", "50626655159", true)).not.toBe(group("workflow_dispatch", "50626646261", true));
   });
 
   it("keeps sync isolated, advisory, least-privileged and out of every required job dependency", async () => {
@@ -84,9 +91,12 @@ describe("label-only delivery events", () => {
     }
   });
 
-  it.each(["opened", "synchronize", "reopened", "ready_for_review", "edited"])("retains readiness/check/sync on %s", async action => {
+  it.each(["opened", "synchronize", "reopened", "ready_for_review", "converted_to_draft", "edited"])("keeps definition syncing off PR checks on %s without skipping the required gate", async action => {
     const workflow = await load(sharedPath);
-    for (const name of ["finalize", "check", "label-sync", "diagnostics"]) expect(enabled(job(workflow, name), action), name).toBe(true);
+    for (const name of ["finalize", "check", "diagnostics"]) expect(enabled(job(workflow, name), action), name).toBe(true);
+    for (const eventName of ["pull_request", "pull_request_target"]) {
+      expect(enabled(job(workflow, "label-sync"), action, eventName)).toBe(false);
+    }
   });
 
   it.each(["auto_merge_enabled", "auto_merge_disabled"])("replaces the required check on the same head after %s, without running any writers", async action => {
@@ -110,6 +120,28 @@ describe("label-only delivery events", () => {
     for (const name of ["finalize", "label-sync"]) expect(enabled(job(workflow, name), "", "workflow_dispatch"), name).toBe(true);
     expect(enabled(job(workflow, "refresh"), "completed", "workflow_run")).toBe(true);
     expect(enabled(job(workflow, "check"), "closed")).toBe(false);
+  });
+
+  it("does not sync definitions when a PR is closed unmerged or merged into a topic branch", async () => {
+    const sync = job(await load(sharedPath), "label-sync");
+    expect(enabled(sync, "closed", "pull_request_target", { event: {
+      action: "closed", repository: { default_branch: "main" }, pull_request: { state: "closed", merged: false, base: { ref: "main" } },
+    } })).toBe(false);
+    expect(enabled(sync, "closed", "pull_request_target", { event: {
+      action: "closed", repository: { default_branch: "main" }, pull_request: { state: "closed", merged: true, base: { ref: "feature/delivery-story-descriptions" } },
+    } })).toBe(false);
+  });
+
+  it("syncs on forwarded completions only for the calling repository's default branch", async () => {
+    const sync = job(await load(sharedPath), "label-sync");
+    const forwarded = (action: string, head_branch: string, full_name = "timurproko/xrbuild") => enabled(sync, action, "workflow_run", {
+      repository: "timurproko/xrbuild",
+      event: { action, repository: { default_branch: "main" }, workflow_run: { head_branch, head_repository: { full_name } } },
+    });
+    expect(forwarded("completed", "main")).toBe(true);
+    expect(forwarded("in_progress", "main")).toBe(false);
+    expect(forwarded("completed", "fix/honor-the-first-retry")).toBe(false);
+    expect(forwarded("completed", "main", "contributor/xrbuild")).toBe(false);
   });
 
   it("orders the required gate after finalization without skip-success on a refused or Dependabot candidate", async () => {

@@ -326,7 +326,8 @@ the explicit permission described below.
 
 ### Final agent review labels
 
-Delivery labels are enabled by default on the next forwarded delivery event, without per-repository setup.
+Delivery labels are enabled by default, without per-repository setup. Definition sync runs after a default-branch
+merge or forwarded default-branch workflow completion, or on explicit dispatch, never on an active PR.
 The calling repository's `DELIVERY_LABELS_ENABLED=false` opts out of all automatic label writers (case-insensitive, without whitespace
 trimming). Unset, empty, `true` and any other value remain enabled. Do not create or change review labels when opted out.
 `labels/base.json` publishes version 1 with four permanently stable role keys, editable names and `previousNames` arrays:
@@ -341,7 +342,7 @@ trimming). Unset, empty, `true` and any other value remain enabled. Do not creat
 Each has an empty description. Names are lowercase plain text; capitalised names stay previous names ahead of
 the older names beginning with U+1F916 and one ordinary space, with no variation selector. Valid names can omit the robot prefix. Never identify a role from a display name. MyWorkflows' GitHub
 Labels page is the reference, tied to each key by its source GitHub id/node id. Valid UI edits are published
-through a protected manifest-update bot PR which the person merges, then consumers sync on their next delivery event.
+through a protected manifest-update bot PR which the person merges, then consumers pick it up on their next definition sync.
 Created/unmanaged labels are not adopted; a deleted reference warns, never deletes consumers or silently rebinds identities.
 A newly declared unbound role is created by sync only when absent; only the configured delivery App's signed
 creation event may publish its source identity through a guarded manifest PR, not coincidental same-name adoption.

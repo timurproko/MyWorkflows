@@ -230,11 +230,15 @@ jobs:
 
   label-sync:
     name: Sync the base labels
-    # Assignment-only events do not change definitions and must not restart delivery checks.
+    # Keep the repository-wide writer queue off active PRs; continue-on-error does not hide a pending check.
     if: >-
-      (github.event_name != 'pull_request_target' && github.event_name != 'pull_request')
-      || (github.event.action != 'labeled' && github.event.action != 'unlabeled'
-      && github.event.action != 'auto_merge_enabled' && github.event.action != 'auto_merge_disabled')
+      github.event_name == 'workflow_dispatch'
+      || (github.event_name == 'pull_request_target' && github.event.action == 'closed'
+      && github.event.pull_request.merged == true
+      && github.event.pull_request.base.ref == github.event.repository.default_branch)
+      || (github.event_name == 'workflow_run' && github.event.action == 'completed'
+      && github.event.workflow_run.head_repository.full_name == github.repository
+      && github.event.workflow_run.head_branch == github.event.repository.default_branch)
     # Read-only manual diffs use github.token, including for private repository labels.
     permissions:
       contents: read
@@ -244,9 +248,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     concurrency:
-      group: delivery-label-sync
-      # False alone still replaces an existing pending job in GitHub's default single-slot queue.
-      queue: max
+      # A newer writer can replace a pending one: both reconcile the accepted definitions, not an event delta.
+      # A manual report must not displace a pending write or wait for the writer queue.
+      group: delivery-label-definitions-${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && github.run_id || 'write' }}
       cancel-in-progress: false
     steps:
       - name: Check out trusted delivery tooling

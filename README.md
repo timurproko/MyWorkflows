@@ -106,7 +106,8 @@ may omit the robot prefix. `delivery labels-reference` reports missed-event reco
 
 Sync, open-PR exclusivity, readiness and closed-PR cleanup are **enabled by default**. The consumer's `DELIVERY_LABELS_ENABLED=false` opts out
 (case-insensitive, without whitespace trimming). Unset, empty, `true` and any other value remain enabled.
-After the reference PR merges, each consumer syncs on its next delivery event; idle repositories wait.
+After the reference PR merges, each consumer syncs on its next default-branch merge, forwarded default-branch
+workflow completion, or explicit applying dispatch. Active PRs do not wait for definition sync; idle repositories wait.
 Renames use `previousNames` and PATCH `new_name` to preserve existing assignments. When old and new both exist,
 keep the new one, preserve/report the old one and never delete automatically. GitHub names are case-insensitively
 unique: `Review` and `review` are one definition, not an old-plus-new conflict. An explicit case-only alias still

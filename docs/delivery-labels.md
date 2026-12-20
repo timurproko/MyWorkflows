@@ -84,7 +84,7 @@ A missed rename recovers the accepted manifest name as an alias. Entirely missed
 
 Base-label sync, open-PR exclusivity, readiness and closed-PR cleanup are **enabled by default**. The **calling repository's** `DELIVERY_LABELS_ENABLED=false` opts out of all automatic writers (case-insensitive, without whitespace trimming). Unset, empty, `true` and any other value remain enabled; ` false ` does not disable writes. No variable is set automatically. Opt-out occurs before label API reads or token minting. Manual dry runs stay read-only even when opted out and do not mint a label App token.
 
-Each consumer receives a changed manifest on its **next forwarded delivery event after merge**; idle repositories wait. A reference UI edit alone does not immediately update consumers, and opening its PR does not publish the new contract. Sync compares the entire paginated listing before writing:
+Each consumer picks up a changed manifest after its next merge into the default branch, after a forwarded workflow completion on that branch, or on an explicit applying dispatch. Idle repositories wait. A reference UI edit alone does not immediately update consumers, and opening its PR does not publish the new contract. Sync compares the entire paginated listing before writing:
 
 | Existing state | Operation |
 | --- | --- |
@@ -107,8 +107,8 @@ would otherwise make the stage disappear from the Git panel. Presentation captio
 assigned-name matching must accept any case first.
 
 1. Herdr's any-case matcher is merged and installed in the person's updated Herdr, confirmed by the coordinator.
-2. Merge the reviewed lowercase manifest change. Moving-main consumers rename on their next forwarded delivery
-   event, preserving ids and assignments; idle repositories wait. No real-repository migration is run by this task.
+2. Merge the reviewed lowercase manifest change. Moving-main consumers rename on their next definition sync,
+   preserving ids and assignments; idle repositories wait. No real-repository migration is run by this task.
 3. MyWorkflows' guarded sync renames recorded reference ids. The label `edited` events produce a bot
    `chore/reference-labels-*` follow-up PR updating `reference` snapshots to lowercase; the maintainer merges it.
    A pending reference PR can block remaining source renames: the next sync after its merge finishes them and can
@@ -135,12 +135,17 @@ coverage, not a claim that a live-server PATCH was performed. No live apply, pru
 
 ## Scheduling and assignment-only events
 
-The isolated, advisory `label-sync` job serializes definition synchronization in the repository-wide
-`delivery-label-sync` group, with `cancel-in-progress: false` and `queue: max`. False alone protects running jobs
-but GitHub's default single pending slot still cancels an older waiting job when a third request arrives.
-The multi-pending queue prevents that misleading cancelled PR check during normal bursts while preserving
-serialization. GitHub allows up to 100 pending jobs; overflow, explicit/manual cancellation and caller-level
-whole-run cancellation remain limits. This is not a guarantee against every possible cancellation.
+The advisory `label-sync` job skips active PRs before entering concurrency, so a repository-wide label queue
+cannot keep their checks pending. It runs after a PR merges into the default branch, on a forwarded workflow
+completion from the same repository's default branch, or on a manual Delivery dispatch. Definition updates can
+therefore arrive later than a PR opening or push; a first merge or explicit applying dispatch also provisions a
+new consumer. This does not change the required Delivery check or the separate review-label jobs.
+
+Definition writers serialize in `delivery-label-definitions-write` with `cancel-in-progress: false`. A newer
+writer can replace a pending writer in GitHub's default queue. Both reconcile the accepted definitions rather
+than an event-specific delta, and a running writer finishes without interruption from newer requests. A manual
+dry run does not enter the writer group. This does not retroactively change queued runs from older revisions.
+
 See [GitHub's concurrency semantics](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency).
 
 Review-label **assignments** do not change source, implementation bodies, readiness or label definitions.
