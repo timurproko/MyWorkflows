@@ -326,7 +326,9 @@ the explicit permission described below.
 
 ### Final agent review labels
 
-Delivery labels are enabled by default on the next forwarded delivery event, without per-repository setup.
+CI and Delivery do not run label jobs. Review and closure labels are enabled by default in repositories with the
+separate advisory caller. Report missing definitions with `delivery labels --repo owner/name`; use `--apply`
+only with separate named-repository authorization.
 The calling repository's `DELIVERY_LABELS_ENABLED=false` opts out of all automatic label writers (case-insensitive, without whitespace
 trimming). Unset, empty, `true` and any other value remain enabled. Do not create or change review labels when opted out.
 `labels/base.json` publishes version 1 with four permanently stable role keys, editable names and `previousNames` arrays:
@@ -341,7 +343,7 @@ trimming). Unset, empty, `true` and any other value remain enabled. Do not creat
 Each has an empty description. Names are lowercase plain text; capitalised names stay previous names ahead of
 the older names beginning with U+1F916 and one ordinary space, with no variation selector. Valid names can omit the robot prefix. Never identify a role from a display name. MyWorkflows' GitHub
 Labels page is the reference, tied to each key by its source GitHub id/node id. Valid UI edits are published
-through a protected manifest-update bot PR which the person merges, then consumers sync on their next delivery event.
+through a protected manifest-update bot PR which the person merges, then consumers can pick it up with separately authorized manual sync.
 Created/unmanaged labels are not adopted; a deleted reference warns, never deletes consumers or silently rebinds identities.
 A newly declared unbound role is created by sync only when absent; only the configured delivery App's signed
 creation event may publish its source identity through a guarded manifest PR, not coincidental same-name adoption.
@@ -391,8 +393,8 @@ Do not run it or any live label apply/prune without separate named-repository au
   and never delete automatically.
   Reference snapshot/pending-PR guards prevent ordinary sync from overwriting unmerged UI drift; GitHub has no
   atomic read/PATCH guard. Initial exact-snapshot reversion before its event is observed remains a bootstrap race.
-- Definition sync needs no caller edit for callers tracking `main`; idle repositories wait. Pinned callers must align the workflow reference
-  and matching `tools_ref`. Existing App Pull requests write suffices; no added Issues grant is needed.
+- Definition sync is manual. Callers tracking `main` skip forwarded CI events without a caller edit; pinned callers
+  align the workflow reference and matching `tools_ref`. Existing App Pull requests write suffices; no added Issues grant is needed.
   Missing rights warn independently of promotion/finalization or required checks. Manual dry runs stay read-only.
   Optional default pruning excludes managed current/historical names and needs separate explicit consent.
   Implementation approval never authorizes variables, permissions, pruning or live label writes.
@@ -410,23 +412,20 @@ Without an active review/rework veto, an uncovered push with pending CI shows Bu
 Ready cannot see unpushed local work or dirty files. A skipped non-required job counts as passed for GitHub; repositories should make must-run package tests required and detect unexpected skips in their gate. Ready alone implies no review: only Approved denotes covered approval when shown, and later commits may invalidate it. See the Ready guarantees table in `docs/ready-label-rollout.md`.
 A naked historic Approved label cannot be backfilled into a head-bound approval. A competing event seeing a fresh uncaptured external Approved assignment defers conflicting writes without inferring a head; only the exact immutable webhook/native review can create coverage. A proven later push still invalidates uncovered approval. Active Review precedes older unresolved-request display while the request continues to veto Approved/Ready. App restoration coverage requires the exact linked archive-to-active blob/mode transformation, acceptance removal, canonical specs reset to the actual merge-base, App identity and clean-merge proof, never merely a bot subject. Ready hides the review distinction: inspect the App approval comment/native review history and current coverage; unreviewed Ready creates no approval record.
 Closed/merged PRs use the shared all-role closure cleanup, including late additions after close. The existing opt-out applies before token minting or API reads.
-The sole live-state assignment writer runs one job per PR at a time with `queue: max` and `cancel-in-progress: false`: normal bursts drain without pending-job replacement, and every writer reads current state even after reverse discovery order. Immutable approval/push capture precedes the writer in its own multi-pending group; fresh snapshots retry at most three times rather than silently consuming the final changed snapshot. Delivery's old readiness job is capture-only, with no competing judgement/stage writes; closure recovery has a separate closure-only queue. Only the proven current evaluator check is excluded from the zero-context fallback. Pending advisory work can delay Ready under the existing rules, and GitHub caps each group at 100 pending jobs. No fixed latency SLA is claimed. History delays/API failures, overflow or explicit cancellation, and the non-atomic read/DELETE race remain limits, not a cross-controller lock or timed recovery guarantee.
-Own open-PR label writes from configured App 4942462 and Bot login openspec-ci[bot] fail immediate job-level guards before discovery, runners or the concurrency group, including for installed callers. Adding Ready produces skipped advisory entries, not a new pending/queued reconciliation check; otherwise-complete checks stay settled. Editable label names are not hard-coded. People/other bots and closed-PR late additions still run; unknown App identities take the conservative normal path. No new variable, scope or setting is needed. The minimal caller retains PR lifecycle/body/draft/head, submitted/dismissed reviews, people/other-bot label changes and explicit CI/Delivery workflow_run completed only. Remove requested/in_progress/check_run/check_suite/status; same-head pending reruns alone intentionally do not wake the evaluator. See the rollout guide for exact seven-consumer caller edits and the before/after count model; no external repository is edited.
-Adopt the expanded separate `templates/review-labels-caller.yml` as `.github/workflows/review-labels.yml`,
-forwarding review, push/body/draft and check events; keep both label actions out of delivery callers and test triggers.
-Use explicit repository CI/delivery workflow names for workflow_run, never the label workflow itself or a wildcard.
-Existing labeled-only callers can show Ready when fresh approval arrives after green CI; approval before CI stays
-Approved until a later subscribed event. Delivery retains push capture and closure recovery, not a competing readiness writer. The separate caller evaluates complete delivery and GitHub readiness, without approving unreviewed commits; check completion requires caller adoption. No-label-caller repositories cannot read
-local Crew reports or bind old Approved assignments retrospectively. See `docs/ready-label-rollout.md` for exact
-per-repository YAML, read-permission additions, policy prerequisites and unchanged Herdr/Crew follow-ups. A skipped required job can
+The sole live-state assignment writer runs one job per PR at a time with `queue: max` and `cancel-in-progress: false`: normal bursts drain without pending-job replacement, and every writer reads current state even after reverse discovery order. Immutable approval/push capture precedes the writer in its own multi-pending group; fresh snapshots retry at most three times rather than silently consuming the final changed snapshot. The separate caller handles evidence capture and closure; Delivery has no label jobs. Only the proven current evaluator check is excluded from the zero-context fallback. Pending advisory work can delay Ready under the existing rules, and GitHub caps each group at 100 pending jobs. No fixed latency SLA is claimed. History delays/API failures, overflow or explicit cancellation, and the non-atomic read/DELETE race remain limits, not a cross-controller lock or timed recovery guarantee.
+Own open-PR label writes from configured App 4942462 and Bot login openspec-ci[bot] fail immediate job-level guards before discovery, runners or the concurrency group, including for installed callers. Adding Ready produces skipped advisory entries, not a new pending/queued reconciliation check; otherwise-complete checks stay settled. Editable label names are not hard-coded. People/other bots and closed-PR late additions still run; unknown App identities take the conservative normal path. No new variable, scope or setting is needed. The minimal caller retains PR lifecycle/body/draft/head, submitted/dismissed reviews and people/other-bot label changes. Remove workflow_run, check_run, check_suite and status from existing label callers; CI-only changes do not wake the evaluator. See the rollout guide for the caller edits; no external repository is edited.
+Adopt the separate `templates/review-labels-caller.yml` as `.github/workflows/review-labels.yml`,
+forwarding review, push/body/draft and PR label events; keep both label actions out of delivery and test triggers.
+The separate caller evaluates complete delivery and GitHub readiness without approving unreviewed commits.
+CI completion alone never refreshes Ready. Repositories without the label caller do not capture push evidence or
+clean up assignments on closure, and cannot bind old labels to an approval head. A skipped required job can
 satisfy GitHub protection and overwrite a failed gate: label runs must never call delivery/test workflows, even
 behind a job-level skip. Only distinct non-required advisory discovery/reconciliation checks are published; the reconciliation check
 remains `review-labels / Reconcile managed review labels (advisory)`. Public repositories also authorize the new caller path in their Actions-policy allowlist;
 no policy change or apply is automatic. See `docs/delivery-labels.md` for exact caller files and named-repository
 consent requirements. The earlier xrbuild CI label subscription was repaired separately; never reintroduce it.
 
-Closure cleanup needs no update for moving-main delivery callers already forwarding `closed`; pinned callers
-update the workflow ref and matching `tools_ref`. Late-addition recovery requires the separate label caller above.
+Closure cleanup and late-addition recovery require the separate label caller above.
 Optional manual dispatch uses `templates/review-label-sweep-caller.yml` as `.github/workflows/review-label-sweep.yml`,
 with `apply: false` by default. Only separately authorized `apply: true` removes all managed roles, including Approved aliases.
 Never dispatch a sweep as part of implementation. Historical recovery is manual-only: `delivery labels-sweep --repo owner/name` reports managed current/historical
@@ -446,7 +445,7 @@ Do not run a live migration. Crew's manifest path compares exact names plus alia
 fallback does not fully recognize capitalised/lowercase assignments. The separate `crew-review-label-fallback`
 follow-up owns that manifest-outage gap; do not silently claim fallback covers the rename.
 
-The lime recolour historically required reference PR #55 before semantics PR #56, retaining accepted source observations/Ready identity, then the lime-observation bot PR. The 2026-12-04 audit found source palette and reference snapshots aligned; do not repeat that migration. Reversing the order leaves guarded source drift (and may republish blue as desired metadata); never bypass guards or blindly merge a regenerated blue palette. Blue and old-green consumers recolour in place on their next event. The expanded caller remains unchanged and necessary.
+The lime recolour historically required reference PR #55 before semantics PR #56, retaining accepted source observations/Ready identity, then the lime-observation bot PR. The 2026-12-04 audit found source palette and reference snapshots aligned; do not repeat that migration. Reversing the order leaves guarded source drift (and may republish blue as desired metadata); never bypass guards or blindly merge a regenerated blue palette. Consumers with old colours can sync definitions with separate named-repository authorization.
 
 See `docs/delivery-labels.md` in MyWorkflows for the complete manifest/API, transition and recovery contract.
 

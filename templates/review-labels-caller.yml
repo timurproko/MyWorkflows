@@ -6,10 +6,6 @@ on:
     types: [opened, labeled, unlabeled, synchronize, edited, converted_to_draft, ready_for_review, reopened, closed]
   pull_request_review:
     types: [submitted, dismissed]
-  workflow_run:
-    # Use this repository's actual CI/delivery workflow names; NEVER include Review labels.
-    workflows: [CI, Delivery]
-    types: [completed]
 
 permissions:
   contents: read

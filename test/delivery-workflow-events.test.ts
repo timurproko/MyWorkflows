@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
 import { readinessCandidates } from "../scripts/ready-label-events.mjs";
 
 const load = async (path: string) => (await readFile(path, "utf8")).replace(/\r\n/g, "\n");
@@ -43,33 +44,19 @@ function enabled(section: string, action: string, eventName = "pull_request_targ
   }));
 }
 
-describe("advisory label-sync scheduling", () => {
-  it("serializes repository-wide work with a multi-pending queue, not pending replacement", async () => {
-    const workflow = await load(sharedPath);
-    const section = job(workflow, "label-sync");
-    const concurrency = section.match(/^    concurrency:\n((?:      .*\n)+)/m)?.[1];
-    expect(concurrency).toBeDefined();
-    expect(concurrency).toMatch(/^      group: delivery-label-sync$/m);
-    expect(concurrency).toMatch(/^      queue: max$/m);
-    expect(concurrency).toMatch(/^      cancel-in-progress: false$/m);
-    expect(concurrency).not.toContain("pull_request.number");
-    expect(workflow).not.toMatch(/^concurrency:/m);
-  });
-
-  it("keeps sync isolated, advisory, least-privileged and out of every required job dependency", async () => {
-    const workflow = await load(sharedPath);
-    const section = job(workflow, "label-sync");
-    expect(section).toContain("    continue-on-error: true");
-    expect(section).not.toMatch(/^    needs:/m);
-    expect(section).toContain("permission-pull-requests: write");
-    expect(section).not.toMatch(/permission-(contents|issues|workflows): write/);
-    expect(section).toContain("vars.DELIVERY_LABELS_ENABLED != 'false'");
-    expect(section).toContain("github.event_name == 'workflow_dispatch' && inputs.dry_run");
-    for (const name of ["finalize", "check", "refresh", "branch-cleanup", "review-label-cleanup"]) {
-      expect(job(workflow, name)).not.toMatch(/^    needs:.*label-sync/m);
+describe("Delivery job graph", () => {
+  it("keeps CI and Delivery label-free while retaining the required gate after finalization", async () => {
+    const delivery = parse(await load(sharedPath));
+    const ci = parse(await load(".github/workflows/test.yml"));
+    expect(Object.keys(delivery.jobs).sort()).toEqual(["branch-cleanup", "check", "diagnostics", "finalize", "refresh"]);
+    expect(delivery.jobs.check).toMatchObject({ name: "Delivery check", needs: "finalize" });
+    expect(Object.keys(ci.jobs)).toEqual(["test"]);
+    for (const graph of [delivery, ci]) {
+      for (const job of Object.values(graph.jobs) as { uses?: string; steps?: { run?: string; uses?: string }[] }[]) {
+        expect(job.uses).toBeUndefined();
+        for (const step of job.steps ?? []) expect(step.run ?? "").not.toMatch(/run-label-automation|capture-ready-labels/);
+      }
     }
-    const protection = JSON.parse(await load(".github/protection.json"));
-    expect(JSON.stringify(protection)).not.toContain("Sync the base labels");
   });
 });
 
@@ -77,16 +64,16 @@ describe("label-only delivery events", () => {
   it.each(["labeled", "unlabeled"])("skips every existing delivery job on %s for both PR event types", async action => {
     const workflow = await load(sharedPath);
     for (const eventName of ["pull_request", "pull_request_target"]) {
-      for (const name of ["finalize", "check", "refresh", "branch-cleanup", "label-sync", "review-label-cleanup", "diagnostics", "readiness"]) {
+      for (const name of ["finalize", "check", "refresh", "branch-cleanup", "diagnostics"]) {
         expect(enabled(job(workflow, name), action, eventName), name).toBe(false);
       }
       expect(enabled(job(await load(labelsPath), "review-label-reconciliation"), action, eventName, {}, "skipped")).toBe(false);
     }
   });
 
-  it.each(["opened", "synchronize", "reopened", "ready_for_review", "edited"])("retains readiness/check/sync on %s", async action => {
+  it.each(["opened", "synchronize", "reopened", "ready_for_review", "converted_to_draft", "edited"])("keeps PR promotion and the required gate running on %s", async action => {
     const workflow = await load(sharedPath);
-    for (const name of ["finalize", "check", "label-sync", "diagnostics"]) expect(enabled(job(workflow, name), action), name).toBe(true);
+    for (const name of ["finalize", "check", "diagnostics"]) expect(enabled(job(workflow, name), action), name).toBe(true);
   });
 
   it.each(["auto_merge_enabled", "auto_merge_disabled"])("replaces the required check on the same head after %s, without running any writers", async action => {
@@ -95,19 +82,19 @@ describe("label-only delivery events", () => {
     expect(enabled(section, action, "pull_request_target", {}, "skipped")).toBe(true);
     expect(section).toContain("DELIVERY_PR_ACTION: ${{ github.event.action }}");
     expect(section).toContain("DELIVERY_EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}");
-    for (const name of ["finalize", "refresh", "branch-cleanup", "label-sync", "review-label-cleanup", "diagnostics", "readiness"]) {
+    for (const name of ["finalize", "refresh", "branch-cleanup", "diagnostics"]) {
       expect(enabled(job(workflow, name), action), name).toBe(false);
     }
   });
 
-  it("retains closure cleanup, merged refresh, manual reconciliation and forwarded workflow completion", async () => {
+  it("retains branch cleanup, merged refresh, manual reconciliation and forwarded workflow completion", async () => {
     const workflow = await load(sharedPath);
-    for (const name of ["refresh", "branch-cleanup", "label-sync", "review-label-cleanup", "diagnostics"]) {
+    for (const name of ["refresh", "branch-cleanup", "diagnostics"]) {
       expect(enabled(job(workflow, name), "closed", "pull_request_target", { event: {
         action: "closed", repository: { default_branch: "main" }, pull_request: { state: "closed", merged: true, base: { ref: "main" } },
       } }), name).toBe(true);
     }
-    for (const name of ["finalize", "label-sync"]) expect(enabled(job(workflow, name), "", "workflow_dispatch"), name).toBe(true);
+    expect(enabled(job(workflow, "finalize"), "", "workflow_dispatch")).toBe(true);
     expect(enabled(job(workflow, "refresh"), "completed", "workflow_run")).toBe(true);
     expect(enabled(job(workflow, "check"), "closed")).toBe(false);
   });
@@ -184,7 +171,7 @@ describe("label-only delivery events", () => {
     expect(section).toContain("READINESS_READ_TOKEN: ${{ github.token }}");
     expect(section).not.toMatch(/head.sha|user.login/);
     expect(section).toContain("github.event.sender.login == 'openspec-ci[bot]'");
-    for (const name of ["finalize", "check", "refresh", "branch-cleanup", "label-sync", "review-label-cleanup"]) {
+    for (const name of ["finalize", "check", "refresh", "branch-cleanup"]) {
       expect(job(workflow, name)).not.toMatch(/^    needs:.*review-label-reconciliation/m);
     }
     expect(await load(".github/protection.json")).not.toContain("Reconcile managed review labels (advisory)");

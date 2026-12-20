@@ -50,14 +50,17 @@ describe("own-label events never allocate a runner or queue a PR-head check", ()
       expect(enabled(job, context("labeled", { event: { label: { name: "renamed ready" } } }))).toBe(false);
     }
   });
-  it("legacy requested/suite and explicit opt-out skip before discovery or App minting", async () => {
-    const discover = (await load(".github/workflows/review-labels.yml")).jobs.discover;
-    expect(enabled(discover, context("requested", { event_name: "workflow_run" }))).toBe(false);
-    expect(enabled(discover, context("completed", { event_name: "check_suite" }))).toBe(false);
-    expect(enabled(discover, context("completed", { event_name: "workflow_run" }))).toBe(true);
-    expect(enabled(discover, context("in_progress", { event_name: "workflow_run" }))).toBe(false);
-    expect(enabled(discover, context("completed", { event_name: "check_run" }))).toBe(false);
-    expect(enabled(discover, context("success", { event_name: "status" }))).toBe(false);
+  it("skips all CI events from installed callers before discovery and retains PR and review discovery", async () => {
+    const { discover, capture, "review-label-reconciliation": reconcile } = (await load(".github/workflows/review-labels.yml")).jobs;
+    for (const [event_name, action] of [["workflow_run", "completed"], ["workflow_run", "requested"], ["workflow_run", "in_progress"], ["check_suite", "completed"], ["check_run", "completed"], ["status", "success"]]) {
+      const ctx = context(action, { event_name });
+      expect(enabled(discover, ctx), `${event_name}:${action}`).toBe(false);
+      ctx.needs.discover = { result: "skipped", outputs: { capture: "", numbers: "" } };
+      expect(enabled(capture, ctx)).toBe(false);
+      expect(enabled(reconcile, ctx)).toBe(false);
+    }
+    expect(enabled(discover, context("closed"))).toBe(true);
+    expect(enabled(discover, context("submitted", { event_name: "pull_request_review" }))).toBe(true);
     for (const value of ["false", "FALSE"]) {
       // GitHub string comparisons are case-insensitive; model that here.
       expect(enabled(discover, context("edited", { vars: { DELIVERY_LABELS_ENABLED: value.toLowerCase() } }))).toBe(false);
