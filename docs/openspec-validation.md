@@ -78,7 +78,19 @@ updates directly. Generated upstream skills are normalized to the delivery wrapp
 plus guidance revision**, allowing a wording fix to invalidate an unchanged-version cache. Explicit `delivery update`
 and hourly managed refresh refresh/link these skills; bootstrap and install also do so. Offline/generation failures
 are reported and preserve the previous generated skills. Existing real directories are deliberately not overwritten:
-the owner must reconcile those instead of assuming they updated. No global OpenSpec installation is upgraded.
+the owner must reconcile those instead of assuming they updated. No global OpenSpec installation is upgraded. Delivery's own `update` refreshes its managed checkout and generates
+skills with `init --scope project` in a temporary project; it does not run or parse upstream `openspec update`.
+The saved `skillsScope: project` is the upstream **Keep in this project** choice. It stays in the temporary
+project for delivery-generated skills. For a project that manages its own skills, commit that setting if the team
+wants to keep the skills in the repo. Upstream `delivery openspec update --dry-run --json` reports `asks` and may
+list `globalSkills` changes separately from project changes. Non-interactive upstream updates refuse to discard
+edited or unverifiable global files unless forced; delivery does not force that overwrite.
+
+After a pin bump, `delivery update` may leave the managed checkout's installed dependency at the old version.
+The CLI wrapper and skill generation use the new pin, but linked `delivery check-body` checks the installed tool
+and refuses with `draft-openspec-version` until it matches. Run `delivery install` to install the pinned dependency
+from the managed lockfile if it is missing or stale, then retry `delivery check-body`. Do not repair the mismatch
+by changing the global OpenSpec installation.
 
 Shared workflow consumers tracking main receive tooling on their next forwarded event after merge; idle consumers
 wait. A pinned caller needs its reusable-workflow reference and matching tooling reference aligned separately.

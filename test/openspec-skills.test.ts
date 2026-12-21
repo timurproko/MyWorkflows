@@ -1,8 +1,11 @@
+import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, resolve } from "node:path";
+import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
+import { parse as parseYaml } from "yaml";
 import { installOpenspecSkills } from "../scripts/install.mjs";
 import { ensureOpenspecSkills, generatedSkills, openspecInitArguments, pinnedSkillGuidance } from "../scripts/openspec-skills.mjs";
 import { openspecVersion } from "../scripts/openspec-version.mjs";
@@ -28,6 +31,17 @@ function generator(names: string[], calls: string[] = []) {
   }, { calls });
 }
 const ALL = ["openspec-propose", "openspec-apply-change", "openspec-archive-change", "openspec-sync-specs"];
+const execute = promisify(execFile);
+const cli = resolve("node_modules/@fission-ai/openspec/bin/openspec.js");
+function openspec(cwd: string, home: string, args: string[]) {
+  return execute(process.execPath, [cli, ...args], { cwd, timeout: 15_000, env: {
+    PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR,
+    HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home,
+    XDG_CONFIG_HOME: join(home, "config"), XDG_DATA_HOME: join(home, "data"), XDG_STATE_HOME: join(home, "state"),
+    XDG_CACHE_HOME: join(home, "cache"), TMP: home, TEMP: home, TMPDIR: home,
+    CI: "true", NO_COLOR: "1", OPENSPEC_TELEMETRY: "0", OPENSPEC_NO_UPDATE_CHECK: "1",
+  } });
+}
 
 describe("OpenSpec skills", () => {
   it("normalizes upstream commands without double-wrapping commands or altering frontmatter and paths", () => {
@@ -61,19 +75,66 @@ describe("OpenSpec skills", () => {
     expect(normalized).toContain('`delivery openspec lifecycle actions --at change.apply.before --json`');
   });
 
-  it("leaves no bare command of the pinned tool in the skills it hands out", async () => {
-    // The pinned tool's own templates and command list, so a bump that adds a command fails here, not in a worker's hands.
-    const templates = await import("../node_modules/@fission-ai/openspec/dist/core/templates/skill-templates.js");
+  it("refreshes the actual emitted skills at the pin without switching scope or replacing user-owned skills", async () => {
+    const pinned = await openspecVersion();
+    const { root, home } = await checkout();
+    const userSkill = join(home, ".claude", "skills", "openspec-explore");
+    await mkdir(userSkill, { recursive: true });
+    await writeFile(join(userSkill, "SKILL.md"), "user-owned instructions\n");
+    await installOpenspecSkills({ home, root, generate: generator(["openspec-propose"]) });
+    await writeFile(join(root, "package.json"), JSON.stringify({ dependencies: { "@fission-ai/openspec": pinned } }));
+
+    let scope: string | undefined;
+    let preview: unknown;
+    let nativeGlobalWrite = false;
+    const lines = await installOpenspecSkills({ home, root, generate: async (project, version) => {
+      // Same CLI arguments as production, but use the pinned, already installed test dependency and a disposable home.
+      await openspec(project, home, openspecInitArguments(version).slice(2));
+      scope = parseYaml(await readFile(join(project, "openspec", "config.yaml"), "utf8")).skillsScope;
+      preview = JSON.parse((await openspec(project, home, ["update", "--dry-run", "--json"])).stdout);
+      nativeGlobalWrite = existsSync(join(home, ".agents", "skills", "openspec"));
+    } });
+    expect(lines[0]).toBe(`generated 4 OpenSpec ${pinned} skills`);
+    expect(lines.some(line => line.startsWith(`skipped ${userSkill}:`))).toBe(true);
+    expect(await readFile(join(userSkill, "SKILL.md"), "utf8")).toBe("user-owned instructions\n");
+    expect(nativeGlobalWrite).toBe(false);
+    expect(scope).toBe("project");
+    expect(preview).toMatchObject({ asks: false, failures: [] });
+    expect(preview).not.toHaveProperty("globalSkills");
+
     const { COMMAND_REGISTRY } = await import("../node_modules/@fission-ai/openspec/dist/core/completions/command-registry.js");
     const bare = new RegExp(`(?<![\\w/-])(?<!delivery )openspec (?:${COMMAND_REGISTRY.map((command: { name: string }) => command.name).join("|")})\\b`, "g");
-    const delivered = [templates.getApplyChangeSkillTemplate, templates.getExploreSkillTemplate,
-      templates.getOpsxProposeSkillTemplate, templates.getUpdateChangeSkillTemplate].map(get => get());
-    expect(delivered.map(skill => skill.name).sort()).toEqual(["openspec-apply-change", "openspec-explore", "openspec-propose", "openspec-update-change"]);
+    const delivered = await generatedSkills(root);
+    expect(delivered.map(path => basename(path))).toEqual(["openspec-apply-change", "openspec-explore", "openspec-propose", "openspec-update-change"]);
     for (const skill of delivered) {
-      const normalized = pinnedSkillGuidance(`---\nname: ${skill.name}\n---\n\n${skill.instructions}`);
-      expect({ skill: skill.name, bare: normalized.match(bare) ?? [] }).toEqual({ skill: skill.name, bare: [] });
+      for (const file of (await readdir(skill, { recursive: true })).filter(file => file.endsWith(".md"))) {
+        const markdown = await readFile(join(skill, file), "utf8");
+        expect({ file: `${basename(skill)}/${file}`, bare: markdown.match(bare) ?? [] }).toEqual({ file: `${basename(skill)}/${file}`, bare: [] });
+      }
     }
-  });
+    const linked = await readFile(join(home, ".agents", "skills", "openspec-propose", "SKILL.md"), "utf8");
+    expect(linked).toContain("recovery: agent");
+    expect(linked).toContain("`delivery openspec list --json`");
+    expect(linked).not.toContain("version 2.0.0");
+  }, 35_000);
+
+  it("previews an edited global file separately and refuses to discard it non-interactively", async () => {
+    const { root, home } = await checkout(await openspecVersion());
+    await openspec(root, home, ["init", "--tools", "claude", "--scope", "global", "--no-animation", "."]);
+    const skill = join(home, ".agents", "skills", "openspec-propose", "SKILL.md");
+    const edited = (await readFile(skill, "utf8")) + "\nUser edit that must survive.\n";
+    await writeFile(skill, edited);
+
+    const preview = JSON.parse((await openspec(root, home, ["update", "--dry-run", "--json"])).stdout);
+    expect(preview).toMatchObject({ asks: true, globalSkills: { changes: expect.arrayContaining([
+      { action: "update", path: "~/.agents/skills/openspec-propose/SKILL.md", edit: "edited" },
+    ]) } });
+    expect(preview.changes).not.toEqual(expect.arrayContaining([expect.objectContaining({ path: expect.stringContaining("openspec-propose/SKILL.md") })]));
+    await expect(openspec(root, home, ["update"])).rejects.toMatchObject({
+      code: 1, stderr: expect.stringContaining("Global skills were left unchanged"),
+    });
+    expect(await readFile(skill, "utf8")).toBe(edited);
+  }, 50_000);
 
   it("keeps worker-facing validation and status examples pinned without copying the pin number", async () => {
     const pinned = await openspecVersion();
