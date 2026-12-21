@@ -1,8 +1,8 @@
 # Ship the OpenSpec 2.4.1 pin
 
-Plan for approval. This supersedes [Dependabot #72](https://github.com/timurproko/MyWorkflows/pull/72), which changes only the manifest and lockfile. Its six passing checks are for a branch behind `main`. MyWorkflows has no OpenSpec root, so this is a plain draft delivery with no Automation block. Leave #72 open and untouched for the maintainer.
+Implementation approved. This supersedes [Dependabot #72](https://github.com/timurproko/MyWorkflows/pull/72), which changes only the manifest and lockfile. Its six passing checks are for a branch behind `main`. MyWorkflows has no OpenSpec root, so this is a plain draft delivery with no Automation block. Leave #72 open and untouched for the maintainer.
 
-## 1. Move the single pin and lockfile together
+## 1. Move the single pin and lockfile together (implemented)
 
 - Set the exact dependency in `package.json` to 2.4.1 and bring over or regenerate the matching `package-lock.json` on this branch. Account for the 2.4.1 tarball and integrity, the transitive `skills` 1.9.0 → 1.9.1 bump, and its `nostics` constraint; keep unrelated lock changes out. Check `npm ci --ignore-scripts` and that the installed CLI reports the exact manifest version.
 - `scripts/openspec-version.mjs` reads the manifest for `delivery openspec` and the startup warning; `actions/openspec/action.yml` reads it for shared CI. `scripts/openspec-archive-staging.mjs` checks the installed package name and version against it before loading internal modules. Do not add a second version constant. Keep `test/openspec-version.test.ts` and `test/openspec-preflight.test.ts` manifest-based, including the mismatched-tool refusal. Older synthetic version fixtures and the historical 2.3 lifecycle-command test title are not pins.
