@@ -85,13 +85,13 @@ export async function installPinnedOpenspec(root, { run = execute } = {}) {
  * Install for a machine: download or update the managed copy, refresh the installed validator, link its skill,
  * and put its `delivery` command on the PATH. With `dev`, link the current checkout without reinstalling its dependencies.
  */
-export async function installEverything({ home = homedir(), dev = false, link = linkCommand, url, generate } = {}) {
+export async function installEverything({ home = homedir(), dev = false, link = linkCommand, url, generate, runNpm } = {}) {
   const { currentRoot, ensureManagedCopy, managedRoot, removeLegacyCopy } = await import("./managed-copy.mjs");
   const lines = [];
   const root = dev ? currentRoot() : managedRoot(home);
   if (!dev) {
     lines.push(await ensureManagedCopy({ home, ...(url ? { url } : {}) }));
-    const dependency = await installPinnedOpenspec(root);
+    const dependency = await installPinnedOpenspec(root, { run: runNpm });
     if (dependency) lines.push(dependency);
   }
   lines.push(...await install({ home, source: join(root, "skills", SKILL) }));

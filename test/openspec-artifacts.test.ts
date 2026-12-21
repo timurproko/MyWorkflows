@@ -1,4 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { parseDocument } from "yaml";
 import { inspectPlanningArtifacts, missingDeliveryArtifacts, requireDeliveryArtifacts } from "../scripts/openspec-artifacts.mjs";
 import { deliveryStatus, deliverySummary } from "../scripts/delivery-status.mjs";
 import { reportResult } from "../scripts/publish-openspec-finalization.mjs";
@@ -32,6 +36,22 @@ describe("delivery planning artifact contract", () => {
     if (mode === "unknown-status") value.artifacts[0]!.status = "unknown";
     await expect(inspectPlanningArtifacts({ command: async () => value }, "fixture", "example", new Map()))
       .rejects.toMatchObject({ archiveCode: "delivery-schema" });
+  });
+
+  it.each([
+    ["openspec/config.yaml", "presets: [{path: ../outside, use: [shared]}]\n"],
+    ["openspec/config.yml", "%YAML 1.1\n---\nsettings: &defaults\n  presets: [{path: ../outside, use: [shared]}]\n<<: *defaults\n"],
+    [prefix + ".openspec.yaml", "schema: spec-driven\npreset: shared\n"],
+  ])("rejects presets in %s before running the upstream CLI", async (file, yaml) => {
+    const root = await mkdtemp(join(tmpdir(), "delivery-planning-scope-"));
+    try {
+      await mkdir(dirname(join(root, file)), { recursive: true });
+      await writeFile(join(root, file), yaml);
+      const command = vi.fn(async () => status());
+      await expect(inspectPlanningArtifacts({ command, yaml: { parseDocument } }, root, "example", files()))
+        .rejects.toMatchObject({ archiveCode: "delivery-preset", archiveDetail: expect.stringContaining(file) });
+      expect(command).not.toHaveBeenCalled();
+    } finally { await rm(root, { recursive: true, force: true }); }
   });
 
   it("honors only the tool's explicit skipped specs status", async () => {
