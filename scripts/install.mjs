@@ -1,8 +1,12 @@
+import { execFile } from "node:child_process";
 import { lstat, mkdir, readFile, readlink, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { openspecVersion } from "./openspec-version.mjs";
 
+const execute = promisify(execFile);
 const SKILL = "change-delivery";
 // Claude Code reads ~/.claude/skills; agents following the shared convention read ~/.agents/skills.
 const SKILL_ROOTS = [join(".claude", "skills"), join(".agents", "skills")];
@@ -50,15 +54,46 @@ export async function installOpenspecSkills({ home = homedir(), root, generate }
   return lines;
 }
 
+/** Repair the installed validator after a pin change. `npm link` alone can leave stale node_modules in place. */
+export async function installPinnedOpenspec(root, { run = execute } = {}) {
+  const manifest = join(root, "package.json");
+  const pinned = await openspecVersion(manifest).catch(error => {
+    if (error.code === "ENOENT") return null; // An older managed checkout may not pin OpenSpec yet.
+    throw error;
+  });
+  if (!pinned) return null;
+  const pkgName = "@fission-ai/openspec";
+  const installed = join(root, "node_modules", pkgName, "package.json");
+  async function matches() {
+    try {
+      const pkg = JSON.parse(await readFile(installed, "utf8"));
+      return pkg?.name === pkgName && pkg.version === pinned;
+    } catch (error) {
+      if (error.code === "ENOENT" || error instanceof SyntaxError) return false;
+      throw error;
+    }
+  }
+  if (await matches()) return null;
+  await run("npm", ["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], {
+    cwd: root, shell: process.platform === "win32", windowsHide: true, timeout: 180_000,
+  });
+  if (!await matches()) throw new Error(`Could not install pinned OpenSpec ${pinned} from the managed lockfile`);
+  return `installed pinned OpenSpec ${pinned}`;
+}
+
 /**
- * Install for a machine: download or update the managed copy, link its skill, and put its `delivery`
- * command on the PATH. With `dev`, link the checkout this runs from instead, for working on the workflow.
+ * Install for a machine: download or update the managed copy, refresh the installed validator, link its skill,
+ * and put its `delivery` command on the PATH. With `dev`, link the current checkout without reinstalling its dependencies.
  */
-export async function installEverything({ home = homedir(), dev = false, link = linkCommand, url, generate } = {}) {
+export async function installEverything({ home = homedir(), dev = false, link = linkCommand, url, generate, runNpm } = {}) {
   const { currentRoot, ensureManagedCopy, managedRoot, removeLegacyCopy } = await import("./managed-copy.mjs");
   const lines = [];
   const root = dev ? currentRoot() : managedRoot(home);
-  if (!dev) lines.push(await ensureManagedCopy({ home, ...(url ? { url } : {}) }));
+  if (!dev) {
+    lines.push(await ensureManagedCopy({ home, ...(url ? { url } : {}) }));
+    const dependency = await installPinnedOpenspec(root, { run: runNpm });
+    if (dependency) lines.push(dependency);
+  }
   lines.push(...await install({ home, source: join(root, "skills", SKILL) }));
   lines.push(...await installOpenspecSkills({ home, root, ...(generate ? { generate } : {}) }));
   lines.push(await link(root));
@@ -96,8 +131,6 @@ export async function disableClaudeAttribution({ home = homedir() } = {}) {
 
 // Rationale: `npm link` is the portable way to put a command on the PATH on Windows, macOS and Linux alike.
 export async function linkCommand(root) {
-  const { execFile } = await import("node:child_process");
-  const { promisify } = await import("node:util");
-  await promisify(execFile)("npm", ["link", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], { cwd: root, shell: true, windowsHide: true });
+  await execute("npm", ["link", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], { cwd: root, shell: true, windowsHide: true });
   return `linked the delivery command -> ${root}`;
 }

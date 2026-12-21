@@ -27,6 +27,7 @@ const repairs: [string, string][] = [
   ["planning-artifacts-incomplete", "Restore the named required planning files, including .openspec.yaml, and run delivery check-body before publishing."],
   ["planning-artifacts-unpublished", "Stage the complete change directory, including hidden metadata, and rerun delivery check-body before pushing."],
   ["delivery-schema", "Use repository-local spec-driven planning with the required delivery artifacts and rerun delivery check-body."],
+  ["delivery-preset", "Remove preset links and selection from the named YAML file, use repository-local spec-driven planning, and rerun delivery check-body."],
   ["delivery-unexpected-openspec-path", "Remove unrelated OpenSpec paths from this PR or split deliveries, then rerun delivery check-body."],
   ["malformed-implementation-metadata", "Repair the delivery Automation JSON/fence and run delivery check-body before pushing again."],
   ["delivery-version", "Use the version-3 delivery association and rerun delivery check-body."],

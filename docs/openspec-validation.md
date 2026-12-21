@@ -36,6 +36,11 @@ stands in for its active change after the move and retains full archive-integrit
 Unrelated active plans inherited from the base do not count. Existing plain deliveries retain their association
 policy; adding an active plan without Automation is refused. Archive-path restrictions apply to OpenSpec change artifacts, not unrelated repository
 filenames such as `public/100%.png` or `docs/coverage-100%.md`. Repositories without OpenSpec retain plain body checking.
+Linked delivery requires repository-local, `spec-driven` planning. Trusted preflight and finalization reject a
+project's preset links (`presets` in `openspec/config.yaml` or `.yml`) and a change's `preset` selection before
+running OpenSpec on the snapshot. Otherwise even status could fetch a collection or read a machine-local folder.
+Keep the required planning files in the repository instead. This restriction does not change ordinary `delivery openspec`
+passthrough. Do not bind a dedicated store for a linked delivery.
 
 The local check and trusted promotion/finalization invoke the same strict pinned validator. A validator refusal
 includes its actionable output in `detail`, not merely `draft-openspec-operation`, and fails the delivery check
@@ -68,7 +73,9 @@ missing outcomes and unapplied prose that the legacy validator accepted. A valid
 scenarios, dropped existing scenarios, duplicate task numbers, missing checkboxes, orphaned requirements and
 unpaired renames already failed both; do not describe all those rules as newly introduced. This is a focused
 compatibility sample, not a complete validator release diff or a reason to maintain a second validation algorithm.
-The pinned tool remains authoritative as the pin advances.
+The pinned tool remains authoritative as the pin advances. The shared `actions/openspec` action defaults to
+`validate --all --strict --no-interactive`; that command checks repository-local `lifecycle` config as well as the
+specs and changes. Delivery's strict single-change check is not a substitute for that whole-project config check.
 
 ## How instructions reach other repositories
 
@@ -78,7 +85,22 @@ updates directly. Generated upstream skills are normalized to the delivery wrapp
 plus guidance revision**, allowing a wording fix to invalidate an unchanged-version cache. Explicit `delivery update`
 and hourly managed refresh refresh/link these skills; bootstrap and install also do so. Offline/generation failures
 are reported and preserve the previous generated skills. Existing real directories are deliberately not overwritten:
-the owner must reconcile those instead of assuming they updated. No global OpenSpec installation is upgraded.
+the owner must reconcile those instead of assuming they updated. No global OpenSpec installation is upgraded. Delivery's own `update` refreshes its managed checkout and generates
+skills with `init --scope project` in a temporary project; it does not run or parse upstream `openspec update`.
+The saved `skillsScope: project` is the upstream **Keep in this project** choice. It stays in the temporary
+project for delivery-generated skills. For a project that manages its own skills, commit that setting if the team
+wants to keep the skills in the repo. Upstream `delivery openspec update --dry-run --json` reports `asks` and may
+list `globalSkills` changes separately from project changes. Non-interactive upstream updates refuse to discard
+edited or unverifiable global files unless forced; delivery does not force that overwrite.
+
+After a pin bump, `delivery update` may leave the managed checkout's installed dependency at the old version.
+The CLI wrapper and skill generation use the new pin, but linked `delivery check-body` checks the installed tool
+and refuses with `draft-openspec-version` until it matches. Run `delivery install` to install the pinned dependency
+from the managed lockfile if it is missing or stale, then retry `delivery check-body`. Do not repair the mismatch
+by changing the global OpenSpec installation. For this upgrade, run `delivery update` before `delivery install`.
+If you run `delivery install` directly from the older managed CLI, that first call can update the checkout while
+still running the old installer. If preflight still reports `draft-openspec-version`, run `delivery install` once
+more so the updated installer can repair the dependency.
 
 Shared workflow consumers tracking main receive tooling on their next forwarded event after merge; idle consumers
 wait. A pinned caller needs its reusable-workflow reference and matching tooling reference aligned separately.

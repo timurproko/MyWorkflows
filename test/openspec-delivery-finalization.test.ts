@@ -88,6 +88,17 @@ describe("in-branch OpenSpec delivery finalization", () => {
     expect(await readFile(join(root, "openspec/changes/archive/2026-09-15-example/tasks.md"), "utf8")).toContain("[x]");
   });
 
+  it("refuses project preset links before writing a synchronized archive", async () => {
+    const root = await fixture();
+    await rm(join(root, "openspec/config.yaml"));
+    await writeFile(join(root, "openspec/config.yml"), "schema: spec-driven\npresets: [{path: ../machine-local, use: [shared]}]\n");
+    await expect(prepareSinglePrDelivery({ root, change: "example", repository: "owner/repo", sourcePr: 42, body: body(),
+      specBaseSha: "a".repeat(40), date: "2026-09-15", write: true, toolRoot: resolve("node_modules/@fission-ai/openspec") }))
+      .rejects.toMatchObject({ archiveCode: "delivery-preset", archiveDetail: expect.stringContaining("openspec/config.yml") });
+    expect(await readdir(join(root, "openspec/changes/archive"))).toEqual([]);
+    expect(await readFile(join(root, "openspec/specs/example/spec.md"), "utf8")).toContain("existing behavior");
+  });
+
   it("prepares and writes one deterministic synchronized archive without remote mutation", async () => {
     const root = await fixture();
     const options = { root, change: "example", repository: "owner/repo", sourcePr: 42, body: body(), specBaseSha: "a".repeat(40),

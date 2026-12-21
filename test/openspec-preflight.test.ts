@@ -78,6 +78,17 @@ describe("pinned OpenSpec publication preflight", () => {
     expect(await readFile(join(root, "openspec/changes/example/tasks.md"), "utf8")).toContain("[ ]");
   }, 20_000);
 
+  it("refuses a preset-backed change with a named repair rather than a missing-artifact result", async () => {
+    const { root, checkLocal } = await fixture();
+    const metadata = "openspec/changes/example/.openspec.yaml";
+    await write(root, { [metadata]: "schema: spec-driven\npreset: shared\n" });
+    await expect(main(["--body-file", join(root, "body.md")], { checkLocal })).resolves.toMatchObject({
+      ok: false, reason: "draft-delivery-preset", detail: `Remove preset from ${metadata} and use repository-local spec-driven planning for delivery.`,
+    });
+    await write(root, { ...files(), "openspec/config.yaml": "schema: spec-driven\npresets: []\n" });
+    await expect(main(["--body-file", join(root, "body.md")], { checkLocal })).resolves.toMatchObject({ ok: true });
+  }, 20_000);
+
   it.each([".openspec.yaml", "proposal.md", "design.md", "tasks.md", "specs/example/spec.md"])("rejects missing %s before the first publication", async missing => {
     const { root, checkLocal } = await fixture();
     await rm(join(root, `openspec/changes/example/${missing}`));
