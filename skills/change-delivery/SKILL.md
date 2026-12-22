@@ -300,18 +300,19 @@ branch already exists on GitHub, and no PR does until step 6.
    `[x]` ticks may differ; any other difference waits for a new approval, and no PR is opened.
 2. Run `delivery check-body --body-file .artifacts/pr-body.md --final` and fix every refusal.
 3. Tick the last outcome in `.artifacts/pr-body.md`.
-4. `git pull`, then push the final implementation head.
+4. `git pull`, then push the final implementation head. A pull that moves the head returns you to step 1.
 5. Check that the pushed head is the one compared in step 1.
 6. Open one non-draft PR to the default branch with every outcome ticked, through the agent host's finished-PR
    route or `gh pr create --body-file .artifacts/pr-body.md`, then report it as in section 5.
 
-The draft-promotion text below describes the draft route only.
+Only the readiness and draft-waiting sentences below are draft-only; finalization, pulling before pushing again
+and repairing a red check apply to the finished PR too.
 
 On the draft route, tick the last outcome and report as soon as the work is pushed. CI and the review start together; do not
 wait for green CI before reporting or starting review. The bot keeps its existing behavior: it verifies the
 completed draft snapshot and marks ready, then commits `docs(openspec): finalize <change-id>`, which archives the
-change in the branch; it leaves the description as written. Agents never mark a pull request ready. Always `git pull` before
-pushing again; never revert a finalization commit, push fixes on top. While outcomes or OpenSpec tasks are
+change in the branch; it leaves the description as written. Agents never mark a pull request ready. On either route, always `git pull` before
+pushing again; never revert a finalization commit, push fixes on top. On a draft, while outcomes or OpenSpec tasks are
 open, the **Promote or finalize the delivery** check stays green with `PR stays draft: N of M outcomes are open`
 in its summary; that is waiting, not a failure. Missing required draft planning files also wait green with their paths,
 without promotion or writes, even if PR outcomes were prematurely checked. Finish and publish the complete plan; never
@@ -522,7 +523,7 @@ stop; a new attempt needs a new request.
 - A worktree an agent host created under recorded plan approval stays with that host: do not run `delivery finish`
   or `cleanup --apply` on it, and ignore any output advising to remove it while the task is active. The host
   removes it after the merge. When such a checkout sits among Delivery-owned ones, finish the Delivery-owned
-  tasks one by one with `delivery finish <worktree>` or `delivery cleanup --path <worktree>`, never a bulk
+  tasks one by one with `delivery finish <worktree>` or `delivery cleanup --apply --path <worktree>`, never a bulk
   `delivery cleanup --apply`, which can include the host's clean merged checkout.
 - Otherwise leave the worktree first, then from the primary checkout run `delivery finish <worktree>` for the
   one task that merged, naming it by path, by its folder under `.worktrees/` or by its branch. To sweep every

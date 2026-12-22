@@ -1,6 +1,6 @@
 # Opt-in recorded plan approval
 
-Status: approved on the MYWO-8 plan card; implemented in the pull request that adds this file.
+Status: approved by the maintainer before implementation; implemented in the pull request that adds this file.
 
 ## Problem and boundary
 

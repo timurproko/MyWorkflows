@@ -291,7 +291,7 @@ task works in a numbered slot that keeps its installed dependencies and build ou
 one worktree solution: when pooling is on, `delivery start` refuses while treehouse is missing or broken instead of
 falling back to `.worktrees/`, and refuses to continue a `.worktrees/` checkout, which is finished where it is.
 
-A task's checkout comes only from `delivery start`. Two things hold agents to that:
+A task's checkout comes only from `delivery start`, except one an agent host created under recorded plan approval. Two things hold agents to that:
 
 - **The report.** `delivery start`, `delivery cleanup` and `delivery bootstrap` name every worktree of the
   repository that is neither under `.worktrees/` nor a pool slot (and, on a pooled machine, every `.worktrees/`
