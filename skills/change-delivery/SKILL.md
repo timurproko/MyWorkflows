@@ -210,7 +210,7 @@ Prepare the body in a file using the format below. Stage the complete change dir
 (`git add -- openspec/changes/<change-id>`), then run `delivery check-body --body-file .artifacts/pr-body.md` from its
 task worktree. It supports untracked authoring, but refuses missing/ignored artifacts and partially staged plans.
 With the default `planning.review: "draft-pr"`, commit the plan, push, and open a **draft** PR to the default
-branch (`gh pr create --draft --body-file .artifacts/pr-body.md`). With `"recorded-approval"`, publish nothing yet.
+branch (`gh pr create --draft --body-file .artifacts/pr-body.md`). With `"recorded-approval"`, open no PR: the plan is approved in the agent host, then only the branch is pushed.
 Both use this body:
 
 ````markdown
@@ -261,12 +261,13 @@ Then hand off and **stop**. Implement only after the maintainer approves the pla
 implementation. One explicit instruction can do both for a plan already presented; ask only about a decision
 that is really missing. With accepted `planning.review: "recorded-approval"`, open no draft: present the checked
 plan in the agent host, whose recorded approval of that exact revision and the maintainer's answers is the gate
-before code. The builder starts from those approved files and answers.
+before code. Once approved, push the branch without a PR so GitHub keeps the plan for another agent to continue.
+The builder starts from those approved files and answers.
 
 ## 3. Implement, one outcome at a time
 
 Work one Implementation outcome at a time: write its code and tests, tick its `tasks.md` tasks, commit and push,
-then tick that outcome in the PR body (`[ ]` to `[x]`, nothing else) before starting the next one. Under recorded approval there is no PR yet: tick it in `.artifacts/pr-body.md`.
+then tick that outcome in the PR body (`[ ]` to `[x]`, nothing else) before starting the next one. Under recorded approval the branch is pushed after approval and after each outcome, but there is no PR yet: tick it in `.artifacts/pr-body.md`.
 
 - A tick means the code and tests are written. CI, broad test runs and manual validation never delay it; a later
   defect is fixed in a new commit. Never save ticks for handoff, and never tick unfinished work.
@@ -288,15 +289,23 @@ For all other PRs, before ticking the **last** outcome:
 2. Add `## Acceptance` before `## Automation`: one to ten plain bullets (not checkboxes) saying what now holds,
    specific to this change, each one line of 20 to 300 bytes with the same content rules as Implementation.
 3. Push the final implementation head; do not merge the base merely to satisfy an up-to-date requirement.
-   Under recorded approval nothing is published yet, so do step 5 first and this push is the branch's first.
 4. Check the final body and pinned OpenSpec validation: `delivery check-body --body-file .artifacts/pr-body.md --final`.
    Fix every refusal before the last tick; `delivery check-body --pr <number> --final` checks the remote PR head,
    not local unpublished edits.
-5. Under recorded approval, compare the plan files and the body's Proposal and Implementation with the approved
-   revision. Only `[ ]` to `[x]` ticks may differ; any other difference waits for a new approval, and nothing is
-   published. Then push the branch and open one non-draft PR to the default branch with every outcome ticked,
-   through the agent host's finished-PR route or `gh pr create --body-file .artifacts/pr-body.md`. Report that PR
-   as in section 5; the draft-promotion text below describes the draft route only.
+
+Under recorded approval, follow this order instead of steps 3 and 4. Each step finishes before the next; the
+branch already exists on GitHub, and no PR does until step 6.
+
+1. Compare the plan files and the body's Proposal and Implementation with the approved revision. Only `[ ]` to
+   `[x]` ticks may differ; any other difference waits for a new approval, and no PR is opened.
+2. Run `delivery check-body --body-file .artifacts/pr-body.md --final` and fix every refusal.
+3. Tick the last outcome in `.artifacts/pr-body.md`.
+4. `git pull`, then push the final implementation head.
+5. Check that the pushed head is the one compared in step 1.
+6. Open one non-draft PR to the default branch with every outcome ticked, through the agent host's finished-PR
+   route or `gh pr create --body-file .artifacts/pr-body.md`, then report it as in section 5.
+
+The draft-promotion text below describes the draft route only.
 
 On the draft route, tick the last outcome and report as soon as the work is pushed. CI and the review start together; do not
 wait for green CI before reporting or starting review. The bot keeps its existing behavior: it verifies the
@@ -512,7 +521,9 @@ stop; a new attempt needs a new request.
   attached until then; `a1 worktree detach` is only for switching tasks or an explicit request.
 - A worktree an agent host created under recorded plan approval stays with that host: do not run `delivery finish`
   or `cleanup --apply` on it, and ignore any output advising to remove it while the task is active. The host
-  removes it after the merge.
+  removes it after the merge. When such a checkout sits among Delivery-owned ones, finish the Delivery-owned
+  tasks one by one with `delivery finish <worktree>` or `delivery cleanup --path <worktree>`, never a bulk
+  `delivery cleanup --apply`, which can include the host's clean merged checkout.
 - Otherwise leave the worktree first, then from the primary checkout run `delivery finish <worktree>` for the
   one task that merged, naming it by path, by its folder under `.worktrees/` or by its branch. To sweep every
   merged task, run `delivery cleanup` to see what would be removed and `delivery cleanup --apply` to remove it.

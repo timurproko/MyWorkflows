@@ -15,9 +15,10 @@ No change to `templates/AGENTS.md`, workflows, hosted checks or the bot. The bot
 ## Skill rules under recorded approval
 
 - Section 1: a host-made worktree and branch are kept; no second worktree and no `delivery start`.
-- Section 2 (now "Plan before code"): the plan is checked as before but nothing is published; the host's recorded approval of that exact revision is the gate.
+- Section 2 (now "Plan before code"): the plan is checked as before and approved in the host; after approval only the branch is pushed (no PR), so GitHub keeps the plan.
 - Section 3: ticks go to `.artifacts/pr-body.md`; a scope change needs a re-approved revision.
-- Section 4, step 5: compare plan files and body with the approved revision (only ticks may differ), then open one non-draft PR with every outcome ticked.
+- Section 4, recorded order: compare plan files and body with the approved revision (only ticks may differ), run the final body check, tick the last outcome, pull and push, then open one non-draft PR with every outcome ticked.
+- Cleanup messages and section 7 leave a host-made worktree to its host and direct mixed checkouts to per-task finish.
 - Section 5: plan handoff, in either mode, stops for approval.
 
 ## Implementation outcomes (approval scope)

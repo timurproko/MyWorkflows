@@ -294,6 +294,7 @@ describe("repository policy schema and snapshots", () => {
     expect((await readAcceptedRepositoryRules({ cwd: localSkill })).policy).toMatchObject({ smallChanges: "separate", planning: { review: "draft-pr" } });
     git(local, "add", "--", ".delivery");
     git(local, "commit", "-m", "adopt");
+    expect((await readAcceptedRepositoryRules({ cwd: local })).policy).toMatchObject({ smallChanges: "separate", planning: { review: "draft-pr" } });
     git(local, "push", "origin", "trunk");
     const trusted = await readAcceptedRepositoryRules({ cwd: local });
     expect(trusted).toMatchObject({ policy: { smallChanges: "batch", planning: { review: "recorded-approval" } }, skills: [{ name: "local", path: ".delivery/skills/local/SKILL.md" }] });

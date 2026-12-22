@@ -14,7 +14,7 @@ See [live-folder commands, expiry and coordinator briefs](docs/delivery-live.md)
    later `## Acceptance`, and an `## Automation` block linking the OpenSpec change. A description Infinitary
    publishes as a story may carry these sections, escaped, after its own; see the skill's body rules.
    A repository that selects recorded plan approval skips the draft: the plan is approved in the agent host before
-   code, and the first pull request is the finished one.
+   code, only the branch is pushed until the work is done, and the first pull request is the finished one.
 2. The agent ticks each Implementation checkbox as that outcome is written and pushed (under recorded plan
    approval, in the local body until the finished pull request is opened).
 3. On the draft route, when every checkbox is ticked and the body is valid, the delivery bot marks the PR ready for
