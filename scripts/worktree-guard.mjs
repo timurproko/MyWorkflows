@@ -48,8 +48,8 @@ export function formatMisplaced(misplaced) {
   const stray = misplaced.filter(entry => !entry.legacy), legacy = misplaced.filter(entry => entry.legacy);
   return [
     ...(stray.length ? [
-      `${stray.length === 1 ? "A worktree is" : `${stray.length} worktrees are`} outside the managed places (.worktrees/ and the pool); a task's checkout comes only from \`delivery start\`:`,
-      ...stray.map(({ path, branch }) => `  ${slash(path)} (${branch ?? "no branch"}): commit what it holds, then \`git worktree remove "${slash(path)}"\`${branch ? ` and \`delivery start ${branch}\`` : ""}`),
+      `${stray.length === 1 ? "A worktree is" : `${stray.length} worktrees are`} outside the managed places (.worktrees/ and the pool); a task's checkout comes only from \`delivery start\`, except a checkout an agent host created under recorded plan approval, which stays with that host:`,
+      ...stray.map(({ path, branch }) => `  ${slash(path)} (${branch ?? "no branch"}): unless an agent host owns it, commit what it holds, then \`git worktree remove "${slash(path)}"\`${branch ? ` and \`delivery start ${branch}\`` : ""}`),
     ] : []),
     // Invariant: a legacy checkout is never moved into the pool; it is finished where it is.
     ...(legacy.length ? [

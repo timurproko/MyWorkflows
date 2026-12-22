@@ -13,8 +13,12 @@ See [live-folder commands, expiry and coordinator briefs](docs/delivery-live.md)
 1. An agent opens a **draft** pull request whose body has `## Proposal`, `## Implementation` (checkboxes),
    later `## Acceptance`, and an `## Automation` block linking the OpenSpec change. A description Infinitary
    publishes as a story may carry these sections, escaped, after its own; see the skill's body rules.
-2. The agent ticks each Implementation checkbox as that outcome is written and pushed.
-3. When every checkbox is ticked and the body is valid, the delivery bot marks the PR ready for review.
+   A repository that selects recorded plan approval skips the draft: the plan is approved in the agent host before
+   code, only the branch is pushed until the work is done, and the first pull request is the finished one.
+2. The agent ticks each Implementation checkbox as that outcome is written and pushed (under recorded plan
+   approval, in the local body until the finished pull request is opened).
+3. On the draft route, when every checkbox is ticked and the body is valid, the delivery bot marks the PR ready for
+   review; a finished non-draft pull request is finalized as it is.
 4. The bot finalizes the linked OpenSpec change in the PR branch (sync specs, archive with an acceptance record).
    The branch is the record: the bot never edits the PR description.
 5. The agent reports as soon as the work is pushed; CI and the review start together. Approved is code-review
@@ -287,7 +291,7 @@ task works in a numbered slot that keeps its installed dependencies and build ou
 one worktree solution: when pooling is on, `delivery start` refuses while treehouse is missing or broken instead of
 falling back to `.worktrees/`, and refuses to continue a `.worktrees/` checkout, which is finished where it is.
 
-A task's checkout comes only from `delivery start`. Two things hold agents to that:
+A task's checkout comes only from `delivery start`, except one an agent host created under recorded plan approval. Two things hold agents to that:
 
 - **The report.** `delivery start`, `delivery cleanup` and `delivery bootstrap` name every worktree of the
   repository that is neither under `.worktrees/` nor a pool slot (and, on a pooled machine, every `.worktrees/`

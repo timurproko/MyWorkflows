@@ -20,11 +20,12 @@ never changes it automatically.
 | `version` | Number `1`, required when a manifest is present | No manifest uses shared defaults |
 | `live.agentCommits` | JSON boolean | `false` |
 | `live.defaultFolders` | Array of repository-relative templates ending in `/{app}` | `[]` |
+| `planning.review` | `"draft-pr"` or `"recorded-approval"` | `"draft-pr"` |
 | `smallChanges` | `"separate"` or `"batch"` | `"separate"` |
 | `skills` | Array of lowercase, hyphen-separated slugs | `[]` |
 
-- The only top-level keys are `version`, `live`, `smallChanges`, and `skills`. `live`, if present, is an object
-  with only `agentCommits` and `defaultFolders`. Unknown and duplicate keys, unknown versions, wrong types, `null`,
+- The only top-level keys are `version`, `live`, `planning`, `smallChanges`, and `skills`. `live`, if present, is an object
+  with only `agentCommits` and `defaultFolders`; `planning`, if present, is an object with only `review`. Unknown and duplicate keys, unknown versions, wrong types, `null`,
   invalid UTF-8, and JSON beyond 16 KiB are rejected. There are no free-text or arbitrary override fields.
 - Both arrays are limited to eight distinct entries (case-insensitive). A folder template has one to seven literal
   segments before the final `{app}`. Segments (including the selected app) start with a letter or digit and use at
@@ -80,6 +81,11 @@ the old check. No protection settings are changed.
   `matched` folder under an accepted template. Use the normal eight-hour receipt and check status before touching files;
   the resolver itself grants no standing marker and writes nothing. With no unique match or on an explicit normal-delivery
   instruction, do not infer a live scope. A marker alone never grants authorization.
+- **Plan review:** with `planning.review: "recorded-approval"`, a plan that would open as a draft PR is checked the
+  same way and approved, at its exact revision, in the agent host that records approval (such as Infinitary). The
+  first PR is the finished one, carrying plan, code, tests and story. The default `"draft-pr"` keeps the draft-first
+  plan. Hosted checks do not see the approval; the host's record is the evidence. A small-change batch still needs a
+  draft, so a repository whose agents cannot open one selects `separate`.
 - **Small changes:** with `smallChanges: "batch"`, use one draft PR into the default branch on
   `chore/small-batch-<YYYYMMDD>-<n>` (UTC, positive sequence), titled `chore(delivery): batch small changes (<YYYYMMDD>-<n>)`.
   Use a single managed worktree/author at a time; each independent plan-free item gets one commit and one real checklist
@@ -100,8 +106,9 @@ workflow ref and matching `tools_ref`. Confirm [Allow auto-merge is off](#requir
 consumer's caller update on its default branch **before** adopting repo policy: update `.github/workflows/delivery.yml`
 from `templates/delivery-caller.yml` (or add `auto_merge_enabled` and `auto_merge_disabled` to its existing
 `pull_request_target.types`). Without those events, a previously green check is not woken by arming. There are no
-added permissions, protection changes or new check names. Refresh managed instructions through `delivery instructions --apply`
-and review the exact template diff. Consumers without a manifest retain their normal policy; none are edited automatically.
+added permissions, protection changes or new check names. For first-time setup, refresh managed instructions through
+`delivery instructions --apply` and review the exact template diff; enabling `planning.review` on an adopted
+repository changes no managed file and needs no refresh. Consumers without a manifest retain their normal policy; none are edited automatically.
 
 These are the contents for **separate follow-up PRs**. They are examples, not defaults built into MyWorkflows.
 
@@ -111,7 +118,8 @@ These are the contents for **separate follow-up PRs**. They are examples, not de
 {
   "version": 1,
   "live": { "agentCommits": true },
-  "smallChanges": "batch"
+  "planning": { "review": "recorded-approval" },
+  "smallChanges": "separate"
 }
 ```
 
@@ -129,4 +137,5 @@ These are the contents for **separate follow-up PRs**. They are examples, not de
 ```
 
 Only the private workspace defaults app work under `projects/apps/<app>` to live. Both opt into own-file live
-commits and small-change batches. Remove or omit the corresponding policy keys to keep any shared default.
+commits. Core selects recorded plan approval and separate small changes; the private workspace keeps draft plans and
+small-change batches. Remove or omit the corresponding policy keys to keep any shared default.

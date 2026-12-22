@@ -172,7 +172,7 @@ async function annotateMisplaced(report, { cwd, git, pool, mode }) {
     const item = report.items.find(candidate => candidate.kind === "worktree" && candidate.path && samePath(candidate.path, slash(entry.path)));
     const violation = entry.legacy ? "legacy-checkout" : "misplaced";
     const note = entry.legacy ? "a .worktrees/ checkout on a machine that uses pooled worktrees; finish it where it is"
-      : "outside .worktrees/ and the pool; commit what it holds, then `git worktree remove` it and `delivery start` again";
+      : "outside .worktrees/ and the pool; unless an agent host that records plan approval owns it, commit what it holds, then `git worktree remove` it and `delivery start` again";
     if (item) Object.assign(item, { violation, reason: `${item.reason}; ${note}` });
     else if (!report.scope.worktree) report.items.push(cleanupItem({ kind: "worktree", name: entry.branch, path: slash(entry.path), action: "keep", result: "kept", reasonCode: violation, reason: note, violation }));
   }
