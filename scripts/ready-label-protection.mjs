@@ -20,6 +20,24 @@ function classicChecks(rule, graphql = false) {
 }
 const failure = (source, error) => `${source}: ${formatApiError(error) || (error.status ? `HTTP ${error.status}` : "unavailable or malformed evidence")}`;
 
+/** Proves a branch has no protection when the REST rules API is refused by the plan (private repository
+ * without rulesets). Requires an unprotected named branch AND a complete inherited GraphQL ruleset
+ * listing that is genuinely empty. Any read failure or ambiguity is "not proven", never absence.
+ */
+export async function branchProtectionAbsent({ repository, branch, get, readApi }) {
+  try {
+    const prefix = `repos/${repository}`;
+    const current = await get(`${prefix}/branches/${encodeURIComponent(branch)}`);
+    const [owner, name] = repository.split("/");
+    const response = await readApi("POST", "graphql", { query: `query($owner:String!,$name:String!,$ref:String!){repository(owner:$owner,name:$name){ref(qualifiedName:$ref){branchProtectionRule{id}} rulesets(first:100,includeParents:true){nodes{id}pageInfo{hasNextPage}}}}`,
+      variables: { owner, name, ref: `refs/heads/${branch}` } });
+    const repo = response?.data?.repository;
+    return !response?.errors?.length && current.name === branch && current.protected === false
+      && Boolean(repo?.ref) && Object.hasOwn(repo.ref, "branchProtectionRule") && repo.ref.branchProtectionRule === null
+      && Array.isArray(repo.rulesets?.nodes) && repo.rulesets.nodes.length === 0 && repo.rulesets.pageInfo?.hasNextPage === false;
+  } catch { return false; /* Unknown remains unknown; no credential fallback. */ }
+}
+
 /** Actual effective requirements, not desired settings or settings-diagnostic uncertainty.
  * REST classic protection needs Administration; Ref reads can prove the same state
  * with the caller's existing read token. A successful fallback resolves only that read.
@@ -51,17 +69,8 @@ export async function readinessProtection({ repository, get, readApi }) {
     // Some private repositories cannot use the REST rules API at all. Absence
     // is still provable, but only with an unprotected named branch AND a complete
     // inherited GraphQL ruleset listing that is genuinely empty (not denied).
-    let absent = false;
-    if (!effectiveRead && [403, 404].includes(error.status)) try {
-      const current = await get(`${prefix}/branches/${branch}`);
-      const [owner, name] = repository.split("/");
-      const response = await readApi("POST", "graphql", { query: `query($owner:String!,$name:String!,$ref:String!){repository(owner:$owner,name:$name){ref(qualifiedName:$ref){branchProtectionRule{id}} rulesets(first:100,includeParents:true){nodes{id}pageInfo{hasNextPage}}}}`,
-        variables: { owner, name, ref: `refs/heads/${result.branch}` } });
-      const repo = response?.data?.repository;
-      absent = !response?.errors?.length && current.name === result.branch && current.protected === false
-        && repo?.ref && Object.hasOwn(repo.ref, "branchProtectionRule") && repo.ref.branchProtectionRule === null
-        && Array.isArray(repo.rulesets?.nodes) && repo.rulesets.nodes.length === 0 && repo.rulesets.pageInfo?.hasNextPage === false;
-    } catch { /* Unknown remains unknown; no credential fallback. */ }
+    const absent = !effectiveRead && [403, 404].includes(error.status)
+      && await branchProtectionAbsent({ repository, branch: result.branch, get, readApi });
     if (!absent) result.unknown.push(failure("effective protection", error));
   }
   try {

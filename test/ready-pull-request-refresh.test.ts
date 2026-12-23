@@ -367,6 +367,62 @@ describe("ready pull-request refresh reconciliation", () => {
     expect(github.updates.map(update => update.number)).toEqual([1]);
   });
 
+  // XR2-461: a private repository on a plan without rulesets refuses the rules read for every caller.
+  describe("plan refusal of the active rules read", () => {
+    const refusal = "Upgrade to GitHub Pro or make this repository public to enable this feature.";
+    const unprotected = { name: "develop", protected: false };
+    const emptyGraph = { data: { repository: { ref: { branchProtectionRule: null }, rulesets: { nodes: [], pageInfo: { hasNextPage: false } } } } };
+    function planRefused(overrides: { status?: number; branch?: unknown; graph?: unknown; branchFails?: boolean } = {}) {
+      const github = new FakeGitHub([{ number: 1, head: sha(1), behind: 1, mergeable: false }]);
+      const request: RefreshRequester = async (path, options) => {
+        if (path.includes("/rules/branches/")) throw Object.assign(new Error(refusal), { status: overrides.status ?? 403 });
+        if (path === `/repos/${repository}/branches/develop`) {
+          if (overrides.branchFails) throw Object.assign(new Error("denied"), { status: 403 });
+          return { status: 200, body: overrides.branch ?? unprotected };
+        }
+        if (path === "/graphql") return { status: 200, body: overrides.graph ?? emptyGraph };
+        return github.request(path, options);
+      };
+      return { github, request };
+    }
+
+    it.each([403, 404])("treats HTTP %s as non-strict when absence is proven and completes the pass", async status => {
+      const { github, request } = planRefused({ status });
+      expect(await refreshReadyPullRequests({ repository, request })).toMatchObject([{ number: 1, disposition: "updated" }]);
+      expect(github.updates.map(update => update.number)).toEqual([1]);
+    });
+
+    it("keeps a conflict-free behind head skipped on a non-strict repository", async () => {
+      const github = new FakeGitHub([{ number: 1, head: sha(1), behind: 1, mergeable: true }]);
+      const request: RefreshRequester = async (path, options) => {
+        if (path.includes("/rules/branches/")) throw Object.assign(new Error(refusal), { status: 403 });
+        if (path === `/repos/${repository}/branches/develop`) return { status: 200, body: unprotected };
+        if (path === "/graphql") return { status: 200, body: emptyGraph };
+        return github.request(path, options);
+      };
+      expect(await refreshReadyPullRequests({ repository, request })).toMatchObject([{ disposition: "skipped" }]);
+    });
+
+    it.each([
+      ["a protected branch", { branch: { name: "develop", protected: true } }],
+      ["a branch read failure", { branchFails: true }],
+      ["a classic rule", { graph: { data: { repository: { ref: { branchProtectionRule: { id: "R" } }, rulesets: { nodes: [], pageInfo: { hasNextPage: false } } } } } }],
+      ["a ruleset", { graph: { data: { repository: { ref: { branchProtectionRule: null }, rulesets: { nodes: [{ id: "S" }], pageInfo: { hasNextPage: false } } } } } }],
+      ["an incomplete ruleset listing", { graph: { data: { repository: { ref: { branchProtectionRule: null }, rulesets: { nodes: [], pageInfo: { hasNextPage: true } } } } } }],
+      ["a GraphQL error", { graph: { errors: [{ message: "denied" }], data: emptyGraph.data } }],
+    ])("keeps the original 403 when %s leaves absence unproven", async (_name, overrides) => {
+      const { github, request } = planRefused(overrides);
+      await expect(refreshReadyPullRequests({ repository, request })).rejects.toMatchObject({ status: 403, message: refusal });
+      expect(github.updates).toEqual([]);
+    });
+
+    it("never runs the proof for other statuses", async () => {
+      const { github, request } = planRefused({ status: 500 });
+      expect((await refreshReadyPullRequests({ repository, request }))[0]).toMatchObject({ disposition: "failed" });
+      expect(github.updates).toEqual([]);
+    });
+  });
+
   it.each(["listing", "pull read", "target read", "comparison", "active rules"])("still aborts a 403 on %s", async stage => {
     const github = new FakeGitHub([{ number: 1, head: sha(1), behind: 1 }, { number: 2, head: sha(2), behind: 1 }]);
     const request: RefreshRequester = async (path, options) => {
