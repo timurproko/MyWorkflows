@@ -129,13 +129,13 @@ jobs:
   diagnostics:
     name: Policy and default-branch health (advisory)
     # Read-only, independent and never a required check. Restricted caller tokens report unknown access.
+    # Rationale: default-branch health changes only when a pull request merges, so the job runs after each merge
+    # (plus manual and forwarded runs) rather than on every pull request event, which filled the shared runner queue.
     if: >-
       github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run'
-      || (github.event_name == 'pull_request_target'
-      && github.event.action != 'labeled' && github.event.action != 'unlabeled'
-      && github.event.pull_request.base.ref == github.event.repository.default_branch
-      && github.event.action != 'auto_merge_enabled' && github.event.action != 'auto_merge_disabled'
-      && (github.event.action != 'closed' || github.event.pull_request.merged == true))
+      || (github.event_name == 'pull_request_target' && github.event.action == 'closed'
+      && github.event.pull_request.merged == true
+      && github.event.pull_request.base.ref == github.event.repository.default_branch)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     continue-on-error: true

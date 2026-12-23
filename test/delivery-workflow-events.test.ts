@@ -71,9 +71,10 @@ describe("label-only delivery events", () => {
     }
   });
 
-  it.each(["opened", "synchronize", "reopened", "ready_for_review", "converted_to_draft", "edited"])("keeps PR promotion and the required gate running on %s", async action => {
+  it.each(["opened", "synchronize", "reopened", "ready_for_review", "converted_to_draft", "edited"])("keeps PR promotion and the required gate running on %s, without the advisory health job", async action => {
     const workflow = await load(sharedPath);
-    for (const name of ["finalize", "check", "diagnostics"]) expect(enabled(job(workflow, name), action), name).toBe(true);
+    for (const name of ["finalize", "check"]) expect(enabled(job(workflow, name), action), name).toBe(true);
+    expect(enabled(job(workflow, "diagnostics"), action), "diagnostics").toBe(false);
   });
 
   it.each(["auto_merge_enabled", "auto_merge_disabled"])("replaces the required check on the same head after %s, without running any writers", async action => {
@@ -127,6 +128,9 @@ describe("label-only delivery events", () => {
     expect(section).not.toMatch(/app_private_key|permission-.*: write|actions: write|needs:/);
     for (const name of ["finalize", "check", "refresh"]) expect(job(workflow, name)).not.toMatch(/needs:.*diagnostics/);
     expect(enabled(section, "closed")).toBe(false);
+    expect(enabled(section, "closed", "pull_request_target", { event: {
+      action: "closed", repository: { default_branch: "main" }, pull_request: { state: "closed", merged: true, base: { ref: "main" } },
+    } })).toBe(true);
     expect(enabled(section, "", "workflow_dispatch")).toBe(true);
     expect(enabled(section, "completed", "workflow_run")).toBe(true);
     expect(await load(".github/protection.json")).not.toContain("default-branch health");

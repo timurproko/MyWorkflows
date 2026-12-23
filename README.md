@@ -372,7 +372,8 @@ there is no mutation mode and `--apply` is rejected. No settings are automatical
 not older green commits, PR merge refs, advisory jobs or skipped gates. Its statuses are passing, failing, pending, missing
 and unknown; non-passing returns nonzero. Both diagnostics read the default-branch protection declaration or built-in defaults.
 The independent, non-required **Policy and default-branch health (advisory)** job publishes the same JSON in its summary and
-warnings on forwarded delivery events. It uses existing caller credentials without elevated grants: forbidden protection or
+warnings after each pull request merges to the default branch, on manual dispatch and on forwarded delivery events; it does not run on
+every pull request event. It uses existing caller credentials without elevated grants: forbidden protection or
 Actions reads remain visibly unknown. In particular a caller token without Actions read may not resolve health; the local
 signed-in diagnostic is the fallback for a person/agent, not a write credential. No caller permission is changed automatically.
 
