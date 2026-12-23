@@ -341,6 +341,15 @@ batch also waits for its explicit seal and valid Acceptance. No review-approval 
    Covered Approved becomes Ready when those conditions hold. Unresolved changes requested or explicit rework vetoes both until a later approval; active Review takes precedence and survives pushes. An initial Build is not a review request.
    A required rerun/failure drops Ready to Approved if still covered, otherwise Build. Required checks independently block merge.
 
+A repository that adopts the [shared CI planner](../../docs/ci-planner.md) tests only what a pull request reaches, so
+CI cost follows the change:
+
+- **Check a lane by hand, do not dispatch the full suite.** To confirm one lane (a platform, a single suite), run that
+  lane's check yourself or use the repository's manual lane workflow with its lane and files inputs. A full dispatch
+  is for the nightly and for a human's decision; an agent never dispatches one to see if it is green.
+- **A fix run is narrow on purpose.** After a failed run the next run repeats the failed tests, what the fix reaches
+  and the smoke set; the nightly full run catches the rest. Do not push empty commits or reruns to widen it.
+
 Reviewers inspect the exact pushed commit, run only relevant tests and state what was checked. Mark every
 finding **BLOCKING** or **FOLLOW-UP**. Only blocking findings cause another round; follow-ups are recorded for
 separate work, not bundled into this PR. The second review covers only the fix (delta review), not the entire

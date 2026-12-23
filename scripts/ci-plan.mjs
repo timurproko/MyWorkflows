@@ -1,0 +1,168 @@
+#!/usr/bin/env node
+// Gathers the facts a CI plan needs from the checkout and GitHub, runs the planner and writes the step outputs.
+//   node ci-plan.mjs [--config .delivery/ci.json]
+// Environment: GH_TOKEN, GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_WORKFLOW_REF,
+// GITHUB_OUTPUT, GITHUB_STEP_SUMMARY. The checkout must have full history.
+//
+// Every GitHub read that fails falls back to planning more tests, never fewer. Each fallback prints a ::warning:: and
+// the summary lists what was read, so a missing `actions: read` permission shows in the log instead of only in runner time.
+import { execFileSync } from "node:child_process";
+import { appendFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { normalizeConfig, planCi, planSummary, unarchivedChanges } from "./ci-plan-core.mjs";
+
+const sh = (cmd, args, options = {}) => execFileSync(cmd, args, { encoding: "utf8", maxBuffer: 256 << 20, stdio: ["ignore", "pipe", "pipe"], ...options });
+const lines = (text) => text.split(/\r?\n/).filter(Boolean);
+const realGh = (args) => sh("gh", args);
+const api = (gh, path) => JSON.parse(gh(["api", path]));
+const reason = (error) => String(error.stderr || error.message || error).trim().split(/\r?\n/)[0];
+
+function attempt(what, fallback, fn) {
+  try { return fn(); } catch (error) {
+    console.log(`::warning title=CI plan::${what} failed (${reason(error)}); planning without it`);
+    return fallback;
+  }
+}
+
+function readJsonFiles(dir, name) {
+  const found = [];
+  const walk = (d) => {
+    for (const entry of readdirSync(d, { withFileTypes: true })) {
+      const p = join(d, entry.name);
+      if (entry.isDirectory()) walk(p);
+      else if (entry.name === name) found.push(JSON.parse(readFileSync(p, "utf8")));
+    }
+  };
+  walk(dir);
+  return found;
+}
+
+// The documents named `name` in a run's artifacts matching `pattern`. A run that simply has no such artifact is normal
+// (null, quietly); any other failure, such as a token without `actions: read`, is reported by the caller's attempt.
+function artifactDocuments(gh, repo, runId, pattern, name) {
+  const dir = mkdtempSync(join(tmpdir(), "ci-plan-"));
+  try {
+    gh(["run", "download", String(runId), "-R", repo, "-p", pattern, "-D", dir]);
+  } catch (error) {
+    if (/no valid artifacts found/i.test(reason(error))) return null;
+    throw error;
+  }
+  return readJsonFiles(dir, name);
+}
+
+// The newest green night on the default branch that still has its footprint map.
+function nightlyFootprints(gh, repo, workflow, branch) {
+  const runs = attempt("listing the nightly runs", [], () => api(gh, `repos/${repo}/actions/workflows/${workflow}/runs?event=schedule&branch=${branch}&status=success&per_page=10`).workflow_runs);
+  for (const run of runs) {
+    const map = attempt(`reading the footprint map of run ${run.id}`, null, () => artifactDocuments(gh, repo, run.id, "ci-footprints", "ci-footprints.json")?.[0]);
+    if (map?.tests) return { map, runId: run.id };
+  }
+  return { map: null, runId: null };
+}
+
+function previousFailedRun({ gh, repo, workflow, number, currentRunId }) {
+  const runs = api(gh, `repos/${repo}/actions/workflows/${workflow}/runs?event=pull_request&status=completed&per_page=50`).workflow_runs
+    .filter((r) => r.id !== currentRunId && r.conclusion !== "cancelled" && r.pull_requests?.some((p) => p.number === number));
+  const previous = runs.sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
+  if (!previous || previous.conclusion !== "failure") return null;
+  const jobs = api(gh, `repos/${repo}/actions/runs/${previous.id}/jobs?filter=latest&per_page=100`).jobs;
+  // Each group's report names its job and group; a failed group that wrote none stays visible to the planner.
+  const reports = attempt(`reading the failed-tests reports of run ${previous.id}`, [], () => artifactDocuments(gh, repo, previous.id, "failed-tests*", "failed-tests.json") ?? []);
+  // The previous run's own plan tells a job it deliberately skipped from one that never ran.
+  const plan = attempt(`reading the plan of run ${previous.id}`, null, () => artifactDocuments(gh, repo, previous.id, "ci-plan", "ci-plan.json")?.[0] ?? null);
+  return {
+    failed: true,
+    runId: previous.id,
+    headSha: previous.head_sha,
+    jobs: jobs.map((j) => ({ name: j.name, conclusion: j.conclusion })),
+    reports: reports.map((d) => ({ job: d.job, group: d.group, files: d.files ?? [] })),
+    plan: plan && { mode: plan.mode, jobs: plan.jobs },
+  };
+}
+
+// The merged pull request whose head has the same tree as the pushed commit, and the plan mode of its green run:
+// "full" when any green run was full, else "reached"; null when there is none.
+function testedTree({ gh, repo, workflow, sha }) {
+  const pr = api(gh, `repos/${repo}/commits/${sha}/pulls`).find((p) => p.merge_commit_sha === sha && p.merged_at);
+  if (!pr) return null;
+  const tree = (commit) => api(gh, `repos/${repo}/commits/${commit}`).commit.tree.sha;
+  if (tree(pr.head.sha) !== tree(sha)) return null;
+  const runs = api(gh, `repos/${repo}/actions/workflows/${workflow}/runs?event=pull_request&head_sha=${pr.head.sha}&status=success&per_page=10`).workflow_runs;
+  const modes = runs.map((r) => attempt(`reading the plan of run ${r.id}`, null, () => artifactDocuments(gh, repo, r.id, "ci-plan", "ci-plan.json")?.[0]?.mode));
+  const mode = modes.includes("full") ? "full" : modes.includes("reached") ? "reached" : null;
+  return mode && { pr: pr.number, mode };
+}
+
+export function gather({ env, config, cwd, gh = realGh }) {
+  const repo = env.GITHUB_REPOSITORY;
+  const eventName = env.GITHUB_EVENT_NAME;
+  const event = env.GITHUB_EVENT_PATH ? JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8")) : {};
+  const workflow = basename((env.GITHUB_WORKFLOW_REF ?? "").split("@")[0]);
+  const repoFiles = lines(sh("git", ["ls-files"], { cwd }));
+  const git = (...args) => lines(sh("git", args, { cwd }));
+  const branch = event.repository?.default_branch ?? "main";
+  const reads = { previousRun: null, footprintRun: null, testedPullRequest: null };
+  const ctx = { eventName, repoFiles, changed: null, footprints: null, previous: null, draft: false, openspecUnarchived: false, push: null, reads };
+
+  if (eventName === "pull_request") {
+    const pr = event.pull_request;
+    ctx.draft = pr.draft === true;
+    ctx.changed = git("diff", "--name-only", "--no-renames", `${pr.base.sha}...${pr.head.sha}`);
+    // Only this pull request's own change holds it: a stray unarchived change on the default branch must not.
+    ctx.openspecUnarchived = unarchivedChanges(ctx.changed, config.openspecDir, (p) => existsSync(join(cwd, p))).length > 0;
+    if (!ctx.draft && !ctx.openspecUnarchived) {
+      ctx.previous = attempt("reading the previous run", null, () => previousFailedRun({ gh, repo, workflow, number: pr.number, currentRunId: Number(env.GITHUB_RUN_ID) }));
+      if (ctx.previous) {
+        reads.previousRun = ctx.previous.runId;
+        // An unreachable previous head (force push) leaves the fix diff unknown, so the pull request's own diff stands in.
+        ctx.previous.changedSince = attempt("diffing since the previous head", null, () => git("diff", "--name-only", "--no-renames", `${ctx.previous.headSha}..${pr.head.sha}`));
+      }
+    }
+  } else if (eventName === "push") {
+    const { before, after } = event;
+    ctx.changed = /^0+$/.test(before ?? "0") ? null : attempt("diffing the merge", null, () => git("diff", "--name-only", "--no-renames", `${before}..${after}`));
+    const tested = attempt("looking up the merged pull request's run", null, () => testedTree({ gh, repo, workflow, sha: after }));
+    ctx.push = { testedMode: tested?.mode ?? null };
+    reads.testedPullRequest = tested?.pr ?? null;
+  }
+  if (eventName === "pull_request" || eventName === "push") {
+    const { map, runId } = nightlyFootprints(gh, repo, workflow, branch);
+    ctx.footprints = map;
+    reads.footprintRun = runId;
+  }
+  return ctx;
+}
+
+export function readsSummary(reads) {
+  const show = (v) => (v === null ? "none" : v);
+  return `GitHub reads: previous failed run ${show(reads.previousRun)}, footprint map from run ${show(reads.footprintRun)}, tested-tree pull request ${show(reads.testedPullRequest)}.`;
+}
+
+function main() {
+  const argv = process.argv.slice(2);
+  const configPath = argv[argv.indexOf("--config") + 1] || ".delivery/ci.json";
+  const raw = JSON.parse(readFileSync(configPath, "utf8"));
+  const ctx = gather({ env: process.env, config: normalizeConfig(raw), cwd: process.cwd() });
+  const plan = planCi(raw, ctx);
+  const summary = `${planSummary(plan)}\n\n${readsSummary(ctx.reads)}`;
+  console.log(summary);
+  const document = { version: 1, mode: plan.mode, reason: plan.reason, jobs: plan.jobs };
+  writeFileSync("ci-plan.json", `${JSON.stringify(document, null, 2)}\n`);
+  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${summary}\n`);
+  if (process.env.GITHUB_OUTPUT) {
+    const states = Object.fromEntries(Object.entries(plan.jobs).map(([id, j]) => [id, j.state]));
+    appendFileSync(process.env.GITHUB_OUTPUT, [
+      `mode=${plan.mode}`,
+      `plan=${JSON.stringify({ mode: plan.mode, jobs: Object.fromEntries(Object.entries(states).map(([id, state]) => [id, { state }])) })}`,
+      `jobs=${JSON.stringify(states)}`,
+      `matrix=${JSON.stringify(plan.matrix)}`,
+      "",
+    ].join("\n"));
+  }
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  try { main(); } catch (error) { console.error(String(error.stderr || error.message || error)); process.exit(1); }
+}

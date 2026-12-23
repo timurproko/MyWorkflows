@@ -1,0 +1,27 @@
+name: CI footprints
+description: Merge the nightly's per-group footprint parts into ci-footprints.json and upload it as the ci-footprints artifact the planner reads.
+inputs:
+  retention-days:
+    description: Days the merged map is kept; the planner needs one from the newest green night
+    required: false
+    default: "30"
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: ci-footprints-part-*
+        path: ${{ runner.temp }}/ci-footprint-parts
+    - shell: bash
+      env:
+        PARTS: ${{ runner.temp }}/ci-footprint-parts
+      run: |
+        parts=$(find "$PARTS" -name ci-footprints.json)
+        [ -n "$parts" ] || { echo "::error::no footprint parts were uploaded"; exit 1; }
+        # Word splitting is intended: one path per part.
+        node "$GITHUB_ACTION_PATH/../../scripts/ci-record.mjs" merge ci-footprints.json $parts
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ci-footprints
+        path: ci-footprints.json
+        retention-days: ${{ inputs.retention-days }}

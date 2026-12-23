@@ -1,0 +1,59 @@
+name: CI record
+description: Run node --test for one planned group, write failed-tests.json and, at night, record per-test-file footprints.
+inputs:
+  args:
+    description: Arguments of node --test, such as the group's test files
+    required: true
+  job:
+    description: Planner job id, stored in failed-tests.json
+    required: true
+  group:
+    description: Matrix group number
+    required: false
+    default: "1"
+  footprints:
+    description: "true to record footprints (the nightly); the partial map is uploaded for the merge step"
+    required: false
+    default: "false"
+  browser-modules:
+    description: "JSON file mapping a test file to the module paths its browser page was served"
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - id: run
+      shell: bash
+      env:
+        CI_JOB: ${{ inputs.job }}
+        CI_GROUP: ${{ inputs.group }}
+        CI_ARGS: ${{ inputs.args }}
+        CI_FOOTPRINTS: ${{ inputs.footprints }}
+        CI_BROWSER: ${{ inputs.browser-modules }}
+      run: |
+        out="$RUNNER_TEMP/ci-record-$CI_JOB-$CI_GROUP"
+        mkdir -p "$out"
+        extra=()
+        [ "$CI_FOOTPRINTS" = "true" ] && extra+=(--footprints "$out/ci-footprints.json")
+        [ -n "$CI_BROWSER" ] && extra+=(--browser-modules "$CI_BROWSER")
+        echo "out=$out" >> "$GITHUB_OUTPUT"
+        # Word splitting is intended: the caller passes node --test arguments.
+        set +e
+        node "$GITHUB_ACTION_PATH/../../scripts/ci-record.mjs" run --failed "$out/failed-tests.json" "${extra[@]}" -- --test $CI_ARGS
+        echo "status=$?" >> "$GITHUB_OUTPUT"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: failed-tests-${{ inputs.job }}-${{ inputs.group }}
+        path: ${{ steps.run.outputs.out }}/failed-tests.json
+        retention-days: 14
+        if-no-files-found: ignore
+    - if: inputs.footprints == 'true'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ci-footprints-part-${{ inputs.job }}-${{ inputs.group }}
+        path: ${{ steps.run.outputs.out }}/ci-footprints.json
+        retention-days: 2
+        if-no-files-found: ignore
+    - if: steps.run.outputs.status != '0'
+      shell: bash
+      run: exit 1

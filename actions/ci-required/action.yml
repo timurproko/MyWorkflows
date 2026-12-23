@@ -1,0 +1,22 @@
+name: CI required
+description: Pass only when every planned job succeeded and every unplanned job was skipped; fail when the plan is missing.
+inputs:
+  plan:
+    description: The ci-plan action's plan output
+    required: true
+  needs:
+    description: toJSON(needs) of the calling job
+    required: true
+  ignore:
+    description: Jobs that are not planned but must succeed (the planning job itself)
+    required: false
+    default: plan
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        CI_PLAN: ${{ inputs.plan }}
+        CI_NEEDS: ${{ inputs.needs }}
+        CI_IGNORE: ${{ inputs.ignore }}
+      run: node "$GITHUB_ACTION_PATH/../../scripts/ci-required.mjs" --plan "$CI_PLAN" --needs "$CI_NEEDS" --ignore "$CI_IGNORE"

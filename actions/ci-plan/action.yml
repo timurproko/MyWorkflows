@@ -1,0 +1,39 @@
+name: CI plan
+description: Decide which CI jobs run and which test files each matrix group runs, from the caller's .delivery/ci.json.
+inputs:
+  config:
+    description: Path of the caller's CI configuration
+    required: false
+    default: .delivery/ci.json
+  token:
+    description: Token that reads Actions runs and artifacts of the calling repository
+    required: false
+    default: ${{ github.token }}
+outputs:
+  mode:
+    description: full, light, hold, fix, reached or skip
+    value: ${{ steps.plan.outputs.mode }}
+  plan:
+    description: "JSON { mode, jobs: { id: { state } } } for ci-required"
+    value: ${{ steps.plan.outputs.plan }}
+  jobs:
+    description: "JSON { id: run or skip }; read a job with fromJSON(...).id == 'run'"
+    value: ${{ steps.plan.outputs.jobs }}
+  matrix:
+    description: "JSON { id: { include: [{ job, group, groups, name, files }] } }; read a job's matrix with fromJSON(...).id"
+    value: ${{ steps.plan.outputs.matrix }}
+runs:
+  using: composite
+  steps:
+    - id: plan
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        CI_CONFIG: ${{ inputs.config }}
+      run: node "$GITHUB_ACTION_PATH/../../scripts/ci-plan.mjs" --config "$CI_CONFIG"
+    # The default-branch push reads this to learn whether a pull request's green run was a full one.
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ci-plan
+        path: ci-plan.json
+        retention-days: 14

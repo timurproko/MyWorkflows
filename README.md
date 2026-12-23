@@ -66,6 +66,12 @@ invalid credentials and denied reads remain failures. The App's permissions are 
 token is used. Consumers tracking the shared workflow and tooling at `main` receive this behavior without caller
 edits after merge.
 
+## Shared CI planner
+
+Repositories that opt in test only what a pull request reaches and everything at night: `actions/ci-plan`,
+`actions/ci-required`, `actions/ci-record`, `actions/ci-footprints` and the reusable `nightly-triage.yml`, configured by `.delivery/ci.json`.
+See [docs/ci-planner.md](docs/ci-planner.md).
+
 ## Adopting it in a repository
 
 1. Install the delivery bot (GitHub App) on the repository. Store its App id as the Actions variable `DELIVERY_BOT_APP_ID` and its private key as the secret `DELIVERY_BOT_PRIVATE_KEY`; every repository uses these two names.

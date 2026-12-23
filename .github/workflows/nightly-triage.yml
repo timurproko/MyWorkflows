@@ -1,0 +1,76 @@
+name: Nightly triage
+
+# Reusable. A caller runs it after its scheduled CI run on the default branch (workflow_run, completed) or by hand with a
+# run id. A failure opens, or comments on, one draft PR `fix/nightly-<date>` labelled `nightly-failure`; a green run is
+# noted on it. It never merges, marks ready or arms auto-merge. See docs/ci-planner.md.
+on:
+  workflow_call:
+    inputs:
+      run_id:
+        description: CI run id to triage
+        type: string
+        required: true
+      tools_ref:
+        description: Ref of timurproko/MyWorkflows whose scripts run; keep equal to the ref in the caller's uses line
+        type: string
+        default: main
+      runs_on:
+        description: Runner label; the bisect runs the repository's bisect_command there
+        type: string
+        default: ubuntu-24.04
+    secrets:
+      app_id:
+        required: true
+      app_private_key:
+        required: true
+
+permissions: {}
+
+jobs:
+  triage:
+    name: Triage
+    runs-on: ${{ inputs.runs_on }}
+    timeout-minutes: 70
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - name: Check out trusted triage tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: timurproko/MyWorkflows
+          ref: ${{ inputs.tools_ref }}
+          path: tools
+          persist-credentials: false
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.app_id }}
+          private-key: ${{ secrets.app_private_key }}
+      - name: Resolve the App's commit identity
+        id: author
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          SLUG: ${{ steps.app.outputs.app-slug }}
+        shell: bash
+        run: |
+          id=$(gh api "users/${SLUG}%5Bbot%5D" --jq .id)
+          echo "value=${SLUG}[bot] <${id}+${SLUG}[bot]@users.noreply.github.com>" >> "$GITHUB_OUTPUT"
+      - name: Check out a working copy as the App
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: work
+          fetch-depth: 0
+          token: ${{ steps.app.outputs.token }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_WORKFLOW_TOKEN: ${{ github.token }}
+          AUTHOR: ${{ steps.author.outputs.value }}
+          RUN_ID: ${{ inputs.run_id }}
+        shell: bash
+        run: node tools/scripts/nightly-triage.mjs --repo work --run "$RUN_ID" --author "$AUTHOR"
