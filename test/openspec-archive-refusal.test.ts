@@ -30,6 +30,24 @@ describe("Delivery refused GitHub reads", () => {
     expect(fetchImpl).toHaveBeenCalledOnce();
   });
 
+  // Intent: a check stopped by its own deadline must name the deadline, not GitHub, and send no read after it.
+  it.each(["headers", "body"])("names a read stalled in its %s at the deadline and sends no read after it", async stall => {
+    const stalled = (signal: AbortSignal) => new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+    // Real fetch rejects with the signal's reason, and errors a body still streaming when the signal aborts.
+    const fetchImpl = vi.fn(async (_url: string, { signal }: RequestInit) => stall === "headers" ? await stalled(signal!)
+      : new Response(new ReadableStream({ start: controller => { stalled(signal!).catch(reason => controller.error(reason)); } }), { status: 200 }));
+    const reader = createArchiveReader({ repository: "owner/repo", fetchImpl: fetchImpl as typeof fetch, deadline: Date.now() + 200 });
+    await expect(reader.get("/repos/owner/repo/git/trees/" + "e".repeat(40))).rejects.toMatchObject({ archiveCode: "archive-deadline" });
+    await expect(reader.get("/repos/owner/repo/pulls/439")).rejects.toMatchObject({ archiveCode: "archive-deadline" });
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+
+  it("still names a GitHub outage near the deadline as unavailable", async () => {
+    const reader = createArchiveReader({ repository: "owner/repo", deadline: Date.now() + 5_000,
+      fetchImpl: async () => { throw new TypeError("fetch failed"); } });
+    await expect(reader.get("/repos/owner/repo/pulls/439")).rejects.toMatchObject({ archiveCode: "github-unavailable" });
+  });
+
   it("drops unsafe headers and dynamic route content", async () => {
     const secret = "ghp_secret_token";
     const reader = createArchiveReader({ repository: "owner/repo", token: secret, fetchImpl: async () => new Response(secret, {
