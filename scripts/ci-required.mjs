@@ -1,0 +1,42 @@
+#!/usr/bin/env node
+// The one aggregate check a repository requires: it passes only when the plan says what ran and the jobs agree.
+//   node ci-required.mjs --plan '<plan json>' --needs '<toJSON(needs)>' [--ignore plan]
+import { appendFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+/** Returns { ok, problems }. `needs` is the `needs` context: { job: { result } }. */
+export function requiredVerdict({ plan, needs, ignore = ["plan"] }) {
+  const problems = [];
+  let parsed;
+  try { parsed = typeof plan === "string" ? JSON.parse(plan) : plan; } catch { parsed = null; }
+  if (!parsed || typeof parsed !== "object" || !parsed.jobs || typeof parsed.jobs !== "object") {
+    return { ok: false, problems: ["the plan is missing or unreadable"] };
+  }
+  let results;
+  try { results = typeof needs === "string" ? JSON.parse(needs) : needs; } catch { results = null; }
+  if (!results || typeof results !== "object") return { ok: false, problems: ["the jobs' results are missing"] };
+  for (const id of ignore) {
+    if (results[id]?.result !== "success") problems.push(`${id}: ${results[id]?.result ?? "absent"}, expected success`);
+  }
+  for (const [id, job] of Object.entries(parsed.jobs)) {
+    const result = results[id]?.result;
+    if (result === undefined) problems.push(`${id}: planned but not among the required jobs`);
+    else if (job.state === "run" && result !== "success") problems.push(`${id}: planned to run, result ${result}`);
+    else if (job.state !== "run" && result !== "skipped") problems.push(`${id}: not planned, result ${result}`);
+  }
+  for (const id of Object.keys(results)) {
+    if (!(id in parsed.jobs) && !ignore.includes(id)) problems.push(`${id}: not in the plan`);
+  }
+  return { ok: !problems.length, problems };
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  const argv = process.argv.slice(2);
+  const arg = (name) => { const i = argv.indexOf(`--${name}`); return i >= 0 ? argv[i + 1] : undefined; };
+  const ignore = (arg("ignore") ?? "plan").split(/[\s,]+/).filter(Boolean);
+  const { ok, problems } = requiredVerdict({ plan: arg("plan") ?? "", needs: arg("needs") ?? "", ignore });
+  const text = ok ? "CI required: every planned job succeeded and every unplanned job was skipped." : `CI required failed:\n- ${problems.join("\n- ")}`;
+  console.log(text);
+  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${text}\n`);
+  process.exit(ok ? 0 : 1);
+}

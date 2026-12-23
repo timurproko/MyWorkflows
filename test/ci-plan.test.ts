@@ -1,0 +1,216 @@
+// Intent: the approved shared CI planner (goal 1): pull requests test only what a change reaches, nights test everything,
+// within the job cap. Fixtures are real xrbuild pull-request file lists and its tracked files (test/fixtures/xrbuild-prs.json);
+// the footprint map and durations are typed by hand because the real map only exists after the first nightly.
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { balance, globToRegExp, matchesAny, planCi } from "../scripts/ci-plan-core.mjs";
+
+const fixture = JSON.parse(readFileSync(new URL("./fixtures/xrbuild-prs.json", import.meta.url), "utf8"));
+const CP = "packages/control-panel";
+const config = {
+  jobs: {
+    names: { inputs: ["packages/**", "tools/**"], light: true },
+    "control-panel": {
+      name: "Control panel tests",
+      inputs: [`${CP}/**`],
+      ignore: ["**/*.md"],
+      tests: [`${CP}/test/**/*.test.ts`],
+      smoke: [`${CP}/test/delivery-gates.test.ts`],
+    },
+    tools: { name: "Tool tests", inputs: ["tools/**"], tests: ["tools/**/*.test.mjs"] },
+  },
+  global_inputs: ["package.json", "pnpm-lock.yaml", ".github/**"],
+  durations: { [`${CP}/test/host-runner.test.ts`]: 240, [`${CP}/test/delivery-gates.test.ts`]: 120, [`${CP}/test/app-run-header.test.ts`]: 90, [`${CP}/test/design-tokens.test.ts`]: 60 },
+  max_test_jobs: { pull_request: 4, night: 6 },
+};
+const repoFiles: string[] = fixture.tree;
+const allCpTests = repoFiles.filter((f) => matchesAny(f, [`${CP}/test/**/*.test.ts`])).sort();
+
+const owners: Record<string, string[]> = {
+  [`${CP}/test/host-runner.test.ts`]: [`${CP}/src/host-runner.ts`],
+  [`${CP}/test/plugin-discovery-deadline.test.ts`]: [`${CP}/src/server.ts`],
+  [`${CP}/test/app-run-header.test.ts`]: [`${CP}/ui/app-run-header.js`, `${CP}/ui/apps/host-run.js`],
+  [`${CP}/test/delivery-gates.test.ts`]: [`${CP}/src/delivery-gates.ts`, `${CP}/src/delivery-scan.ts`],
+  [`${CP}/test/vendor-delivery-gates.test.ts`]: [`${CP}/src/delivery-gates.ts`],
+  [`${CP}/test/design-tokens.test.ts`]: [`${CP}/test/helpers/design-tokens.ts`],
+  "tools/pc-checks/pc-checks.test.mjs": ["tools/pc-checks/pc-checks.mjs"],
+};
+const footprints = {
+  tests: Object.fromEntries(repoFiles.filter((f) => matchesAny(f, [`${CP}/test/**/*.test.ts`, "tools/**/*.test.mjs"])).map((t) => [t, [t, ...(owners[t] ?? [])]])),
+};
+
+const pr = (n: number) => fixture.prs[n] as string[];
+const pull = (changed: string[], extra = {}) => ({ eventName: "pull_request", draft: false, openspecUnarchived: false, changed, repoFiles, footprints, previous: null, ...extra });
+const files = (plan: any, job: string) => plan.matrix[job].include.flatMap((g: any) => g.files).sort();
+const states = (plan: any) => Object.fromEntries(Object.entries(plan.jobs).map(([k, j]: any) => [k, j.state]));
+
+describe("reached mode on real pull requests", () => {
+  it("runs nothing for a docs-only pull request", () => {
+    const plan = planCi(config, pull(pr(403)));
+    expect(plan.mode).toBe("reached");
+    expect(states(plan)).toEqual({ names: "skip", "control-panel": "skip", tools: "skip" });
+    expect(plan.matrix).toEqual({});
+  });
+
+  it("runs the changed test and the smoke file when only a test changed", () => {
+    const plan = planCi(config, pull(pr(418)));
+    expect(plan.jobs.tools.state).toBe("skip");
+    expect(files(plan, "control-panel")).toEqual([`${CP}/test/delivery-gates.test.ts`, `${CP}/test/rendering-settings.test.ts`]);
+  });
+
+  it("runs the tests whose footprint meets changed sources, changed tests and smoke", () => {
+    const plan = planCi(config, pull(pr(436)));
+    expect(files(plan, "control-panel")).toEqual([
+      `${CP}/test/app-run-header.test.ts`, `${CP}/test/delivery-gates.test.ts`, `${CP}/test/host-runner.test.ts`, `${CP}/test/plugin-discovery-deadline.test.ts`,
+    ]);
+    expect(plan.jobs.names.state).toBe("run");
+  });
+
+  it("reaches a second test through a shared source file", () => {
+    const plan = planCi(config, pull(pr(401)));
+    expect(files(plan, "control-panel")).toEqual(expect.arrayContaining([`${CP}/test/vendor-delivery-gates.test.ts`, `${CP}/test/portable-verifier.test.ts`]));
+    expect(files(plan, "control-panel")).not.toContain(`${CP}/test/host-runner.test.ts`);
+  });
+
+  it("selects the tool job only for a tool change", () => {
+    const plan = planCi(config, pull(pr(419)));
+    expect(plan.jobs["control-panel"].state).toBe("skip");
+    expect(files(plan, "tools")).toEqual(["tools/pc-checks/pc-checks.test.mjs"]);
+  });
+
+  it("runs the job's full set when a changed source file has no recorded footprint", () => {
+    // The fixture file under test/ belongs to no test's footprint.
+    const plan = planCi(config, pull(pr(430)));
+    expect(plan.jobs["control-panel"].full).toBe(true);
+    expect(files(plan, "control-panel")).toEqual(allCpTests);
+  });
+
+  it("runs the full set when there is no footprint map", () => {
+    const plan = planCi(config, pull(pr(436), { footprints: null }));
+    expect(plan.jobs["control-panel"].full).toBe(true);
+  });
+
+  it("runs a test the nightly map has never seen", () => {
+    const without = { tests: Object.fromEntries(Object.entries(footprints.tests).filter(([t]) => !t.endsWith("design-tokens.test.ts"))) };
+    expect(files(planCi(config, pull(pr(436), { footprints: without })), "control-panel")).toContain(`${CP}/test/design-tokens.test.ts`);
+  });
+
+  it("runs everything when a global input changes", () => {
+    const plan = planCi(config, pull(["docs/debug.md", "pnpm-lock.yaml"]));
+    expect(plan.mode).toBe("full");
+    expect(plan.reason).toBe("a global input changed");
+    expect(files(plan, "control-panel")).toEqual(allCpTests);
+    expect(plan.jobs.tools.state).toBe("run");
+  });
+});
+
+describe("modes", () => {
+  it("tests everything on a schedule within the night cap", () => {
+    const plan = planCi(config, { eventName: "schedule", repoFiles, changed: null, footprints });
+    expect(plan.mode).toBe("full");
+    expect(files(plan, "control-panel")).toEqual(allCpTests);
+    expect(Object.values(plan.matrix).flatMap((m: any) => m.include).length).toBe(6);
+  });
+
+  it("tests everything on a dispatch", () => {
+    expect(planCi(config, { eventName: "workflow_dispatch", repoFiles }).mode).toBe("full");
+  });
+
+  it("runs only the light jobs on a draft", () => {
+    const plan = planCi(config, pull(pr(436), { draft: true }));
+    expect(plan.mode).toBe("light");
+    expect(states(plan)).toEqual({ names: "run", "control-panel": "skip", tools: "skip" });
+  });
+
+  it("holds a ready head whose OpenSpec change is unarchived", () => {
+    const plan = planCi(config, pull(pr(436), { openspecUnarchived: true }));
+    expect(plan.mode).toBe("hold");
+    expect(states(plan)).toEqual({ names: "skip", "control-panel": "skip", tools: "skip" });
+  });
+
+  describe("after a failed run", () => {
+    const previous = (over = {}) => ({ failed: true, runId: 91, failedJobs: ["Control panel tests 1/2"], failedFiles: [`${CP}/test/host-runner.test.ts`], changedSince: [`${CP}/src/delivery-scan.ts`], ...over });
+
+    it("reruns the failed tests, what the fix reaches and smoke, and skips a job that passed", () => {
+      const plan = planCi(config, pull(pr(436), { previous: previous() }));
+      expect(plan.mode).toBe("fix");
+      expect(files(plan, "control-panel")).toEqual([`${CP}/test/delivery-gates.test.ts`, `${CP}/test/host-runner.test.ts`]);
+      expect(plan.jobs.tools.state).toBe("skip");
+    });
+
+    it("with fix_scope failed-only does not add what the fix reaches", () => {
+      const plan = planCi({ ...config, fix_scope: "failed-only" }, pull(pr(436), { previous: previous({ changedSince: [`${CP}/ui/app-run-header.js`] }) }));
+      expect(files(plan, "control-panel")).toEqual([`${CP}/test/delivery-gates.test.ts`, `${CP}/test/host-runner.test.ts`]);
+    });
+
+    it("with failed-plus-reach adds the test the fix reaches", () => {
+      const plan = planCi(config, pull(pr(436), { previous: previous({ changedSince: [`${CP}/ui/app-run-header.js`] }) }));
+      expect(files(plan, "control-panel")).toContain(`${CP}/test/app-run-header.test.ts`);
+    });
+
+    it("runs everything when the fix touches a global input", () => {
+      const plan = planCi(config, pull(pr(436), { previous: previous({ changedSince: ["package.json"] }) }));
+      expect(files(plan, "control-panel")).toEqual(allCpTests);
+    });
+
+    it("runs a failed job's full set when it recorded no failed test files", () => {
+      const plan = planCi(config, pull(pr(436), { previous: previous({ failedFiles: [] }) }));
+      expect(plan.jobs["control-panel"].full).toBe(true);
+    });
+
+    it("reruns a failed plain job", () => {
+      const plan = planCi(config, pull(pr(436), { previous: previous({ failedJobs: ["names"], failedFiles: [], changedSince: [] }) }));
+      expect(plan.jobs.names.state).toBe("run");
+    });
+  });
+
+  describe("push to the default branch", () => {
+    const push = (over = {}) => ({ eventName: "push", repoFiles, footprints, changed: pr(419), push: { testedTree: false }, ...over });
+    it("runs what the merge reaches by default", () => {
+      const plan = planCi(config, push());
+      expect(plan.mode).toBe("reached");
+      expect(files(plan, "tools")).toEqual(["tools/pc-checks/pc-checks.test.mjs"]);
+    });
+    it("is skipped when the pull request's green full run tested the same tree", () => {
+      const plan = planCi(config, push({ push: { testedTree: true } }));
+      expect(plan.mode).toBe("skip");
+      expect(states(plan)).toEqual({ names: "skip", "control-panel": "skip", tools: "skip" });
+    });
+    it("runs everything when main_push is full or the diff is unknown", () => {
+      expect(planCi({ ...config, main_push: "full" }, push()).mode).toBe("full");
+      expect(planCi(config, push({ changed: null })).mode).toBe("full");
+    });
+  });
+});
+
+describe("groups", () => {
+  it("balances groups by duration", () => {
+    const groups = balance(["a", "b", "c", "d"], 2, { a: 100, b: 90, c: 60, d: 50 });
+    expect(groups.map((g) => g.seconds).sort()).toEqual([150, 150]);
+  });
+
+  it("uses a median duration for files without one", () => {
+    const groups = balance(["x", "y", "z"], 3, { x: 10, y: 10 });
+    expect(groups.map((g) => g.seconds)).toEqual([10, 10, 10]);
+  });
+
+  it("refuses a plan with more test jobs than the cap", () => {
+    expect(() => planCi({ ...config, max_test_jobs: { pull_request: 1, night: 1 } }, { eventName: "schedule", repoFiles })).toThrow(/max_test_jobs allows 1/);
+  });
+
+  it("gives the heavier job more groups within the cap", () => {
+    const plan = planCi(config, { eventName: "schedule", repoFiles, footprints });
+    expect(plan.matrix["control-panel"].include.length).toBeGreaterThan(plan.matrix.tools.include.length);
+  });
+});
+
+describe("globs", () => {
+  it("keeps * inside a folder and lets ** cross folders", () => {
+    expect(globToRegExp("a/*.ts").test("a/b.ts")).toBe(true);
+    expect(globToRegExp("a/*.ts").test("a/b/c.ts")).toBe(false);
+    expect(globToRegExp("a/**/*.ts").test("a/b/c.ts")).toBe(true);
+    expect(globToRegExp("a/**/*.ts").test("a/c.ts")).toBe(true);
+    expect(globToRegExp("*.{md,txt}").test("x.txt")).toBe(true);
+    expect(globToRegExp("*.{md,txt}").test("x.js")).toBe(false);
+  });
+});
