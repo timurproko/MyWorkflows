@@ -46,8 +46,13 @@ export async function classifySpecBase({ baseline, target, head, change, archive
 export async function replaySpecSnapshot({ candidate, target, specs, configurationPaths = [], body, implementation, repository, number, targetSha,
   toolRoot = resolve("node_modules/@fission-ai/openspec") }) {
   const root = await mkdtemp(join(tmpdir(), "delivery-spec-replay-"));
+  // Other changes' archives are never read by the replay, yet each costs one GitHub read; a mature repository holds
+  // thousands, enough to outlast the Delivery check's time limit. Every copy of this change stays, so an ambiguous
+  // archive is still refused.
+  const ownArchive = new RegExp(`^openspec/changes/archive/\\d{4}-\\d{2}-\\d{2}-${implementation.change.replaceAll("-", "\\-")}/`);
+  const replayed = path => !path.startsWith("openspec/changes/archive/") || ownArchive.test(path);
   try {
-    for (const path of candidate.entries.keys()) {
+    for (const path of [...candidate.entries.keys()].filter(replayed)) {
       const bytes = await candidate.blob(path);
       await mkdir(join(root, path, ".."), { recursive: true });
       await writeFile(join(root, path), bytes);

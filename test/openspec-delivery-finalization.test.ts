@@ -9,6 +9,8 @@ import { placeholderPurpose, prepareSinglePrDelivery } from "../scripts/openspec
 import { buildSpecSkeleton } from "../node_modules/@fission-ai/openspec/dist/core/specs-apply.js";
 import { parseConditionalAcceptance } from "../scripts/openspec-delivery-policy.mjs";
 import { inspectVersion3DeliverySnapshot, validateVersion3Candidate } from "../scripts/openspec-archive-github.mjs";
+import { snapshotOpenSpec } from "../scripts/openspec-archive-staging.mjs";
+import { replaySpecSnapshot } from "../scripts/spec-base-impact.mjs";
 
 const roots: string[] = [];
 const requirement = (text: string) => `### Requirement: Example behavior\nThe system SHALL ${text}.\n\n#### Scenario: Example\n- **WHEN** an example is evaluated\n- **THEN** it SHALL ${text}\n`;
@@ -319,4 +321,37 @@ describe("in-branch OpenSpec delivery finalization", () => {
     expect(written).not.toHaveProperty("body");
     expect(await prepareSinglePrDelivery(options)).toMatchObject({ disposition: "already-finalized", changes: [] });
   }, 30_000);
+
+  // Intent: the Delivery check ran past its five-minute limit on a repository whose archive held over 1,600 files,
+  // because the spec-base replay fetched every archived change, one GitHub read per file, though it uses only its own.
+  it("replays an advanced spec base without reading other changes' archives", async () => {
+    const root = await fixture();
+    const earlier = "openspec/changes/archive/2026-08-01-introduce-example/";
+    const archived = {
+      [`${earlier}.openspec.yaml`]: "schema: spec-driven\ncreated: 2026-08-01\n",
+      [`${earlier}proposal.md`]: proposal.replace("Improve example behavior.", "Introduce the example behavior."),
+      [`${earlier}tasks.md`]: "## 1. Work\n\n- [x] 1.1 Introduce the example behavior.\n",
+      [`${earlier}specs/example/spec.md`]: `## ADDED Requirements\n\n${requirement("preserve existing behavior")}`,
+    };
+    for (const [path, value] of Object.entries(archived)) {
+      await mkdir(join(root, path, ".."), { recursive: true });
+      await writeFile(join(root, path), value);
+    }
+    const toolRoot = resolve("node_modules/@fission-ai/openspec");
+    const { implementation } = await prepareSinglePrDelivery({ root, change: "example", repository: "owner/repo", sourcePr: 42,
+      body: body(), specBaseSha: "a".repeat(40), date: "2026-09-15", write: true, toolRoot });
+    const head = await snapshotOpenSpec(await treeReader(root), "c".repeat(40));
+    const read: string[] = [];
+    const candidate = { entries: head.entries, blob: (path: string) => { read.push(path); return head.blob(path); } };
+    const specPath = "openspec/specs/example/spec.md";
+    const replay = (targetSpec: string) => replaySpecSnapshot({ candidate, specs: [specPath],
+      target: { entries: new Map(), blob: async (path: string) => path === specPath ? Buffer.from(targetSpec) : null },
+      body: body(), implementation, repository: "owner/repo", number: 42, targetSha: "b".repeat(40), toolRoot });
+
+    // The target's spec is still the one the head was finalized against, so replay reproduces the head's spec.
+    expect(await replay(spec(requirement("preserve existing behavior")))).toBe(true);
+    expect(await replay(spec(`${requirement("preserve existing behavior")}\n### Requirement: Other behavior\nThe system SHALL keep the other behavior.\n\n#### Scenario: Other\n- **WHEN** the other path runs\n- **THEN** it SHALL keep working\n`)))
+      .toBe(false);
+    expect(read.filter(path => path.startsWith(earlier))).toEqual([]);
+  }, 60_000);
 });
