@@ -8,7 +8,7 @@ import { appendFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, wri
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { normalizeConfig, planCi, planSummary } from "./ci-plan-core.mjs";
+import { normalizeConfig, planCi, planSummary, TESTED_MODES, unarchivedChanges } from "./ci-plan-core.mjs";
 
 const sh = (cmd, args, options = {}) => execFileSync(cmd, args, { encoding: "utf8", maxBuffer: 256 << 20, stdio: ["ignore", "pipe", "pipe"], ...options });
 const lines = (text) => text.split(/\r?\n/).filter(Boolean);
@@ -53,24 +53,25 @@ function previousFailedRun({ repo, workflow, number, currentRunId }) {
   const previous = runs.sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
   if (!previous || previous.conclusion !== "failure") return null;
   const jobs = api(`repos/${repo}/actions/runs/${previous.id}/jobs?filter=latest&per_page=100`).jobs;
-  const failedFiles = tryOr([], () => readJsonFiles(download(repo, previous.id, "failed-tests*"), "failed-tests.json").flatMap((d) => d.files));
+  // Each group's report says which job and group wrote it; a failed group that wrote none stays visible to the planner.
+  const reports = tryOr([], () => readJsonFiles(download(repo, previous.id, "failed-tests*"), "failed-tests.json"));
   return {
     failed: true,
     runId: previous.id,
     headSha: previous.head_sha,
-    failedJobs: jobs.filter((j) => j.conclusion === "failure").map((j) => j.name),
-    failedFiles,
+    jobs: jobs.map((j) => ({ name: j.name, conclusion: j.conclusion })),
+    reports: reports.map((d) => ({ job: d.job, group: d.group, files: d.files ?? [] })),
   };
 }
 
-// A merge whose pull request head already passed a full run on an identical tree needs no second run.
+// A merge whose pull request head already passed a reached or full run on an identical tree needs no second run.
 function testedTree({ repo, workflow, sha }) {
   const pr = api(`repos/${repo}/commits/${sha}/pulls`).find((p) => p.merge_commit_sha === sha && p.merged_at);
   if (!pr) return false;
   const tree = (commit) => api(`repos/${repo}/commits/${commit}`).commit.tree.sha;
   if (tree(pr.head.sha) !== tree(sha)) return false;
   const runs = api(`repos/${repo}/actions/workflows/${workflow}/runs?event=pull_request&head_sha=${pr.head.sha}&status=success&per_page=10`).workflow_runs;
-  return runs.some((r) => tryOr(false, () => readJsonFiles(download(repo, r.id, "ci-plan"), "ci-plan.json")[0]?.mode === "full"));
+  return runs.some((r) => tryOr(false, () => TESTED_MODES.includes(readJsonFiles(download(repo, r.id, "ci-plan"), "ci-plan.json")[0]?.mode)));
 }
 
 export function gather({ env, config, cwd }) {
@@ -88,10 +89,11 @@ export function gather({ env, config, cwd }) {
     const pr = event.pull_request;
     ctx.draft = pr.draft === true;
     ctx.changed = git("diff", "--name-only", "--no-renames", `${pr.base.sha}...${pr.head.sha}`);
-    const dir = join(cwd, config.openspecDir);
-    ctx.openspecUnarchived = existsSync(dir) && readdirSync(dir, { withFileTypes: true }).some((e) => e.isDirectory() && e.name !== "archive");
+    // Only this pull request's own change holds it: a stray unarchived change on the default branch must not.
+    ctx.openspecUnarchived = unarchivedChanges(ctx.changed, config.openspecDir, (p) => existsSync(join(cwd, p))).length > 0;
     if (!ctx.draft && !ctx.openspecUnarchived) {
-      ctx.previous = previousFailedRun({ repo, workflow, number: pr.number, currentRunId: Number(env.GITHUB_RUN_ID) });
+      // A failed lookup plans the whole pull request as reached, which tests more, never less.
+      ctx.previous = tryOr(null, () => previousFailedRun({ repo, workflow, number: pr.number, currentRunId: Number(env.GITHUB_RUN_ID) }));
       if (ctx.previous) {
         // An unreachable previous head (force push) leaves the fix diff unknown, so the pull request's own diff stands in.
         ctx.previous.changedSince = tryOr(null, () => git("diff", "--name-only", "--no-renames", `${ctx.previous.headSha}..${pr.head.sha}`));
@@ -109,9 +111,9 @@ export function gather({ env, config, cwd }) {
 function main() {
   const argv = process.argv.slice(2);
   const configPath = argv[argv.indexOf("--config") + 1] || ".delivery/ci.json";
-  const config = normalizeConfig(JSON.parse(readFileSync(configPath, "utf8")));
-  const ctx = gather({ env: process.env, config, cwd: process.cwd() });
-  const plan = planCi(JSON.parse(readFileSync(configPath, "utf8")), ctx);
+  const raw = JSON.parse(readFileSync(configPath, "utf8"));
+  const ctx = gather({ env: process.env, config: normalizeConfig(raw), cwd: process.cwd() });
+  const plan = planCi(raw, ctx);
   const summary = planSummary(plan);
   console.log(summary);
   const document = { version: 1, mode: plan.mode, reason: plan.reason, jobs: plan.jobs };

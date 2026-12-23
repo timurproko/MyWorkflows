@@ -1,5 +1,5 @@
-// Intent: goal (2): ci-required passes only when every planned job succeeded and every unplanned job was skipped, and
-// fails on a missing plan.
+// Guards ci-required: it passes only when every planned job succeeded and every unplanned job was skipped, and fails
+// on a missing plan.
 import { describe, expect, it } from "vitest";
 import { requiredVerdict } from "../scripts/ci-required.mjs";
 

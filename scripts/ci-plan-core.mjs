@@ -1,8 +1,6 @@
 // Shared CI test selection. Pure functions: the caller gathers git and GitHub facts (scripts/ci-plan.mjs) and this
 // module decides, per job, run or skip and which test files each matrix group runs. See docs/ci-planner.md.
 
-export const MODES = Object.freeze(["full", "light", "hold", "fix", "reached", "skip"]);
-
 // Rationale: no dependency and no node:path glob (still experimental on older runners); paths are repository-relative
 // with forward slashes, `*` stays inside one folder, `**` crosses folders, `{a,b}` alternates.
 export function globToRegExp(glob) {
@@ -73,6 +71,21 @@ export function normalizeConfig(raw) {
   return normalized;
 }
 
+/** Change folders under `dir` that the pull request's own diff adds or edits and that still exist at head. */
+export function unarchivedChanges(changed, dir, exists) {
+  const names = new Set();
+  const prefix = `${dir.replace(/\/+$/, "")}/`;
+  for (const f of changed) {
+    if (!f.startsWith(prefix)) continue;
+    const name = f.slice(prefix.length).split("/")[0];
+    if (name && name !== "archive" && exists(`${prefix}${name}`)) names.add(name);
+  }
+  return [...names];
+}
+
+// A pull request run with one of these plan modes tested the selection its merge would plan; fix, light and hold did not.
+export const TESTED_MODES = Object.freeze(["reached", "full"]);
+
 export function chooseMode(config, ctx) {
   const { eventName } = ctx;
   if (eventName === "schedule") return { mode: "full", reason: "scheduled run tests everything" };
@@ -102,25 +115,28 @@ function jobTests(job, repoFiles) {
 // What the changed files reach in one job: { relevant, full, files }. `relevant` means some changed file belongs to
 // the job; `full` means a changed source file has no recorded footprint owner, so only the whole set is safe.
 function reach(job, tests, changed, footprints) {
-  const inScope = changed.filter((f) => (matchesAny(f, job.inputs) || matchesAny(f, job.tests ?? [])) && !matchesAny(f, job.ignore));
+  const testSet = new Set(tests);
+  const owners = new Map();
+  if (footprints) {
+    for (const [test, sources] of Object.entries(footprints.tests)) {
+      if (!testSet.has(test)) continue;
+      for (const source of sources) {
+        if (!owners.has(source)) owners.set(source, []);
+        owners.get(source).push(test);
+      }
+    }
+  }
+  // A file a test is recorded loading belongs to the job even outside its input globs (a shared package, a helper elsewhere).
+  const inScope = changed.filter((f) => owners.has(f) || ((matchesAny(f, job.inputs) || matchesAny(f, job.tests ?? [])) && !matchesAny(f, job.ignore)));
   if (!inScope.length) return { relevant: false, full: false, files: new Set() };
   if (!job.tests) return { relevant: true, full: false, files: new Set() };
   if (!footprints) return { relevant: true, full: true, files: new Set(tests) };
-  const testSet = new Set(tests);
-  const owners = new Map();
-  for (const [test, sources] of Object.entries(footprints.tests)) {
-    if (!testSet.has(test)) continue;
-    for (const source of sources) {
-      if (!owners.has(source)) owners.set(source, []);
-      owners.get(source).push(test);
-    }
-  }
   const files = new Set();
   let full = false;
   for (const f of inScope) {
     if (testSet.has(f)) files.add(f);
-    else if (matchesAny(f, job.tests ?? [])) continue; // a deleted test file runs nothing
     else if (owners.has(f)) owners.get(f).forEach((t) => files.add(t));
+    else if (matchesAny(f, job.tests ?? [])) continue; // a deleted test file runs nothing
     else full = true;
   }
   // A test the nightly map has never seen has no footprint to compare, so it runs.
@@ -128,8 +144,25 @@ function reach(job, tests, changed, footprints) {
   return { relevant: true, full, files };
 }
 
-function failedJobNames(job, previous) {
-  return previous.failedJobs.some((n) => n === job.name || n.startsWith(`${job.name} `));
+// How the previous run treated a job. Only a success counts as passed: a job that was skipped, cancelled or never
+// reported (a failed plan or needs job, a draft's light-only run) is `unrun` and is planned from the whole pull request.
+// A failed matrix group's files come from the report it wrote; a failed group with none ran something unknown, so `full`.
+function previousOutcome(job, id, previous, tests) {
+  // A calling workflow prefixes job names with "<caller> / ".
+  const mine = previous.jobs
+    .map((j) => ({ ...j, leaf: j.name.split(" / ").at(-1) }))
+    .filter((j) => j.leaf === job.name || j.leaf.startsWith(`${job.name} `));
+  const outcome = { failed: false, unrun: !mine.length, full: false, files: new Set() };
+  for (const j of mine) {
+    if (j.conclusion === "success") continue;
+    if (j.conclusion !== "failure") { outcome.unrun = true; continue; }
+    outcome.failed = true;
+    const group = /(\d+)\/\d+$/.exec(j.leaf)?.[1];
+    const report = previous.reports.find((r) => r.job === id && (group === undefined || String(r.group) === group));
+    if (!report || !report.files.length) outcome.full = true;
+    else report.files.filter((f) => tests.includes(f)).forEach((f) => outcome.files.add(f));
+  }
+  return outcome;
 }
 
 const median = (xs) => {
@@ -174,8 +207,8 @@ function allocateGroups(selected, budget, durations) {
 
 /**
  * ctx: { eventName, draft, openspecUnarchived, changed (files since the base, or null), repoFiles (tracked at head),
- *        footprints ({ tests: { file: [sources] } } or null), previous ({ failed, runId, failedJobs, failedFiles,
- *        changedSince } or null), push ({ testedTree }) }
+ *        footprints ({ tests: { file: [sources] } } or null), previous ({ failed, runId, jobs: [{ name, conclusion }],
+ *        reports: [{ job, group, files }], changedSince } or null), push ({ testedTree }) }
  * Returns { mode, reason, jobs: { id: { state, reason, full, files } }, matrix: { id: { include: [...] } } }.
  */
 export function planCi(rawConfig, ctx) {
@@ -195,7 +228,7 @@ export function planCi(rawConfig, ctx) {
     const smoke = job.smoke.filter((f) => tests.includes(f));
     const skip = (why) => { jobs[id] = { state: "skip", reason: why, full: false, files: [] }; };
     const run = (why, files, full = false) => {
-      jobs[id] = { state: "run", reason: why, full, files: [...files].sort() };
+      jobs[id] = { state: "run", reason: why, full, files: [...new Set(files)].sort() };
       if (job.tests) selected[id] = jobs[id].files;
     };
 
@@ -212,28 +245,36 @@ export function planCi(rawConfig, ctx) {
     }
 
     // fix
-    const failedBefore = failedJobNames(job, ctx.previous);
+    const o = previousOutcome(job, id, ctx.previous, tests);
+    const sinceDiff = ctx.previous.changedSince ?? ctx.changed ?? [];
+    const wholeDiff = ctx.changed ?? [];
     if (!job.tests) {
-      const r = reach(job, tests, diff, ctx.footprints);
-      failedBefore || r.relevant ? run(failedBefore ? "failed in the previous run" : "reached by the fix", []) : skip("passed before and the fix does not reach it");
+      const bySince = reach(job, tests, sinceDiff, ctx.footprints).relevant;
+      const byWhole = o.unrun && reach(job, tests, wholeDiff, ctx.footprints).relevant;
+      if (o.failed) run("failed in the previous run", []);
+      else if (byWhole) run("did not finish in the previous run and the change reaches it", []);
+      else if (bySince) run("reached by the fix", []);
+      else skip("passed before and the fix does not reach it");
       continue;
     }
-    const files = new Set(smoke);
-    let full = false;
-    let why = "smoke";
-    if (failedBefore) {
-      const failed = ctx.previous.failedFiles.filter((f) => tests.includes(f));
-      if (failed.length) { failed.forEach((f) => files.add(f)); why = "failed tests"; } else { full = true; why = "failed without recorded test files"; }
-    }
-    if (config.fixScope === "failed-plus-reach") {
-      const r = reach(job, tests, diff, ctx.footprints);
+    const files = new Set(o.files);
+    let full = o.full;
+    let why = o.full ? "failed without recorded test files" : "failed tests";
+    if (o.unrun) {
+      const r = reach(job, tests, wholeDiff, ctx.footprints);
+      if (r.full || (r.relevant && touchesGlobal(config, wholeDiff))) full = true;
+      r.files.forEach((f) => files.add(f));
+      if (r.relevant && !o.failed) why = "did not finish in the previous run and the change reaches it";
+    } else if (config.fixScope === "failed-plus-reach") {
+      const r = reach(job, tests, sinceDiff, ctx.footprints);
       if (r.full) { full = true; why = "a changed source file has no recorded footprint"; }
       r.files.forEach((f) => files.add(f));
-      if (r.files.size && !failedBefore) why = "reached by the fix";
+      if (r.files.size && !o.failed) why = "reached by the fix";
     }
+    // Smoke rides along only with a job that runs anyway: a job that passed and is not reached stays skipped.
     if (full) run(why, tests, true);
-    else if (files.size) run(why, files);
-    else skip("nothing failed here and nothing to smoke-test");
+    else if (files.size) run(why, [...files, ...smoke]);
+    else skip("passed before and nothing reaches it");
   }
 
   const matrix = {};

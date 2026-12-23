@@ -344,8 +344,6 @@ batch also waits for its explicit seal and valid Acceptance. No review-approval 
 A repository that adopts the [shared CI planner](../../docs/ci-planner.md) tests only what a pull request reaches, so
 CI cost follows the change:
 
-- **One push per round.** Every push starts a run and cancels the last. Batch the CI failures and review findings into
-  one commit and push once; never push a fix per finding.
 - **Check a lane by hand, do not dispatch the full suite.** To confirm one lane (a platform, a single suite), run that
   lane's check yourself or use the repository's manual lane workflow with its lane and files inputs. A full dispatch
   is for the nightly and for a human's decision; an agent never dispatches one to see if it is green.

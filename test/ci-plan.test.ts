@@ -1,9 +1,9 @@
-// Intent: the approved shared CI planner (goal 1): pull requests test only what a change reaches, nights test everything,
-// within the job cap. Fixtures are real xrbuild pull-request file lists and its tracked files (test/fixtures/xrbuild-prs.json);
-// the footprint map and durations are typed by hand because the real map only exists after the first nightly.
+// Guards the shared CI planner: pull requests plan only what a change reaches, nights plan everything, within the job
+// cap. Fixtures are real xrbuild pull-request file lists and tracked files (test/fixtures/xrbuild-prs.json); the
+// footprint map and durations are typed by hand because a real map exists only after the first nightly.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { balance, globToRegExp, matchesAny, planCi } from "../scripts/ci-plan-core.mjs";
+import { balance, globToRegExp, matchesAny, planCi, unarchivedChanges } from "../scripts/ci-plan-core.mjs";
 
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/xrbuild-prs.json", import.meta.url), "utf8"));
 const CP = "packages/control-panel";
@@ -24,7 +24,8 @@ const config = {
   max_test_jobs: { pull_request: 4, night: 6 },
 };
 const repoFiles: string[] = fixture.tree;
-const allCpTests = repoFiles.filter((f) => matchesAny(f, [`${CP}/test/**/*.test.ts`])).sort();
+// Plain prefix and suffix checks, so a glob matcher that over-matches cannot change both sides alike.
+const allCpTests = repoFiles.filter((f) => f.startsWith(`${CP}/test/`) && f.endsWith(".test.ts")).sort();
 
 const owners: Record<string, string[]> = {
   [`${CP}/test/host-runner.test.ts`]: [`${CP}/src/host-runner.ts`],
@@ -95,6 +96,12 @@ describe("reached mode on real pull requests", () => {
     expect(files(planCi(config, pull(pr(436), { footprints: without })), "control-panel")).toContain(`${CP}/test/design-tokens.test.ts`);
   });
 
+  it("reaches a job through a changed file its tests load even outside the job's inputs", () => {
+    const shared = { tests: { ...footprints.tests, [`${CP}/test/host-runner.test.ts`]: [`${CP}/test/host-runner.test.ts`, "packages/shared/util.ts"] } };
+    const plan = planCi(config, pull(["packages/shared/util.ts"], { footprints: shared }));
+    expect(files(plan, "control-panel")).toEqual([`${CP}/test/delivery-gates.test.ts`, `${CP}/test/host-runner.test.ts`]);
+  });
+
   it("runs everything when a global input changes", () => {
     const plan = planCi(config, pull(["docs/debug.md", "pnpm-lock.yaml"]));
     expect(plan.mode).toBe("full");
@@ -129,38 +136,82 @@ describe("modes", () => {
   });
 
   describe("after a failed run", () => {
-    const previous = (over = {}) => ({ failed: true, runId: 91, failedJobs: ["Control panel tests 1/2"], failedFiles: [`${CP}/test/host-runner.test.ts`], changedSince: [`${CP}/src/delivery-scan.ts`], ...over });
+    const J = (name: string, conclusion: string) => ({ name, conclusion });
+    const passedJobs = [J("names", "success"), J("Control panel tests 1/2", "success"), J("Control panel tests 2/2", "success"), J("Tool tests 1/1", "success")];
+    const withJobs = (jobs: any[], over = {}) => ({ failed: true, runId: 91, jobs, reports: [], changedSince: [`${CP}/src/delivery-scan.ts`], ...over });
+    const cpFailed = (over = {}) => withJobs(
+      [J("names", "success"), J("Control panel tests 1/2", "failure"), J("Control panel tests 2/2", "success"), J("Tool tests 1/1", "success")],
+      { reports: [{ job: "control-panel", group: 1, files: [`${CP}/test/host-runner.test.ts`] }], ...over },
+    );
+    const wholeReach = [`${CP}/test/app-run-header.test.ts`, `${CP}/test/delivery-gates.test.ts`, `${CP}/test/host-runner.test.ts`, `${CP}/test/plugin-discovery-deadline.test.ts`];
 
     it("reruns the failed tests, what the fix reaches and smoke, and skips a job that passed", () => {
-      const plan = planCi(config, pull(pr(436), { previous: previous() }));
+      const plan = planCi(config, pull(pr(436), { previous: cpFailed() }));
       expect(plan.mode).toBe("fix");
       expect(files(plan, "control-panel")).toEqual([`${CP}/test/delivery-gates.test.ts`, `${CP}/test/host-runner.test.ts`]);
       expect(plan.jobs.tools.state).toBe("skip");
     });
 
     it("with fix_scope failed-only does not add what the fix reaches", () => {
-      const plan = planCi({ ...config, fix_scope: "failed-only" }, pull(pr(436), { previous: previous({ changedSince: [`${CP}/ui/app-run-header.js`] }) }));
+      const plan = planCi({ ...config, fix_scope: "failed-only" }, pull(pr(436), { previous: cpFailed({ changedSince: [`${CP}/ui/app-run-header.js`] }) }));
       expect(files(plan, "control-panel")).toEqual([`${CP}/test/delivery-gates.test.ts`, `${CP}/test/host-runner.test.ts`]);
     });
 
     it("with failed-plus-reach adds the test the fix reaches", () => {
-      const plan = planCi(config, pull(pr(436), { previous: previous({ changedSince: [`${CP}/ui/app-run-header.js`] }) }));
+      const plan = planCi(config, pull(pr(436), { previous: cpFailed({ changedSince: [`${CP}/ui/app-run-header.js`] }) }));
       expect(files(plan, "control-panel")).toContain(`${CP}/test/app-run-header.test.ts`);
     });
 
     it("runs everything when the fix touches a global input", () => {
-      const plan = planCi(config, pull(pr(436), { previous: previous({ changedSince: ["package.json"] }) }));
+      const plan = planCi(config, pull(pr(436), { previous: cpFailed({ changedSince: ["package.json"] }) }));
       expect(files(plan, "control-panel")).toEqual(allCpTests);
     });
 
-    it("runs a failed job's full set when it recorded no failed test files", () => {
-      const plan = planCi(config, pull(pr(436), { previous: previous({ failedFiles: [] }) }));
+    it("runs a failed group's job whole when the group wrote no failed test file", () => {
+      const plan = planCi(config, pull(pr(436), { previous: cpFailed({ reports: [] }) }));
       expect(plan.jobs["control-panel"].full).toBe(true);
     });
 
+    it("runs the job whole when one failed group reported and its sibling failed without a report", () => {
+      const jobs = [J("Control panel tests 1/2", "failure"), J("Control panel tests 2/2", "failure"), J("names", "success"), J("Tool tests 1/1", "success")];
+      const reports = [{ job: "control-panel", group: 1, files: [`${CP}/test/host-runner.test.ts`] }];
+      expect(planCi(config, pull(pr(436), { previous: withJobs(jobs, { reports }) })).jobs["control-panel"].full).toBe(true);
+    });
+
     it("reruns a failed plain job", () => {
-      const plan = planCi(config, pull(pr(436), { previous: previous({ failedJobs: ["names"], failedFiles: [], changedSince: [] }) }));
+      const plan = planCi(config, pull(pr(436), { previous: withJobs([...passedJobs.slice(1), J("names", "failure")], { changedSince: [] }) }));
       expect(plan.jobs.names.state).toBe("run");
+      expect(plan.jobs["control-panel"].state).toBe("skip");
+    });
+
+    it("plans a test job that never ran in the previous run from the whole pull request", () => {
+      // A draft's light-only run failed, then the pull request became ready: no test job ran at all.
+      const plan = planCi(config, pull(pr(436), { previous: withJobs([J("names", "failure")], { changedSince: [`${CP}/src/delivery-scan.ts`] }) }));
+      expect(files(plan, "control-panel")).toEqual(wholeReach);
+    });
+
+    it("plans jobs skipped behind a failed plan job from the whole pull request", () => {
+      const jobs = [J("plan", "failure"), J("names", "skipped"), J("Control panel tests 1/2", "skipped"), J("Tool tests 1/1", "skipped")];
+      expect(files(planCi(config, pull(pr(436), { previous: withJobs(jobs) })), "control-panel")).toEqual(wholeReach);
+    });
+
+    it("treats a cancelled group as not run, never as passed", () => {
+      const jobs = [J("names", "success"), J("Control panel tests 1/2", "cancelled"), J("Control panel tests 2/2", "success"), J("Tool tests 1/1", "failure")];
+      const plan = planCi(config, pull(pr(436), { previous: withJobs(jobs, { changedSince: [] }) }));
+      expect(files(plan, "control-panel")).toEqual(wholeReach);
+    });
+
+    it("finds jobs a calling workflow prefixed", () => {
+      const jobs = [J("ci / names", "success"), J("ci / Control panel tests 1/2", "failure"), J("ci / Control panel tests 2/2", "success"), J("ci / Tool tests 1/1", "success")];
+      const reports = [{ job: "control-panel", group: 1, files: [`${CP}/test/host-runner.test.ts`] }];
+      const plan = planCi(config, pull(pr(436), { previous: withJobs(jobs, { reports, changedSince: [] }) }));
+      expect(files(plan, "control-panel")).toEqual([`${CP}/test/delivery-gates.test.ts`, `${CP}/test/host-runner.test.ts`]);
+    });
+
+    it("leaves a job that passed and is not reached skipped even though it has smoke", () => {
+      const plan = planCi(config, pull(pr(419), { previous: withJobs([...passedJobs.slice(0, 3), J("Tool tests 1/1", "failure")], { reports: [{ job: "tools", group: 1, files: ["tools/pc-checks/pc-checks.test.mjs"] }], changedSince: ["tools/pc-checks/pc-checks.mjs"] }) }));
+      expect(plan.jobs["control-panel"].state).toBe("skip");
+      expect(files(plan, "tools")).toEqual(["tools/pc-checks/pc-checks.test.mjs"]);
     });
   });
 
@@ -201,6 +252,19 @@ describe("groups", () => {
   it("gives the heavier job more groups within the cap", () => {
     const plan = planCi(config, { eventName: "schedule", repoFiles, footprints });
     expect(plan.matrix["control-panel"].include.length).toBeGreaterThan(plan.matrix.tools.include.length);
+  });
+});
+
+describe("hold decision", () => {
+  const exists = (p: string) => !p.includes("gone");
+  it("holds for a change folder the pull request itself adds", () => {
+    expect(unarchivedChanges(["openspec/changes/add-eye-width/tasks.md", "docs/pc-checks.md"], "openspec/changes", exists)).toEqual(["add-eye-width"]);
+  });
+  it("does not hold for archived changes, as in a finalized pull request", () => {
+    expect(unarchivedChanges(pr(419), "openspec/changes", exists)).toEqual([]);
+  });
+  it("does not hold for a folder the pull request deleted", () => {
+    expect(unarchivedChanges(["openspec/changes/gone-change/tasks.md"], "openspec/changes", exists)).toEqual([]);
   });
 });
 

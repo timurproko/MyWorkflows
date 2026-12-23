@@ -1,5 +1,5 @@
-// Intent: goal (5): the reusable nightly triage ported from xrbuild, with the summary (failing test names, 40 log lines,
-// merges since the last green night) and the bounded git bisect.
+// Guards nightly triage: its summary (failing test names, 40 log lines, merges since the last green night) and the
+// bounded git bisect, which must reproduce the failure at both ends and keep credentials out of the tested code.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -108,11 +108,35 @@ describe("history and bisect on a real repository", () => {
     expect(git("rev-parse", "HEAD")).toBe(bad);
   });
 
+  it("does not name a commit when the failure is not reproduced at the failing commit", () => {
+    const [result] = bisectFiles({ repo, good, bad, files: ["check.mjs"], command: "exit 0" });
+    expect(result.result).toBe("not reproduced at the failing commit (flaky or already fixed)");
+  });
+
+  it("does not name a commit when the command also fails at the last green night", () => {
+    const [result] = bisectFiles({ repo, good, bad, files: ["check.mjs"], command: "exit 1" });
+    expect(result.result).toMatch(/^fails at the last green night too/);
+  });
+
+  it("keeps credentials out of the tested code's environment", () => {
+    process.env.GH_TOKEN = "app-token";
+    process.env.GH_WORKFLOW_TOKEN = "actions-token";
+    try {
+      // Passes at the good end and fails at the bad end only when no token is visible to the command.
+      const [result] = bisectFiles({ repo, good, bad, files: ["check.mjs"], command: 'test -z "$GH_TOKEN$GH_WORKFLOW_TOKEN" && node {file}' });
+      expect(result.result).toBe(`first bad commit ${culprit.slice(0, 7)} fix: break pairing (#2)`);
+    } finally {
+      delete process.env.GH_TOKEN;
+      delete process.env.GH_WORKFLOW_TOKEN;
+    }
+  });
+
   it("bisects at most five files and stops when the budget is used", () => {
     const files = ["a", "b", "c", "d", "e", "f"].map((n) => `${n}.mjs`);
     let clock = 0;
-    const results = bisectFiles({ repo, good, bad, files, command: "exit 0", now: () => (clock += 1_000_000) , budgetMs: 1_500_000 });
+    const results = bisectFiles({ repo, good, bad, files, command: "exit 0", now: () => (clock += 5000), budgetMs: 25_000 });
     expect(results).toHaveLength(5);
-    expect(results.slice(1).every((r: any) => r.result.startsWith("not bisected"))).toBe(true);
+    expect(results[0].result).not.toMatch(/^not bisected/);
+    expect(results.at(-1)?.result).toMatch(/^not bisected/);
   });
 });

@@ -1,5 +1,5 @@
-// Intent: goals (3) and (4): the recorder wraps a real `node --test` with NODE_V8_COVERAGE, writes per-test-file source
-// footprints merged into ci-footprints.json, and writes failed-tests.json for the failing test files.
+// Guards the recorder: it wraps a real `node --test` with NODE_V8_COVERAGE, writes per-test-file source footprints,
+// merges them into ci-footprints.json, and writes failed-tests.json for the failing test files.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -23,17 +23,21 @@ beforeAll(() => {
   write("src/text.js", "export const shout = (s) => s.toUpperCase();\n");
   write("src/unused.js", "export const never = 1;\n");
   write("test/math.test.js", 'import test from "node:test"; import assert from "node:assert"; import { add } from "../src/math.js";\ntest("adds", () => assert.equal(add(1, 2), 3));\n');
+  // A helper process loads a source file but is not a test: its coverage dump must not become a footprint entry.
+  write("test/helper.test.js", 'import test from "node:test"; import { execFileSync } from "node:child_process";\ntest("spawns a helper", () => { execFileSync(process.execPath, ["--input-type=module", "-e", "import(\'./src/unused.js\')"], { stdio: "ignore" }); });\n');
   write("test/text.test.js", 'import test from "node:test"; import assert from "node:assert"; import { shout } from "../src/text.js";\ntest("shouts", () => assert.equal(shout("a"), "B"));\n');
 });
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 describe("ci-record", () => {
   it("writes per-test-file footprints and the failing test file", () => {
-    const result = run(["run", "--footprints", "part.json", "--failed", "failed-tests.json", "--", "--test", "test/math.test.js", "test/text.test.js"]);
+    const result = run(["run", "--footprints", "part.json", "--failed", "failed-tests.json", "--", "--test", "test/math.test.js", "test/text.test.js", "test/helper.test.js"]);
     expect(result.status).toBe(1);
     const part = JSON.parse(readFileSync(join(root, "part.json"), "utf8"));
     expect(part.tests["test/math.test.js"]).toEqual(["src/math.js", "test/math.test.js"]);
     expect(part.tests["test/text.test.js"]).toEqual(["src/text.js", "test/text.test.js"]);
+    expect(Object.keys(part.tests).sort()).toEqual(["test/helper.test.js", "test/math.test.js", "test/text.test.js"]);
+    expect(part.tests["test/helper.test.js"]).toEqual(["test/helper.test.js"]);
     const failed = JSON.parse(readFileSync(join(root, "failed-tests.json"), "utf8"));
     expect(failed.files).toEqual(["test/text.test.js"]);
   });

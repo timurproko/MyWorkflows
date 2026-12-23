@@ -2,8 +2,8 @@
 // Nightly triage: after the scheduled CI run on the default branch, a failure opens one draft PR `fix/nightly-<date>`
 // (label `nightly-failure`) holding an OpenSpec change scaffold with the failure summary, linked to it; while that PR is
 // open, later failures and the next green run become comments on it. Never merges, marks ready or arms auto-merge.
-// Ported from the xrbuild repository's nightly triage; the summary names failing tests, 40 log lines, the merges since
-// the last green night and a bounded git bisect of the failing test files.
+// The summary names failing tests, 40 log lines, the merges since the last green night and a bounded git bisect of
+// the failing test files.
 //
 //   node nightly-triage.mjs --repo <checkout> --run <run-id> --author "<name> <email>" [--config .delivery/ci.json]
 //   (GH_TOKEN as the repo's GitHub App, GH_WORKFLOW_TOKEN with Actions read and Issues write, GITHUB_REPOSITORY)
@@ -140,28 +140,45 @@ export function mergesBetween({ repo, good, bad, git }) {
   return out ? out.split("\n") : [];
 }
 
+// The repository's test code runs in the bisect, so credentials never reach it.
+const SECRET_NAME = /TOKEN|SECRET|PASSWORD|PRIVATE_KEY|^GH_|CREDENTIAL/i;
+export function cleanEnvironment(env = process.env) {
+  return Object.fromEntries(Object.entries(env).filter(([name]) => !SECRET_NAME.test(name)));
+}
+
 /**
  * git bisect for up to five failing test files, sharing one time budget. `command` holds `{file}`, runs from the repo
- * root and exits non-zero on failure. Returns [{ file, result }], where result names the first bad commit or why none.
+ * root and exits non-zero on failure. The command must fail at `bad` and pass at `good` before git bisects, or a flaky
+ * or broken command would name an innocent commit. Returns [{ file, result }].
  */
-export function bisectFiles({ repo, good, bad, files, command, budgetMs = BISECT_BUDGET_MS, now = Date.now }) {
+export function bisectFiles({ repo, good, bad, files, command, budgetMs = BISECT_BUDGET_MS, now = Date.now, env = cleanEnvironment() }) {
   const deadline = now() + budgetMs;
   const results = [];
   const git = (...a) => spawnSync("git", ["-C", repo, ...a], { encoding: "utf8" });
-  const start = git("rev-parse", "--abbrev-ref", "HEAD");
-  const origin = start.stdout.trim() === "HEAD" ? git("rev-parse", "HEAD").stdout.trim() : start.stdout.trim();
+  const head = git("rev-parse", "--abbrev-ref", "HEAD").stdout.trim();
+  const origin = head === "HEAD" ? git("rev-parse", "HEAD").stdout.trim() : head;
+  const timedOut = (r) => r.error?.code === "ETIMEDOUT";
   for (const file of files.slice(0, MAX_BISECT_FILES)) {
-    const left = deadline - now();
-    if (left <= 0) { results.push({ file, result: "not bisected: the 40 minute budget was used" }); continue; }
+    const shell = ["sh", "-c", command.replaceAll("{file}", JSON.stringify(file))];
+    const at = (sha) => {
+      git("checkout", "--quiet", "--detach", sha);
+      return spawnSync(shell[0], shell.slice(1), { cwd: repo, env, encoding: "utf8", timeout: Math.max(deadline - now(), 1) });
+    };
+    const finish = (result) => results.push({ file, result });
+    if (deadline - now() <= 0) { finish("not bisected: the 40 minute budget was used"); continue; }
+    const atBad = at(bad);
+    if (timedOut(atBad)) { finish("stopped: the 40 minute budget ran out"); continue; }
+    if (atBad.status === 0) { finish("not reproduced at the failing commit (flaky or already fixed)"); continue; }
+    const atGood = at(good);
+    if (timedOut(atGood)) { finish("stopped: the 40 minute budget ran out"); continue; }
+    if (atGood.status !== 0) { finish("fails at the last green night too (the command may not work in this environment)"); continue; }
     git("bisect", "reset");
     git("bisect", "start", bad, good);
-    const stepper = spawnSync("git", ["-C", repo, "bisect", "run", "sh", "-c", command.replaceAll("{file}", JSON.stringify(file))], { encoding: "utf8", timeout: left });
+    const stepper = spawnSync("git", ["-C", repo, "bisect", "run", ...shell], { env, encoding: "utf8", timeout: Math.max(deadline - now(), 1) });
     const found = /([0-9a-f]{40}) is the first '?bad'? commit/.exec(stepper.stdout ?? "");
-    if (found) {
-      const subject = git("log", "-1", "--format=%h %s", found[1]).stdout.trim();
-      results.push({ file, result: `first bad commit ${subject}` });
-    } else if (stepper.error?.code === "ETIMEDOUT") results.push({ file, result: "stopped: the 40 minute budget ran out" });
-    else results.push({ file, result: "no single bad commit found (the failure may be flaky or environmental)" });
+    if (found) finish(`first bad commit ${git("log", "-1", "--format=%h %s", found[1]).stdout.trim()}`);
+    else if (timedOut(stepper)) finish("stopped: the 40 minute budget ran out");
+    else finish("no single bad commit found (the failure may be flaky or environmental)");
     git("bisect", "reset");
   }
   git("checkout", "--quiet", origin);
@@ -223,6 +240,11 @@ async function main(a) {
   });
   const git = (...g) => execFileSync("git", ["-C", a.repo, ...g], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 
+  // The App credential goes only to the fetch and push, as a one-command header: never into the checkout's git config,
+  // where the repository's test code could read it during the bisect.
+  const header = `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${process.env.GH_TOKEN}`).toString("base64")}`;
+  const gitAuth = (...g) => git("-c", `http.https://github.com/.extraheader=${header}`, ...g);
+
   const run = actionsApi(`repos/${repoName}/actions/runs/${a.run}`);
   const open = workflowApi(`repos/${repoName}/issues?state=open&labels=${NIGHTLY_LABEL}&per_page=10`).filter((i) => i.pull_request);
   const openPr = open[0] ?? null;
@@ -245,7 +267,7 @@ async function main(a) {
   let merges = [];
   const bisect = [];
   if (lastGreenSha) {
-    git("fetch", "--quiet", "origin", run.head_sha);
+    gitAuth("fetch", "--quiet", "origin", run.head_sha);
     merges = mergesBetween({ repo: a.repo, good: lastGreenSha, bad: run.head_sha });
     const config = fs.existsSync(path.join(a.repo, a.config ?? ".delivery/ci.json")) ? JSON.parse(readFileSync(path.join(a.repo, a.config ?? ".delivery/ci.json"), "utf8")) : {};
     const files = failedTestFiles(repoName, run.id, process.env.GH_WORKFLOW_TOKEN);
@@ -273,7 +295,7 @@ async function main(a) {
   if (!m) throw new Error('author must be "Name <email>"');
   git("add", "-A", "--", `openspec/changes/${change}`);
   git("-c", `user.name=${m[1]}`, "-c", `user.email=${m[2]}`, "commit", "--quiet", "--no-verify", "-m", `docs(openspec): scaffold ${change}`);
-  git("push", "--quiet", "--force-with-lease", "origin", `HEAD:refs/heads/${branch}`);
+  gitAuth("push", "--quiet", "--force-with-lease", "origin", `HEAD:refs/heads/${branch}`);
   const pr = api(`repos/${repoName}/pulls`, "POST", {
     title: `fix(ci): nightly failure ${date}`, head: branch, base, draft: true,
     body: prBody({ change, date, runUrl: run.html_url, sha: run.head_sha, jobs: detailed }),
