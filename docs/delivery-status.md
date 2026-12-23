@@ -72,6 +72,11 @@ re-reads before returning either success or refusal:
 - Unknown/malformed replacement identity remains red. A still-current ready head without valid finalization remains
   red after bounded settling. Missing immutable archive files, invalid digests, scope/association violations and
   strict-validation errors are never waved through as races.
+- The check has its own deadline: its GitHub reads stop 3.5 minutes after the step starts, inside the job's
+  five-minute limit, so slow reads end in a red `archive-deadline` verdict instead of a silent job cancellation.
+  Its detail names the elapsed time, the number of GitHub reads and the busiest routes. Settling starts no retry
+  whose wait would end past the deadline; it keeps the last verdict. While it works, the step log prints a start
+  line, a progress line with the first read after each 15 seconds, each settling retry and a closing summary.
 
 A required-check success for a deliverable candidate still means that exact head passed all validators. A green
 **draft waiting** notice never authorizes readiness or merge, and a superseded event cannot authorize its replacement.
@@ -83,6 +88,7 @@ A required-check success for a deliverable candidate still means that exact head
 | Committed live marker | Remove `.delivery-live` from publication and introduced commits with explicit permission for any history repair. |
 | Invalid repository rules or catalog | Run `delivery instructions`, then repair the named path or schema key without editing the managed template. |
 | Pending prospective policy merge after retries | Rerun the failed required check on the current head once GitHub has current evidence. |
+| Check deadline reached (`archive-deadline`) | Rerun the failed job. If it stops again, the progress lines in its log name the reads that are slow; fix their cause, not the deadline. |
 | Auto-merge armed on a policy PR | Disarm it. Use the disable-event result and run fresh preflight before a serialized manual merge. |
 | Unsealed or out-of-scope batch | Keep accumulating work draft until the person says seal. Move policy, instruction or active OpenSpec changes into a separate PR. |
 | Missing/unpublished planning files | Restore the named files, stage the entire change directory including metadata, and run `delivery check-body`. |

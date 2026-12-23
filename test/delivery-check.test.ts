@@ -5,7 +5,8 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { checkDelivery, deliveryCheckExitCode, describeResult, main, reportCheckResult, settleDelivery } from "../scripts/delivery-check.mjs";
+import { parse } from "yaml";
+import { CHECK_BUDGET_MS, checkDelivery, deliveryCheckExitCode, describeResult, main, reportCheckResult, settleDelivery } from "../scripts/delivery-check.mjs";
 
 const head = "b".repeat(40);
 const archive = "openspec/changes/archive/2026-01-02-example-change/";
@@ -230,6 +231,52 @@ describe("delivery check", () => {
       expect(result.stdout).toContain("::error title=Delivery::event-identity: Restore trustworthy event");
       expect(await readFile(summary, "utf8")).toContain("Repair: Restore trustworthy event");
     } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  // Intent: a check whose GitHub reads were slow printed nothing for five minutes until the job limit cancelled it;
+  // it must end on its own with a named verdict and show its progress in the log.
+  it("ends with a named deadline verdict and its read progress when GitHub reads outlast the check's time", async () => {
+    const root = await mkdtemp(join(tmpdir(), "delivery-check-deadline-"));
+    try {
+      const summary = join(root, "summary.md"), lines: string[] = [];
+      const pull = { number: 439, node_id: "PR_kwDOexample439", state: "open", draft: false, body: "## Why\n\nReorganize the panel.\n",
+        head: { sha: head, ref: "feature/control-panel", repo: { full_name: "owner/repo" } },
+        base: { sha: "a".repeat(40), ref: "main", repo: { full_name: "owner/repo" } } };
+      // GitHub answers the pull request, then stops answering: the next read only ends when its signal aborts it.
+      const fetchImpl = async (url: string, { signal }: RequestInit) => url.endsWith("/repos/owner/repo/pulls/439")
+        ? new Response(JSON.stringify(pull), { status: 200 })
+        : await new Promise<Response>((_, reject) => signal!.addEventListener("abort", () => reject(signal!.reason), { once: true }));
+      const result = await main({ GITHUB_REPOSITORY: "owner/repo", DELIVERY_PR_NUMBER: "439", DELIVERY_EXPECTED_HEAD: head, GITHUB_STEP_SUMMARY: summary },
+        { fetchImpl: fetchImpl as typeof fetch, budgetMs: 1000, progressEvery: 0, log: line => lines.push(line) });
+      expect(result).toEqual({ outcome: "fail", reason: "archive-deadline",
+        detail: expect.stringMatching(/^Stopped after \d+ s, 2 GitHub reads \(1 pulls\/:id, 1 git\/trees\/:id\)$/) });
+      expect(deliveryCheckExitCode(result)).toBe(1);
+      expect(lines[0]).toBe(`Delivery check for pull request 439 at ${head}; GitHub reads stop after 1 s`);
+      expect(lines).toContainEqual(expect.stringMatching(/^Delivery check progress: \d+ s, 1 GitHub reads \(1 pulls\/:id\)$/));
+      expect(lines).toContainEqual(expect.stringMatching(/^Delivery check progress: \d+ s, 2 GitHub reads \(1 pulls\/:id, 1 git\/trees\/:id\)$/));
+      expect(lines.at(-1)).toMatch(/^::error title=Delivery::archive-deadline: .* Stopped after \d+ s, 2 GitHub reads/);
+      expect(await readFile(summary, "utf8")).toContain("stopped at its own time limit");
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  // Intent: the deadline must end the check before the job's own limit cancels it without a verdict.
+  it("stops its reads early enough in the job's time limit to report", () => {
+    const workflow = parse(readFileSync(".github/workflows/delivery.yml", "utf8"));
+    const jobLimitMs = workflow.jobs.check["timeout-minutes"] * 60_000;
+    // Checkout, Node setup and install take up to 15 s, and a pinned OpenSpec command may outlast the deadline by 30 s.
+    expect(CHECK_BUDGET_MS + 15_000 + 30_000).toBeLessThan(jobLimitMs);
+  });
+
+  it("starts no settling retry whose wait would end past the deadline, and keeps the last verdict", async () => {
+    const waiting = { outcome: "wait", reason: "awaiting-finalization" };
+    let clock = 0, checks = 0;
+    const lines: string[] = [];
+    const result = await settleDelivery(async () => { checks += 1; return waiting; },
+      { deadline: 25_000, now: () => clock, sleep: async (ms: number) => { clock += ms; }, log: (line: string) => lines.push(line) });
+    expect(result).toEqual(waiting);
+    // Attempts start at 0, 10 and 20 s; a fourth would wait until 30 s, past the 25 s deadline.
+    expect(checks).toBe(3);
+    expect(lines.at(-1)).toBe("Delivery check: no time left for attempt 4 of 9; keeping wait awaiting-finalization");
   });
 
   it("explains each result for the job summary", () => {

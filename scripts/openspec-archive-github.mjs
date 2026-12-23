@@ -9,9 +9,15 @@ import { classifySpecBase, replaySpecSnapshot } from "./spec-base-impact.mjs";
 import { assertSingleChange } from "./openspec-validation.mjs";
 import { requireDeliveryArtifacts } from "./openspec-artifacts.mjs";
 
+const ROUTE_SEGMENTS = new Set(["repos", "search", "issues", "pulls", "files", "commits", "git", "trees", "blobs", "ref", "heads", "compare", "actions", "workflows", "runs", "jobs", "collaborators", "permission", "timeline", "contents", "check-runs", "statuses"]);
+
+/** A GitHub API path with its identifiers and query replaced, safe to print in a public log. */
+export function githubRoute(path) {
+  return path.split("?")[0].split("/").map(part => ROUTE_SEGMENTS.has(part) ? part : part ? ":id" : "").join("/");
+}
+
 function refusalDetail(path, response) {
-  const segments = new Set(["repos", "search", "issues", "pulls", "files", "commits", "git", "trees", "blobs", "ref", "heads", "compare", "actions", "workflows", "runs", "jobs", "collaborators", "permission", "timeline", "contents", "check-runs", "statuses"]);
-  const route = path.split("?")[0].split("/").map(part => segments.has(part) ? part : part ? ":id" : "").join("/");
+  const route = githubRoute(path);
   const rules = {
     "x-github-request-id": /^[A-Fa-f0-9]+(?::[A-Fa-f0-9]+){1,5}$/,
     "x-ratelimit-limit": /^\d{1,16}$/, "x-ratelimit-remaining": /^\d{1,16}$/,
@@ -27,23 +33,35 @@ function refusalDetail(path, response) {
   return [`${response.status} GET ${route}`, ...headers].join("; ");
 }
 
-export function createArchiveReader({ repository, token, fetchImpl = fetch, apiUrl = "https://api.github.com", deadline = Infinity }) {
+export function createArchiveReader({ repository, token, fetchImpl = fetch, apiUrl = "https://api.github.com", deadline = Infinity,
+  onRead = () => {} }) {
   if (!/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(repository)) throw archiveFailure("repository-identity");
   const prefix = `/repos/${repository}`;
+  let expired = false;
   async function get(path) {
     const search = path.startsWith("/search/issues?") && new URLSearchParams(path.split("?")[1]).get("q")?.startsWith(`repo:${repository} `);
     if ((!path.startsWith(`${prefix}/`) && !search) || /[\r\n]/.test(path)) throw archiveFailure("api-scope");
     const remaining = deadline - Date.now();
-    if (remaining <= 0) throw archiveFailure("archive-deadline");
+    if (expired || remaining <= 0) throw archiveFailure("archive-deadline");
+    // A read whose time is cut short by the deadline stopped at the deadline, not because GitHub was unavailable.
+    // The signal also bounds the body, which can stall after the headers arrived. The abort timer and Date.now()
+    // read different clocks, so the latch keeps a read from slipping out a millisecond after the deadline fired.
+    const unavailable = error => {
+      const stopped = remaining <= 20_000 && error?.name === "TimeoutError";
+      expired ||= stopped;
+      return archiveFailure(stopped ? "archive-deadline" : "github-unavailable");
+    };
+    onRead(path);
     let response;
     try {
       response = await fetchImpl(`${apiUrl}${path}`, {
         headers: { accept: "application/vnd.github+json", ...(token ? { authorization: `Bearer ${token}` } : {}), "x-github-api-version": "2022-11-28" },
         signal: AbortSignal.timeout(Math.min(20_000, remaining)), redirect: "error",
       });
-    } catch { throw archiveFailure("github-unavailable"); }
+    } catch (error) { throw unavailable(error); }
     if (!response.ok) throw archiveFailure(response.status === 404 ? "github-not-found" : "github-request", refusalDetail(path, response));
-    const body = await response.text();
+    let body;
+    try { body = await response.text(); } catch (error) { throw unavailable(error); }
     if (Buffer.byteLength(body) > 8 * 1024 * 1024) throw archiveFailure("github-response-size");
     try { return JSON.parse(body); } catch { throw archiveFailure("github-response-json"); }
   }

@@ -6,7 +6,7 @@ import { inspectAgentAttribution } from "./agent-attribution.mjs";
 import { inspectRepositoryInstructions } from "./repository-instructions.mjs";
 import { inspectLiveMarkers } from "./live-marker-check.mjs";
 import { inspectUnassociatedPull } from "./openspec-association-policy.mjs";
-import { createArchiveReader, readFinalization, validateVersion3Candidate } from "./openspec-archive-github.mjs";
+import { createArchiveReader, githubRoute, readFinalization, validateVersion3Candidate } from "./openspec-archive-github.mjs";
 import { parseImplementation, SHA } from "./openspec-archive-policy.mjs";
 import { deliveryRepairAction, safeStatusText } from "./delivery-status.mjs";
 import { inspectSmallBatchBody, isSmallBatchPull, validateSmallBatchScope } from "./small-batch.mjs";
@@ -147,16 +147,54 @@ const EXPLANATION = {
   "repository-rules-merge-pending": "GitHub did not provide a current prospective merge within the retry window. No policy or head was certified.",
   "repository-instructions": "Keep AGENTS.md identical to the shared template and CLAUDE.md as only @AGENTS.md. Use .delivery/repo.json for declared policies and cataloged project skills, not new or extended native instruction files.",
   "agent-attribution": "A commit, the title or the body names an AI agent as author or co-author. Rewrite those commits under the maintainer identity without the trailer (git rebase, then git push --force-with-lease), so the squash merge cannot copy the agent into the contributors.",
+  "archive-deadline": "The check stopped at its own time limit, before the job limit, because its GitHub reads had not finished. It certifies nothing. The progress lines in the step log show how many reads it made and of which kind: rerun the failed job, and if it stops again, they name the slow reads.",
 };
+
+/**
+ * The check's own time. The job's five-minute limit also covers checkout, Node setup and the tooling install
+ * (4 to 15 s on hosted runners), and a pinned OpenSpec command started just before the deadline may run 30 s more.
+ * Ending reads at 3.5 minutes leaves room for all of it, so the check reports a verdict before the runner cancels it.
+ */
+export const CHECK_BUDGET_MS = 210_000;
+
+/** Counts the check's GitHub reads and logs a progress line once `every` ms have passed since the last one. */
+export function readProgress({ log, every = 15_000, now = Date.now }) {
+  const started = now();
+  const routes = new Map();
+  let reads = 0, logged = started;
+  const summary = () => {
+    const busiest = [...routes].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([route, count]) => `${count} ${route}`).join(", ");
+    return `${Math.round((now() - started) / 1000)} s, ${reads} GitHub reads${busiest ? ` (${busiest})` : ""}`;
+  };
+  return {
+    summary,
+    onRead(path) {
+      reads += 1;
+      const route = githubRoute(path).replace(/^\/repos\/:id\/:id\//, "");
+      routes.set(route, (routes.get(route) ?? 0) + 1);
+      if (now() - logged >= every) {
+        logged = now();
+        log(`Delivery check progress: ${summary()}`);
+      }
+    },
+  };
+}
 
 /**
  * GitHub's prospective merge and the bot's finalization push can lag the event. Re-read bounded, transient evidence
  * without turning a wait into a pass. Missing merge evidence at the retry limit remains a red required check.
  */
-export async function settleDelivery(check, { attempts = 9, delayMs = 10_000, sleep = ms => new Promise(done => setTimeout(done, ms)) } = {}) {
+export async function settleDelivery(check, { attempts = 9, delayMs = 10_000, sleep = ms => new Promise(done => setTimeout(done, ms)),
+  deadline = Infinity, now = Date.now, log = () => {} } = {}) {
   let result = await check();
   for (let attempt = 1; attempt < attempts && (result.outcome === "wait" && ["awaiting-finalization", "snapshot-changed", "repository-rules-merge-pending"].includes(result.reason)
     || result.outcome === "fail" && result.reason === "delivery-target-stale"); attempt += 1) {
+    // A retry that starts past the deadline can only stop there, and its verdict would hide this one's reason.
+    if (now() + delayMs >= deadline) {
+      log(`Delivery check: no time left for attempt ${attempt + 1} of ${attempts}; keeping ${result.outcome} ${result.reason}`);
+      break;
+    }
+    log(`Delivery check: ${result.outcome} ${result.reason}; attempt ${attempt + 1} of ${attempts} in ${delayMs / 1000} s`);
     await sleep(delayMs);
     result = await check();
   }
@@ -171,13 +209,29 @@ export function describeResult(result) {
   return `Delivery check: **${safeStatusText(result.outcome)}**; reason: \`${safeStatusText(result.reason)}\`${detail}.${explanation}${repair}`;
 }
 
-export async function main(environment = process.env, { reader: providedReader, check = checkDelivery, settle = {}, log = console.log } = {}) {
+export async function main(environment = process.env, { reader: providedReader, fetchImpl = fetch, check = checkDelivery, settle = {},
+  log = console.log, budgetMs = CHECK_BUDGET_MS, progressEvery } = {}) {
   const repository = environment.GITHUB_REPOSITORY ?? "";
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)) throw new Error("GITHUB_REPOSITORY is required");
-  const reader = providedReader ?? createArchiveReader({ repository, token: environment.GITHUB_TOKEN ?? environment.GH_TOKEN });
-  const result = await settleDelivery(() => check({ reader, number: Number(environment.DELIVERY_PR_NUMBER),
-    expectedHead: environment.DELIVERY_EXPECTED_HEAD,
-    autoMergeEnabledEvent: environment.GITHUB_EVENT_NAME === "pull_request_target" && environment.DELIVERY_PR_ACTION === "auto_merge_enabled" }), settle);
+  const deadline = Date.now() + budgetMs;
+  const progress = readProgress({ log, every: progressEvery });
+  const reader = providedReader ?? createArchiveReader({ repository, token: environment.GITHUB_TOKEN ?? environment.GH_TOKEN, fetchImpl,
+    deadline, onRead: progress.onRead });
+  log(`Delivery check for pull request ${safeStatusText(environment.DELIVERY_PR_NUMBER)} at ${safeStatusText(environment.DELIVERY_EXPECTED_HEAD)}; `
+    + `GitHub reads stop after ${Math.round(budgetMs / 1000)} s`);
+  let result;
+  try {
+    result = await settleDelivery(() => check({ reader, number: Number(environment.DELIVERY_PR_NUMBER),
+      expectedHead: environment.DELIVERY_EXPECTED_HEAD,
+      autoMergeEnabledEvent: environment.GITHUB_EVENT_NAME === "pull_request_target" && environment.DELIVERY_PR_ACTION === "auto_merge_enabled" }),
+    { deadline, log, ...settle });
+  } catch (error) {
+    // A refusal thrown outside the inspection, such as the final re-read hitting the deadline, is still a verdict.
+    if (typeof error?.archiveCode !== "string") throw error;
+    result = fail(error.archiveCode, error.archiveDetail);
+  }
+  if (result.outcome === "fail" && result.reason === "archive-deadline") result = fail(result.reason, `Stopped after ${progress.summary()}`);
+  log(`Delivery check finished after ${progress.summary()}`);
   return await reportCheckResult(result, environment, log);
 }
 
