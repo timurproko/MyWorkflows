@@ -249,12 +249,12 @@ describe("delivery check", () => {
       const result = await main({ GITHUB_REPOSITORY: "owner/repo", DELIVERY_PR_NUMBER: "439", DELIVERY_EXPECTED_HEAD: head, GITHUB_STEP_SUMMARY: summary },
         { fetchImpl: fetchImpl as typeof fetch, budgetMs: 1000, progressEvery: 0, log: line => lines.push(line) });
       expect(result).toEqual({ outcome: "fail", reason: "archive-deadline",
-        detail: expect.stringMatching(/^stopped after \d+ s, 2 GitHub reads \(1 pulls\/:id, 1 git\/trees\/:id\)$/) });
+        detail: expect.stringMatching(/^Stopped after \d+ s, 2 GitHub reads \(1 pulls\/:id, 1 git\/trees\/:id\)$/) });
       expect(deliveryCheckExitCode(result)).toBe(1);
       expect(lines[0]).toBe(`Delivery check for pull request 439 at ${head}; GitHub reads stop after 1 s`);
       expect(lines).toContainEqual(expect.stringMatching(/^Delivery check progress: \d+ s, 1 GitHub reads \(1 pulls\/:id\)$/));
       expect(lines).toContainEqual(expect.stringMatching(/^Delivery check progress: \d+ s, 2 GitHub reads \(1 pulls\/:id, 1 git\/trees\/:id\)$/));
-      expect(lines.at(-1)).toMatch(/^::error title=Delivery::archive-deadline: .* stopped after \d+ s, 2 GitHub reads/);
+      expect(lines.at(-1)).toMatch(/^::error title=Delivery::archive-deadline: .* Stopped after \d+ s, 2 GitHub reads/);
       expect(await readFile(summary, "utf8")).toContain("stopped at its own time limit");
     } finally { await rm(root, { recursive: true, force: true }); }
   });

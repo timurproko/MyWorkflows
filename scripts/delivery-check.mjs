@@ -230,7 +230,7 @@ export async function main(environment = process.env, { reader: providedReader, 
     if (typeof error?.archiveCode !== "string") throw error;
     result = fail(error.archiveCode, error.archiveDetail);
   }
-  if (result.outcome === "fail" && result.reason === "archive-deadline") result = fail(result.reason, `stopped after ${progress.summary()}`);
+  if (result.outcome === "fail" && result.reason === "archive-deadline") result = fail(result.reason, `Stopped after ${progress.summary()}`);
   log(`Delivery check finished after ${progress.summary()}`);
   return await reportCheckResult(result, environment, log);
 }
