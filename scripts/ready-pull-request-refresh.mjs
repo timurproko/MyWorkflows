@@ -1,3 +1,4 @@
+import { branchProtectionAbsent } from "./ready-label-protection.mjs";
 import { targetBranch } from "./delivery-target.mjs";
 import { parseImplementation } from "./openspec-archive-policy.mjs";
 import { archiveReaderFromGet, inspectDeliveryBaseImpact, inspectVersion3DeliverySnapshot, readFinalization } from "./openspec-archive-github.mjs";
@@ -106,7 +107,16 @@ export async function refreshReadyPullRequests({ repository, request, reconcileL
   const strict = () => strictPolicy ??= (async () => {
     const rules = [];
     for (let page = 1; page <= maxPages; page += 1) {
-      const batch = (await request(`${prefix}/rules/branches/${encodeURIComponent(targetBranch())}?per_page=${PAGE_SIZE}&page=${page}`)).body;
+      let batch;
+      try {
+        batch = (await request(`${prefix}/rules/branches/${encodeURIComponent(targetBranch())}?per_page=${PAGE_SIZE}&page=${page}`)).body;
+      } catch (error) {
+        // Private repositories on plans without rulesets refuse this read for everyone; only a proven absence of protection may stand in for it.
+        if (page === 1 && [403, 404].includes(error?.status) && await branchProtectionAbsent({ repository, branch: targetBranch(),
+          get: async path => (await request(`/${path}`)).body,
+          readApi: async (method, path, body) => (await request(`/${path}`, { method, body })).body })) return false;
+        throw error;
+      }
       strictRefreshRequired(batch); // Validate every page before any mutation, never infer non-strict from an invalid read.
       if (batch.length > PAGE_SIZE) throw new Error("active branch rules page is oversized");
       rules.push(...batch);
