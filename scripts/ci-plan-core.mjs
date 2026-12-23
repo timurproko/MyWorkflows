@@ -77,21 +77,29 @@ export function unarchivedChanges(changed, dir, exists) {
   const prefix = `${dir.replace(/\/+$/, "")}/`;
   for (const f of changed) {
     if (!f.startsWith(prefix)) continue;
-    const name = f.slice(prefix.length).split("/")[0];
+    const rest = f.slice(prefix.length);
+    // A loose file directly under the changes folder is not a change.
+    const name = rest.includes("/") ? rest.split("/")[0] : "";
     if (name && name !== "archive" && exists(`${prefix}${name}`)) names.add(name);
   }
   return [...names];
 }
 
-// A pull request run with one of these plan modes tested the selection its merge would plan; fix, light and hold did not.
-export const TESTED_MODES = Object.freeze(["reached", "full"]);
+// Plan modes of a merged pull request's green run that make its merge redundant. A reached run tested what the merge
+// reaches, which is all main_push "reached" promises; "full" promises every test, so only a full run satisfies it. Fix,
+// light and hold runs tested less.
+export function testedModes(mainPush) {
+  return mainPush === "full" ? ["full"] : ["reached", "full"];
+}
 
 export function chooseMode(config, ctx) {
   const { eventName } = ctx;
   if (eventName === "schedule") return { mode: "full", reason: "scheduled run tests everything" };
   if (eventName === "workflow_dispatch") return { mode: "full", reason: "manual dispatch tests everything" };
   if (eventName === "push") {
-    if (ctx.push?.testedTree) return { mode: "skip", reason: "the merged pull request's green full run tested this tree" };
+    if (ctx.push?.testedMode && testedModes(config.mainPush).includes(ctx.push.testedMode)) {
+      return { mode: "skip", reason: `the merged pull request's green ${ctx.push.testedMode} run tested this tree` };
+    }
     if (config.mainPush === "full") return { mode: "full", reason: "main_push is full" };
     if (!ctx.changed) return { mode: "full", reason: "the merge diff is unknown" };
     return { mode: "reached", reason: "push to the default branch runs what the merge reaches" };
@@ -152,9 +160,12 @@ function previousOutcome(job, id, previous, tests) {
   const mine = previous.jobs
     .map((j) => ({ ...j, leaf: j.name.split(" / ").at(-1) }))
     .filter((j) => j.leaf === job.name || j.leaf.startsWith(`${job.name} `));
-  const outcome = { failed: false, unrun: !mine.length, full: false, files: new Set() };
+  // A job the previous run's own reached or fix plan skipped passed earlier or was never reached: that is not "unrun".
+  // Light, hold and skip plans, and a missing plan artifact, prove nothing about it.
+  const plannedSkip = ["reached", "fix"].includes(previous.plan?.mode) && previous.plan.jobs?.[id]?.state === "skip";
+  const outcome = { failed: false, unrun: !mine.length && !plannedSkip, full: false, files: new Set() };
   for (const j of mine) {
-    if (j.conclusion === "success") continue;
+    if (j.conclusion === "success" || (j.conclusion === "skipped" && plannedSkip)) continue;
     if (j.conclusion !== "failure") { outcome.unrun = true; continue; }
     outcome.failed = true;
     const group = /(\d+)\/\d+$/.exec(j.leaf)?.[1];
@@ -208,7 +219,8 @@ function allocateGroups(selected, budget, durations) {
 /**
  * ctx: { eventName, draft, openspecUnarchived, changed (files since the base, or null), repoFiles (tracked at head),
  *        footprints ({ tests: { file: [sources] } } or null), previous ({ failed, runId, jobs: [{ name, conclusion }],
- *        reports: [{ job, group, files }], changedSince } or null), push ({ testedTree }) }
+ *        reports: [{ job, group, files }], plan ({ mode, jobs: { id: { state } } } or null), changedSince } or null),
+ *        push ({ testedMode: plan mode of the merged pull request's green run, or null }) }
  * Returns { mode, reason, jobs: { id: { state, reason, full, files } }, matrix: { id: { include: [...] } } }.
  */
 export function planCi(rawConfig, ctx) {
@@ -254,7 +266,7 @@ export function planCi(rawConfig, ctx) {
       if (o.failed) run("failed in the previous run", []);
       else if (byWhole) run("did not finish in the previous run and the change reaches it", []);
       else if (bySince) run("reached by the fix", []);
-      else skip("passed before and the fix does not reach it");
+      else skip(o.unrun ? "did not finish in the previous run and the change does not reach it" : "passed before and the fix does not reach it");
       continue;
     }
     const files = new Set(o.files);
@@ -274,7 +286,7 @@ export function planCi(rawConfig, ctx) {
     // Smoke rides along only with a job that runs anyway: a job that passed and is not reached stays skipped.
     if (full) run(why, tests, true);
     else if (files.size) run(why, [...files, ...smoke]);
-    else skip("passed before and nothing reaches it");
+    else skip(o.unrun ? "did not finish in the previous run and the change does not reach it" : "passed before and nothing reaches it");
   }
 
   const matrix = {};

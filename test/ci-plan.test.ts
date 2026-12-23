@@ -208,6 +208,30 @@ describe("modes", () => {
       expect(files(plan, "control-panel")).toEqual([`${CP}/test/delivery-gates.test.ts`, `${CP}/test/host-runner.test.ts`]);
     });
 
+    it("in a later fix round keeps a job the previous fix plan skipped as passed, not unrun", () => {
+      // Round 1 failed in control-panel; round 2 (fix) reran only that and skipped tools; round 3 follows round 2's failure.
+      const round2Jobs = [J("names", "success"), J("Control panel tests 1/1", "failure"), J("Tool tests 1/1", "skipped")];
+      const reports = [{ job: "control-panel", group: 1, files: [`${CP}/test/host-runner.test.ts`] }];
+      const plan2 = { mode: "fix", jobs: { names: { state: "run" }, "control-panel": { state: "run" }, tools: { state: "skip" } } };
+      const plan = planCi(config, pull(pr(419), { previous: withJobs(round2Jobs, { reports, plan: plan2, changedSince: [`${CP}/src/host-runner.ts`] }) }));
+      expect(plan.jobs.tools.state).toBe("skip");
+      expect(plan.jobs.tools.reason).toBe("passed before and nothing reaches it");
+    });
+
+    it("still treats a skipped job as unrun when the previous plan was a light plan or is missing", () => {
+      const jobs = [J("names", "failure"), J("Control panel tests 1/1", "skipped"), J("Tool tests 1/1", "skipped")];
+      const light = { mode: "light", jobs: { names: { state: "run" }, "control-panel": { state: "skip" }, tools: { state: "skip" } } };
+      for (const plan of [light, null]) {
+        const result = planCi(config, pull(pr(419), { previous: withJobs(jobs, { plan, changedSince: [] }) }));
+        expect(files(result, "tools")).toEqual(["tools/pc-checks/pc-checks.test.mjs"]);
+      }
+    });
+
+    it("gives a never-run job that nothing reaches its own skip reason", () => {
+      const plan = planCi(config, pull(pr(403), { previous: withJobs([J("names", "failure")], { changedSince: [] }) }));
+      expect(plan.jobs["control-panel"].reason).toBe("did not finish in the previous run and the change does not reach it");
+    });
+
     it("leaves a job that passed and is not reached skipped even though it has smoke", () => {
       const plan = planCi(config, pull(pr(419), { previous: withJobs([...passedJobs.slice(0, 3), J("Tool tests 1/1", "failure")], { reports: [{ job: "tools", group: 1, files: ["tools/pc-checks/pc-checks.test.mjs"] }], changedSince: ["tools/pc-checks/pc-checks.mjs"] }) }));
       expect(plan.jobs["control-panel"].state).toBe("skip");
@@ -216,16 +240,26 @@ describe("modes", () => {
   });
 
   describe("push to the default branch", () => {
-    const push = (over = {}) => ({ eventName: "push", repoFiles, footprints, changed: pr(419), push: { testedTree: false }, ...over });
+    const push = (over = {}) => ({ eventName: "push", repoFiles, footprints, changed: pr(419), push: { testedMode: null }, ...over });
     it("runs what the merge reaches by default", () => {
       const plan = planCi(config, push());
       expect(plan.mode).toBe("reached");
       expect(files(plan, "tools")).toEqual(["tools/pc-checks/pc-checks.test.mjs"]);
     });
-    it("is skipped when the pull request's green full run tested the same tree", () => {
-      const plan = planCi(config, push({ push: { testedTree: true } }));
-      expect(plan.mode).toBe("skip");
-      expect(states(plan)).toEqual({ names: "skip", "control-panel": "skip", tools: "skip" });
+    it("is skipped when the merged pull request's green reached or full run tested the same tree", () => {
+      for (const testedMode of ["reached", "full"]) {
+        const plan = planCi(config, push({ push: { testedMode } }));
+        expect(plan.mode).toBe("skip");
+        expect(states(plan)).toEqual({ names: "skip", "control-panel": "skip", tools: "skip" });
+      }
+    });
+    it("under main_push full is skipped only after a green full run, never a reached one", () => {
+      const full = { ...config, main_push: "full" };
+      expect(planCi(full, push({ push: { testedMode: "reached" } })).mode).toBe("full");
+      expect(planCi(full, push({ push: { testedMode: "full" } })).mode).toBe("skip");
+    });
+    it("runs a push whose pull request run was a fix, light or hold run", () => {
+      for (const testedMode of ["fix", "light", "hold"]) expect(planCi(config, push({ push: { testedMode } })).mode).toBe("reached");
     });
     it("runs everything when main_push is full or the diff is unknown", () => {
       expect(planCi({ ...config, main_push: "full" }, push()).mode).toBe("full");
@@ -262,6 +296,9 @@ describe("hold decision", () => {
   });
   it("does not hold for archived changes, as in a finalized pull request", () => {
     expect(unarchivedChanges(pr(419), "openspec/changes", exists)).toEqual([]);
+  });
+  it("does not hold for a loose file directly under the changes folder", () => {
+    expect(unarchivedChanges(["openspec/changes/README.md"], "openspec/changes", exists)).toEqual([]);
   });
   it("does not hold for a folder the pull request deleted", () => {
     expect(unarchivedChanges(["openspec/changes/gone-change/tasks.md"], "openspec/changes", exists)).toEqual([]);

@@ -48,9 +48,9 @@ Pull requests test what a change reaches; a nightly run tests everything. A repo
 | schedule, manual dispatch | `full` | every job, every test |
 | draft pull request | `light` | `light` jobs only |
 | ready head with an unarchived OpenSpec change | `hold` | nothing: finalization pushes a new head that gets the real run |
-| pull request whose previous completed, non-cancelled run failed | `fix` | per job: a job that succeeded runs only what the diff since the previous head reaches (and nothing when `fix_scope` is `failed-only`); a failed job runs its failed test files (from each group's report) plus what that diff reaches, and runs whole when a failed group left no report; a job that did not succeed or never ran (skipped behind a failed job, cancelled, a draft's light-only run) is planned as reached from the whole pull request; smoke joins every job that runs; `full` when the diff touches a global input. If the previous run cannot be read, the whole pull request is planned as reached |
+| pull request whose previous completed, non-cancelled run failed | `fix` | per job: a job that succeeded runs only what the diff since the previous head reaches (and nothing when `fix_scope` is `failed-only`); a failed job runs its failed test files (from each group's report) plus what that diff reaches, and runs whole when a failed group left no report; a job the previous run's own `reached` or `fix` plan skipped counts as passed; any other job that did not succeed or never ran (skipped behind a failed job, cancelled, a draft's light-only run, no plan artifact) is planned as reached from the whole pull request; smoke joins every job that runs; `full` when the diff touches a global input. If the previous run cannot be read, the whole pull request is planned as reached |
 | other pull request | `reached` | tests whose footprint meets a changed file, changed or new test files, smoke; a changed source file no footprint owns runs that job's full set |
-| push to the default branch | `reached` or `full` | per `main_push`; `skip` when the merged pull request's head had the same tree and a green `full` run |
+| push to the default branch | `reached` or `full` | per `main_push`; `skip` when the merged pull request's head had the same tree and a green run that was `reached` or `full` (only `full` when `main_push` is `full`) |
 
 A `hold` run succeeds with every job skipped: the Delivery check, not tests, blocks an unarchived change from merging.
 Without a footprint map (no green nightly with an uploaded `ci-footprints` artifact) each job a change reaches runs
@@ -106,6 +106,10 @@ prefix. Concurrency, cancellation and the shared `plan` job id belong to the cal
 `ci-required` passes only when every planned job succeeded and every unplanned job was skipped, and fails when the
 plan is missing or a job is neither planned nor ignored. Name the aggregate `CI required`.
 
+The plan step prints `::warning::` whenever a GitHub read fails (a token without `actions: read`, an API error) and
+plans more tests instead; its summary ends with `GitHub reads:` naming the previous failed run, the footprint map's run
+and the tested-tree pull request it found, or `none`.
+
 ## Footprints and failed tests
 
 `ci-record` runs `node --test` with `NODE_V8_COVERAGE` (only when `footprints` is true) and keeps the repository files
@@ -115,7 +119,10 @@ each test file's process loaded; a browser test lists the modules its page was s
 it as `ci-footprints`; the planner reads the newest green nightly's artifact on the default branch. The map refreshes
 only on green nights; a long red streak leaves the last green map in use. Every run
 uploads `failed-tests-<job>-<group>` (`failed-tests.json`: the failing test files), which the next `fix` plan reads.
-Other runners write `{ "version": 1, "files": [...] }` themselves.
+Other runners write `{ "version": 1, "job": "<id in ci.json>", "group": <matrix group number>, "files": [...] }`
+themselves, one per group, even when `files` is empty: the planner matches a report to a failed job by `job` and
+`group`, and a failed group with no matching report runs its job whole. Every run also uploads `ci-plan` (the plan
+mode and each job's state), which the next fix round reads to tell a job it skipped on purpose from one that never ran.
 
 ## Nightly triage
 

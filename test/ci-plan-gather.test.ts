@@ -1,0 +1,95 @@
+// Guards the planner's GitHub reads: what gather collects from runs, jobs and artifacts, and that a failing read is
+// reported as a warning instead of silently planning more tests. The git repository is real; `gh` is a canned stand-in
+// answering with GitHub's response shapes, so this proves the handling of answers, not GitHub itself.
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { normalizeConfig } from "../scripts/ci-plan-core.mjs";
+import { gather, readsSummary } from "../scripts/ci-plan.mjs";
+
+const config = normalizeConfig({ jobs: { node: { tests: ["test/**/*.test.js"], inputs: ["src/**"] } }, max_test_jobs: { pull_request: 4, night: 6 } });
+let repo: string;
+let base: string;
+let head: string;
+let env: Record<string, string>;
+
+const git = (...a: string[]) => execFileSync("git", ["-C", repo, ...a], { encoding: "utf8" }).trim();
+const commit = (file: string, text: string, message: string) => {
+  mkdirSync(join(repo, file, ".."), { recursive: true });
+  writeFileSync(join(repo, file), text);
+  git("add", "-A");
+  git("commit", "-q", "-m", message);
+  return git("rev-parse", "HEAD");
+};
+
+beforeAll(() => {
+  repo = mkdtempSync(join(tmpdir(), "ci-gather-"));
+  git("init", "-q", "-b", "main");
+  git("config", "user.name", "Test");
+  git("config", "user.email", "test@example.test");
+  git("config", "commit.gpgsign", "false");
+  base = commit("src/a.js", "export const a = 1;\n", "feat: a");
+  head = commit("src/b.js", "export const b = 1;\n", "feat: b");
+  const event = join(repo, ".event.json");
+  writeFileSync(event, JSON.stringify({ pull_request: { number: 7, draft: false, base: { sha: base }, head: { sha: head } }, repository: { default_branch: "main" } }));
+  env = { GITHUB_REPOSITORY: "o/r", GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: event, GITHUB_RUN_ID: "100", GITHUB_WORKFLOW_REF: "o/r/.github/workflows/ci.yml@refs/pull/7/merge" };
+});
+afterAll(() => rmSync(repo, { recursive: true, force: true }));
+afterEach(() => vi.restoreAllMocks());
+
+const logged = () => (console.log as unknown as { mock: { calls: string[][] } }).mock.calls.map((c) => c[0]);
+
+describe("gather", () => {
+  it("warns for each read that fails and reports that nothing was read", () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const denied = () => { throw Object.assign(new Error("failed"), { stderr: "HTTP 403: Resource not accessible by integration" }); };
+    const ctx = gather({ env, config, cwd: repo, gh: denied });
+    const warnings = logged().filter((l) => l.startsWith("::warning"));
+    expect(warnings).toEqual([
+      "::warning title=CI plan::reading the previous run failed (HTTP 403: Resource not accessible by integration); planning without it",
+      "::warning title=CI plan::listing the nightly runs failed (HTTP 403: Resource not accessible by integration); planning without it",
+    ]);
+    expect(ctx.previous).toBeNull();
+    expect(readsSummary(ctx.reads)).toBe("GitHub reads: previous failed run none, footprint map from run none, tested-tree pull request none.");
+  });
+
+  it("reads the previous failed run, its jobs, reports and plan, and the newest green night's map", () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const documents: Record<string, Record<string, unknown>> = {
+      "91:failed-tests*": { "failed-tests.json": { version: 1, job: "node", group: 1, files: ["test/a.test.js"] } },
+      "91:ci-plan": { "ci-plan.json": { version: 1, mode: "reached", jobs: { node: { state: "run" } } } },
+      "50:ci-footprints": { "ci-footprints.json": { version: 1, tests: { "test/a.test.js": ["src/a.js"] } } },
+    };
+    const gh = (args: string[]) => {
+      if (args[0] === "run") {
+        const [, , id, , , , pattern, , dir] = args;
+        const docs = documents[`${id}:${pattern}`];
+        if (!docs) throw Object.assign(new Error("x"), { stderr: "no valid artifacts found to download" });
+        for (const [name, doc] of Object.entries(docs)) writeFileSync(join(dir, name), JSON.stringify(doc));
+        return "";
+      }
+      const path = args[1];
+      if (path.includes("event=pull_request&status=completed")) {
+        return JSON.stringify({ workflow_runs: [
+          { id: 80, conclusion: "success", created_at: "2026-12-23T08:00:00Z", head_sha: "x", pull_requests: [{ number: 7 }] },
+          { id: 91, conclusion: "failure", created_at: "2026-12-23T09:00:00Z", head_sha: base, pull_requests: [{ number: 7 }] },
+          { id: 92, conclusion: "failure", created_at: "2026-12-23T09:30:00Z", head_sha: "y", pull_requests: [{ number: 8 }] },
+        ] });
+      }
+      if (path.includes("/runs/91/jobs")) return JSON.stringify({ jobs: [{ name: "Node tests 1/1", conclusion: "failure" }] });
+      if (path.includes("event=schedule")) return JSON.stringify({ workflow_runs: [{ id: 60 }, { id: 50 }] });
+      throw new Error(`unexpected ${path}`);
+    };
+    const ctx = gather({ env, config, cwd: repo, gh });
+    expect(logged().filter((l) => l.startsWith("::warning"))).toEqual([]);
+    expect(ctx.previous).toMatchObject({
+      runId: 91, headSha: base, jobs: [{ name: "Node tests 1/1", conclusion: "failure" }],
+      reports: [{ job: "node", group: 1, files: ["test/a.test.js"] }], plan: { mode: "reached", jobs: { node: { state: "run" } } },
+      changedSince: ["src/b.js"],
+    });
+    expect(ctx.footprints).toEqual({ version: 1, tests: { "test/a.test.js": ["src/a.js"] } });
+    expect(readsSummary(ctx.reads)).toBe("GitHub reads: previous failed run 91, footprint map from run 50, tested-tree pull request none.");
+  });
+});
