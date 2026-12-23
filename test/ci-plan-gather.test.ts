@@ -92,4 +92,65 @@ describe("gather", () => {
     expect(ctx.footprints).toEqual({ version: 1, tests: { "test/a.test.js": ["src/a.js"] } });
     expect(readsSummary(ctx.reads)).toBe("GitHub reads: previous failed run 91, footprint map from run 50, tested-tree pull request none.");
   });
+
+  describe("the default-branch push's tested-tree read", () => {
+    const pushEnv = () => {
+      const event = join(repo, ".push-event.json");
+      writeFileSync(event, JSON.stringify({ before: base, after: head, repository: { default_branch: "main" } }));
+      return { ...env, GITHUB_EVENT_NAME: "push", GITHUB_EVENT_PATH: event };
+    };
+    // GitHub's answers for a merged pull request 7 whose head commit "pr-head" has run modes by run id.
+    const github = (over: { trees?: Record<string, string>; pulls?: unknown[]; modes?: Record<number, string> } = {}) => {
+      const trees = over.trees ?? { [head]: "tree-1", "pr-head": "tree-1" };
+      const pulls = over.pulls ?? [{ number: 7, merge_commit_sha: head, merged_at: "2026-12-23T10:00:00Z", head: { sha: "pr-head" } }];
+      const modes = over.modes ?? { 11: "fix", 12: "reached", 13: "light" };
+      return (args: string[]) => {
+        if (args[0] === "run") {
+          const [, , id, , , , pattern, , dir] = args;
+          if (pattern !== "ci-plan" || !modes[Number(id)]) throw Object.assign(new Error("x"), { stderr: "no valid artifacts found to download" });
+          writeFileSync(join(dir, "ci-plan.json"), JSON.stringify({ version: 1, mode: modes[Number(id)], jobs: {} }));
+          return "";
+        }
+        const path = args[1];
+        if (path === `repos/o/r/commits/${head}/pulls`) return JSON.stringify(pulls);
+        const commit = /commits\/([^/]+)$/.exec(path)?.[1];
+        if (commit && trees[commit]) return JSON.stringify({ commit: { tree: { sha: trees[commit] } } });
+        if (path.includes("head_sha=pr-head")) return JSON.stringify({ workflow_runs: Object.keys(modes).map((id) => ({ id: Number(id) })) });
+        if (path.includes("event=schedule")) return JSON.stringify({ workflow_runs: [] });
+        throw new Error(`unexpected ${path}`);
+      };
+    };
+    const read = (gh: (a: string[]) => string) => {
+      vi.spyOn(console, "log").mockImplementation(() => {});
+      const ctx = gather({ env: pushEnv(), config, cwd: repo, gh });
+      expect(logged().filter((l) => l.startsWith("::warning"))).toEqual([]);
+      return ctx;
+    };
+
+    it("names the merged pull request and its reached run when the tree is the same and fix and light runs also exist", () => {
+      const ctx = read(github());
+      expect(ctx.push).toEqual({ testedMode: "reached" });
+      expect(ctx.reads.testedPullRequest).toBe(7);
+    });
+
+    it("prefers a green full run", () => {
+      expect(read(github({ modes: { 11: "reached", 12: "full" } })).push).toEqual({ testedMode: "full" });
+    });
+
+    it("finds nothing tested when only fix, light or hold runs were green", () => {
+      expect(read(github({ modes: { 11: "fix", 12: "light", 13: "hold" } })).push).toEqual({ testedMode: null });
+    });
+
+    it("finds nothing when the pull request head has a different tree", () => {
+      const ctx = read(github({ trees: { [head]: "tree-1", "pr-head": "tree-2" } }));
+      expect(ctx.push).toEqual({ testedMode: null });
+      expect(ctx.reads.testedPullRequest).toBeNull();
+    });
+
+    it("finds nothing when no merged pull request names the commit", () => {
+      const other = { number: 9, merge_commit_sha: "someone-else", merged_at: "2026-12-23T10:00:00Z", head: { sha: "pr-head" } };
+      const unmerged = { number: 7, merge_commit_sha: head, merged_at: null, head: { sha: "pr-head" } };
+      for (const pulls of [[], [other], [unmerged]]) expect(read(github({ pulls })).push).toEqual({ testedMode: null });
+    });
+  });
 });

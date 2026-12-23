@@ -69,7 +69,7 @@ edits after merge.
 ## Shared CI planner
 
 Repositories that opt in test only what a pull request reaches and everything at night: `actions/ci-plan`,
-`actions/ci-required`, `actions/ci-record` and the reusable `nightly-triage.yml`, configured by `.delivery/ci.json`.
+`actions/ci-required`, `actions/ci-record`, `actions/ci-footprints` and the reusable `nightly-triage.yml`, configured by `.delivery/ci.json`.
 See [docs/ci-planner.md](docs/ci-planner.md).
 
 ## Adopting it in a repository
