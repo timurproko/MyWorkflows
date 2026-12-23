@@ -30,13 +30,21 @@ describe("Delivery refused GitHub reads", () => {
     expect(fetchImpl).toHaveBeenCalledOnce();
   });
 
-  // Intent: a check stopped by its own deadline must name the deadline, not GitHub, and send no read after it.
-  it.each(["headers", "body"])("names a read stalled in its %s at the deadline and sends no read after it", async stall => {
+  // Intent: a check stopped by its own deadline must name the deadline, not GitHub.
+  it.each(["headers", "body"])("names a read stalled in its %s at the deadline", async stall => {
     const stalled = (signal: AbortSignal) => new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
     // Real fetch rejects with the signal's reason, and errors a body still streaming when the signal aborts.
-    const fetchImpl = vi.fn(async (_url: string, { signal }: RequestInit) => stall === "headers" ? await stalled(signal!)
-      : new Response(new ReadableStream({ start: controller => { stalled(signal!).catch(reason => controller.error(reason)); } }), { status: 200 }));
+    const fetchImpl = async (_url: string, { signal }: RequestInit) => stall === "headers" ? await stalled(signal!)
+      : new Response(new ReadableStream({ start: controller => { stalled(signal!).catch(reason => controller.error(reason)); } }), { status: 200 });
     const reader = createArchiveReader({ repository: "owner/repo", fetchImpl: fetchImpl as typeof fetch, deadline: Date.now() + 200 });
+    await expect(reader.get("/repos/owner/repo/git/trees/" + "e".repeat(40))).rejects.toMatchObject({ archiveCode: "archive-deadline" });
+  });
+
+  // Intent: after the deadline stopped a read, the check sends GitHub nothing more, so its read count is final.
+  it("sends no read after one stopped at the deadline, even while the wall clock still shows time left", async () => {
+    // The abort timer can fire a millisecond before Date.now() reaches the deadline; this read stops that way.
+    const fetchImpl = vi.fn(async () => { throw new DOMException("The operation was aborted due to timeout", "TimeoutError"); });
+    const reader = createArchiveReader({ repository: "owner/repo", fetchImpl, deadline: Date.now() + 5_000 });
     await expect(reader.get("/repos/owner/repo/git/trees/" + "e".repeat(40))).rejects.toMatchObject({ archiveCode: "archive-deadline" });
     await expect(reader.get("/repos/owner/repo/pulls/439")).rejects.toMatchObject({ archiveCode: "archive-deadline" });
     expect(fetchImpl).toHaveBeenCalledOnce();
