@@ -1,8 +1,11 @@
 // Guards the shared CI planner: pull requests plan only what a change reaches, nights plan everything, within the job
 // cap. Fixtures are real xrbuild pull-request file lists and tracked files (test/fixtures/xrbuild-prs.json); the
 // footprint map and durations are typed by hand because a real map exists only after the first nightly.
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { readDurations } from "../scripts/ci-plan.mjs";
 import { balance, globToRegExp, matchesAny, planCi, unarchivedChanges } from "../scripts/ci-plan-core.mjs";
 
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/xrbuild-prs.json", import.meta.url), "utf8"));
@@ -313,5 +316,19 @@ describe("globs", () => {
     expect(globToRegExp("a/**/*.ts").test("a/c.ts")).toBe(true);
     expect(globToRegExp("*.{md,txt}").test("x.txt")).toBe(true);
     expect(globToRegExp("*.{md,txt}").test("x.js")).toBe(false);
+  });
+});
+
+describe("duration map file", () => {
+  it("reads a file mapping test files to seconds and rejects other shapes", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ci-durations-"));
+    try {
+      writeFileSync(join(dir, "ok.json"), JSON.stringify({ "a.test.js": 30, "b.test.js": 5 }));
+      writeFileSync(join(dir, "list.json"), "[1]");
+      writeFileSync(join(dir, "text.json"), JSON.stringify({ "a.test.js": "slow" }));
+      expect(readDurations(join(dir, "ok.json"))).toEqual({ "a.test.js": 30, "b.test.js": 5 });
+      expect(() => readDurations(join(dir, "list.json"))).toThrow("must be an object mapping a test file to seconds");
+      expect(() => readDurations(join(dir, "text.json"))).toThrow("must be an object mapping a test file to seconds");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

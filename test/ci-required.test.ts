@@ -28,4 +28,11 @@ describe("ci-required", () => {
     const extra = JSON.stringify({ plan: { result: "success" }, node: { result: "success" }, embedded: { result: "skipped" }, lint: { result: "success" } });
     expect(requiredVerdict({ plan, needs: extra }).problems).toEqual(["lint: not in the plan"]);
   });
+  it("fails while the plan is on hold, though every job was skipped", () => {
+    // Source: the captain's ask that a pull request waiting for OpenSpec finalization must not read as green.
+    const hold = JSON.stringify({ mode: "hold", jobs: { node: { state: "skip" }, embedded: { state: "skip" } } });
+    const verdict = requiredVerdict({ plan: hold, needs: needs("skipped", "skipped") });
+    expect(verdict.ok).toBe(false);
+    expect(verdict.problems).toEqual(["the plan is on hold: the pull request waits for its OpenSpec change to be finalized"]);
+  });
 });

@@ -1,5 +1,5 @@
 name: CI record
-description: Run node --test for one planned group, write failed-tests.json and, at night, record per-test-file footprints.
+description: Run node --test (or the repository's test runner) for one planned group, write failed-tests.json and, at night, record per-test-file footprints.
 inputs:
   args:
     description: Arguments of node --test, such as the group's test files
@@ -15,6 +15,10 @@ inputs:
     description: "true to record footprints (the nightly); the partial map is uploaded for the merge step"
     required: false
     default: "false"
+  runner:
+    description: "The repository's own test runner command, such as node tools/test-runner/run.mjs; empty runs node --test. It receives the reporter flags and then args, and must run node --test with them (it adds --test itself)"
+    required: false
+    default: ""
   browser-modules:
     description: "JSON file mapping a test file to the module paths its browser page was served"
     required: false
@@ -30,16 +34,18 @@ runs:
         CI_ARGS: ${{ inputs.args }}
         CI_FOOTPRINTS: ${{ inputs.footprints }}
         CI_BROWSER: ${{ inputs.browser-modules }}
+        CI_RUNNER: ${{ inputs.runner }}
       run: |
         out="$RUNNER_TEMP/ci-record-$CI_JOB-$CI_GROUP"
         mkdir -p "$out"
         extra=()
         [ "$CI_FOOTPRINTS" = "true" ] && extra+=(--footprints "$out/ci-footprints.json")
         [ -n "$CI_BROWSER" ] && extra+=(--browser-modules "$CI_BROWSER")
+        [ -n "$CI_RUNNER" ] && extra+=(--runner "$CI_RUNNER")
         echo "out=$out" >> "$GITHUB_OUTPUT"
         # Word splitting is intended: the caller passes node --test arguments.
         set +e
-        node "$GITHUB_ACTION_PATH/../../scripts/ci-record.mjs" run --failed "$out/failed-tests.json" "${extra[@]}" -- --test $CI_ARGS
+        node "$GITHUB_ACTION_PATH/../../scripts/ci-record.mjs" run --failed "$out/failed-tests.json" "${extra[@]}" -- $([ -z "$CI_RUNNER" ] && echo --test) $CI_ARGS
         echo "status=$?" >> "$GITHUB_OUTPUT"
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:

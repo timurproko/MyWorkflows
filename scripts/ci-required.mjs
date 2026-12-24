@@ -12,6 +12,8 @@ export function requiredVerdict({ plan, needs, ignore = ["plan"] }) {
   if (!parsed || typeof parsed !== "object" || !parsed.jobs || typeof parsed.jobs !== "object") {
     return { ok: false, problems: ["the plan is missing or unreadable"] };
   }
+  // A hold run skips every job, so without this the aggregate check would pass a pull request that is waiting for finalization.
+  if (parsed.mode === "hold") return { ok: false, problems: ["the plan is on hold: the pull request waits for its OpenSpec change to be finalized"] };
   let results;
   try { results = typeof needs === "string" ? JSON.parse(needs) : needs; } catch { results = null; }
   if (!results || typeof results !== "object") return { ok: false, problems: ["the jobs' results are missing"] };
