@@ -188,7 +188,7 @@ describe("modes", () => {
     });
 
     it("plans a test job that never ran in the previous run from the whole pull request", () => {
-      // A draft's light-only run failed, then the pull request became ready: no test job ran at all.
+      // A failed run whose plan could not be read, where only the light job ran: no test job ran at all.
       const plan = planCi(config, pull(pr(436), { previous: withJobs([J("names", "failure")], { changedSince: [`${CP}/src/delivery-scan.ts`] }) }));
       expect(files(plan, "control-panel")).toEqual(wholeReach);
     });

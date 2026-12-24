@@ -61,7 +61,7 @@ Pull requests test what a change reaches; a nightly run tests everything. A repo
 | schedule, manual dispatch | `full` | every job, every test |
 | draft pull request | `light` | `light` jobs only |
 | ready head with an unarchived OpenSpec change | `hold` | nothing: finalization pushes a new head that gets the real run |
-| pull request whose previous completed, non-cancelled run failed | `fix` | per job: a job that succeeded runs only what the diff since the previous head reaches (and nothing when `fix_scope` is `failed-only`); a failed job runs its failed test files (from each group's report) plus what that diff reaches, and runs whole when a failed group left no report; a job the previous run's own `reached` or `fix` plan skipped counts as passed; any other job that did not succeed or never ran (skipped behind a failed job, cancelled, a draft's light-only run, no plan artifact) is planned as reached from the whole pull request; smoke joins every job that runs; `full` when the diff touches a global input. If the previous run cannot be read, the whole pull request is planned as reached |
+| pull request whose previous run failed (passing over cancelled, `hold` and `light` runs) | `fix` | per job: a job that succeeded runs only what the diff since the previous head reaches (and nothing when `fix_scope` is `failed-only`); a failed job runs its failed test files (from each group's report) plus what that diff reaches, and runs whole when a failed group left no report; a job the previous run's own `reached` or `fix` plan skipped counts as passed; any other job that did not succeed or never ran (skipped behind a failed job, cancelled, no plan artifact) is planned as reached from the whole pull request; smoke joins every job that runs; `full` when the diff touches a global input. If the previous run cannot be read, the whole pull request is planned as reached |
 | other pull request | `reached` | tests whose footprint meets a changed file, changed or new test files, smoke; a changed source file no footprint owns runs that job's full set |
 | push to the default branch | `reached` or `full` | per `main_push`; `skip` when the merged pull request's head had the same tree and a green run that was `reached` or `full` (only `full` when `main_push` is `full`) |
 
@@ -69,6 +69,10 @@ A `nightly_only` job runs only in the schedule and manual dispatch row; every ot
 
 A `hold` run skips every job, and `ci-required` fails it ("the plan is on hold"), so a pull request waiting for
 OpenSpec finalization cannot read as green; finalization pushes a new head that gets the real run.
+When the planner looks for a pull request's previous run it passes over `hold` and `light` runs as it does cancelled
+ones, because they test only part of the change; a run whose plan artifact cannot be read is not passed over. So the
+finalized head plans the same whether or not the finalization push cancelled the hold run: `reached` (or `full` for a
+global input) when no earlier run failed, and that green run lets the merge's push skip its tree.
 Without a footprint map (no recent nightly with an uploaded `ci-footprints` artifact) each job a change reaches runs
 its full set. Hold looks only at change folders the pull request itself adds or edits.
 

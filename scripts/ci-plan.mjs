@@ -63,16 +63,27 @@ function nightlyFootprints(gh, repo, workflow, branch) {
   return { map: null, runId: null };
 }
 
+// Hold and light runs test only part of a pull request, so they are passed over like a cancelled run. A finalization
+// push may cancel its hold run or find it already finished; passing over both gives the finalized head the same plan
+// whatever the timing, and its green reached or full run then lets the merge's push skip its tree.
+const PASSED_OVER_MODES = ["hold", "light"];
+
 function previousFailedRun({ gh, repo, workflow, number, currentRunId }) {
   const runs = api(gh, `repos/${repo}/actions/workflows/${workflow}/runs?event=pull_request&status=completed&per_page=50`).workflow_runs
-    .filter((r) => r.id !== currentRunId && r.conclusion !== "cancelled" && r.pull_requests?.some((p) => p.number === number));
-  const previous = runs.sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
+    .filter((r) => r.id !== currentRunId && r.conclusion !== "cancelled" && r.pull_requests?.some((p) => p.number === number))
+    .sort((a, b) => b.created_at.localeCompare(a.created_at));
+  // The run's own plan names its mode and tells a job it deliberately skipped from one that never ran. A run whose plan
+  // cannot be read is not passed over: without its mode it may have been a real run.
+  let previous = null;
+  let plan = null;
+  for (const run of runs) {
+    plan = attempt(`reading the plan of run ${run.id}`, null, () => artifactDocuments(gh, repo, run.id, "ci-plan", "ci-plan.json")?.[0] ?? null);
+    if (!PASSED_OVER_MODES.includes(plan?.mode)) { previous = run; break; }
+  }
   if (!previous || previous.conclusion !== "failure") return null;
   const jobs = api(gh, `repos/${repo}/actions/runs/${previous.id}/jobs?filter=latest&per_page=100`).jobs;
   // Each group's report names its job and group; a failed group that wrote none stays visible to the planner.
   const reports = attempt(`reading the failed-tests reports of run ${previous.id}`, [], () => artifactDocuments(gh, repo, previous.id, "failed-tests*", "failed-tests.json") ?? []);
-  // The previous run's own plan tells a job it deliberately skipped from one that never ran.
-  const plan = attempt(`reading the plan of run ${previous.id}`, null, () => artifactDocuments(gh, repo, previous.id, "ci-plan", "ci-plan.json")?.[0] ?? null);
   return {
     failed: true,
     runId: previous.id,

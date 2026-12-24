@@ -160,7 +160,7 @@ function reach(job, tests, changed, footprints) {
 }
 
 // How the previous run treated a job. Only a success counts as passed: a job that was skipped, cancelled or never
-// reported (a failed plan or needs job, a draft's light-only run) is `unrun` and is planned from the whole pull request.
+// reported (a failed plan or needs job) is `unrun` and is planned from the whole pull request.
 // A failed matrix group's files come from the report it wrote; a failed group with none ran something unknown, so `full`.
 function previousOutcome(job, id, previous, tests) {
   // A calling workflow prefixes job names with "<caller> / ".
@@ -168,7 +168,7 @@ function previousOutcome(job, id, previous, tests) {
     .map((j) => ({ ...j, leaf: j.name.split(" / ").at(-1) }))
     .filter((j) => j.leaf === job.name || j.leaf.startsWith(`${job.name} `));
   // A job the previous run's own reached or fix plan skipped passed earlier or was never reached: that is not "unrun".
-  // Light, hold and skip plans, and a missing plan artifact, prove nothing about it.
+  // A missing plan artifact proves nothing about it. (gather passes over hold and light runs before they get here.)
   const plannedSkip = ["reached", "fix"].includes(previous.plan?.mode) && previous.plan.jobs?.[id]?.state === "skip";
   const outcome = { failed: false, unrun: !mine.length && !plannedSkip, full: false, files: new Set() };
   for (const j of mine) {
