@@ -286,6 +286,24 @@ describe("groups", () => {
     expect(() => planCi({ ...config, max_test_jobs: { pull_request: 1, night: 1 } }, { eventName: "schedule", repoFiles })).toThrow(/max_test_jobs allows 1/);
   });
 
+  describe("with short reached files", () => {
+    const quick = { ...config, durations: Object.fromEntries(allCpTests.map((f) => [f, 10])) };
+    it("does not split a handful of reached files across every group of the cap", () => {
+      const plan = planCi(quick, pull(pr(436)));
+      expect(files(plan, "control-panel")).toHaveLength(4);
+      expect(plan.matrix["control-panel"].include).toHaveLength(1);
+    });
+
+    it("fills the cap again when min_group_seconds is 0", () => {
+      const plan = planCi({ ...quick, min_group_seconds: 0 }, pull(pr(436)));
+      expect(plan.matrix["control-panel"].include).toHaveLength(4);
+    });
+  });
+
+  it("rejects a negative min_group_seconds", () => {
+    expect(() => planCi({ ...config, min_group_seconds: -1 }, pull(pr(436)))).toThrow(/min_group_seconds/);
+  });
+
   it("gives the heavier job more groups within the cap", () => {
     const plan = planCi(config, { eventName: "schedule", repoFiles, footprints });
     expect(plan.matrix["control-panel"].include.length).toBeGreaterThan(plan.matrix.tools.include.length);

@@ -52,9 +52,10 @@ function artifactDocuments(gh, repo, runId, pattern, name) {
   return readJsonFiles(dir, name);
 }
 
-// The newest green night on the default branch that still has its footprint map.
+// The newest finished night on the default branch whose footprints job passed. That job uploads `ci-footprints` as its
+// last step, so a run that has the artifact is one whose job passed even if other jobs of the night failed.
 function nightlyFootprints(gh, repo, workflow, branch) {
-  const runs = attempt("listing the nightly runs", [], () => api(gh, `repos/${repo}/actions/workflows/${workflow}/runs?event=schedule&branch=${branch}&status=success&per_page=10`).workflow_runs);
+  const runs = attempt("listing the nightly runs", [], () => api(gh, `repos/${repo}/actions/workflows/${workflow}/runs?event=schedule&branch=${branch}&status=completed&per_page=10`).workflow_runs.filter((r) => r.conclusion !== "cancelled"));
   for (const run of runs) {
     const map = attempt(`reading the footprint map of run ${run.id}`, null, () => artifactDocuments(gh, repo, run.id, "ci-footprints", "ci-footprints.json")?.[0]);
     if (map?.tests) return { map, runId: run.id };

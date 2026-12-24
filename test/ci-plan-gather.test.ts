@@ -55,12 +55,15 @@ describe("gather", () => {
     expect(readsSummary(ctx.reads)).toBe("GitHub reads: previous failed run none, footprint map from run none, tested-tree pull request none.");
   });
 
-  it("reads the previous failed run, its jobs, reports and plan, and the newest green night's map", () => {
+  it("reads the previous failed run, its jobs, reports and plan, and the map of the newest night whose footprints job passed", () => {
     vi.spyOn(console, "log").mockImplementation(() => {});
     const documents: Record<string, Record<string, unknown>> = {
       "91:failed-tests*": { "failed-tests.json": { version: 1, job: "node", group: 1, files: ["test/a.test.js"] } },
       "91:ci-plan": { "ci-plan.json": { version: 1, mode: "reached", jobs: { node: { state: "run" } } } },
-      "50:ci-footprints": { "ci-footprints.json": { version: 1, tests: { "test/a.test.js": ["src/a.js"] } } },
+      // Night 55 failed elsewhere but its footprints job passed; night 60 failed before uploading a map; 70 was cancelled.
+      "55:ci-footprints": { "ci-footprints.json": { version: 1, tests: { "test/a.test.js": ["src/a.js"] } } },
+      "50:ci-footprints": { "ci-footprints.json": { version: 1, tests: { "test/a.test.js": ["src/old.js"] } } },
+      "70:ci-footprints": { "ci-footprints.json": { version: 1, tests: { "test/a.test.js": ["src/cancelled.js"] } } },
     };
     const gh = (args: string[]) => {
       if (args[0] === "run") {
@@ -79,7 +82,7 @@ describe("gather", () => {
         ] });
       }
       if (path.includes("/runs/91/jobs")) return JSON.stringify({ jobs: [{ name: "Node tests 1/1", conclusion: "failure" }] });
-      if (path.includes("event=schedule")) return JSON.stringify({ workflow_runs: [{ id: 60 }, { id: 50 }] });
+      if (path.includes("event=schedule")) return JSON.stringify({ workflow_runs: [{ id: 70, conclusion: "cancelled" }, { id: 60, conclusion: "failure" }, { id: 55, conclusion: "failure" }, { id: 50, conclusion: "success" }] });
       throw new Error(`unexpected ${path}`);
     };
     const ctx = gather({ env, config, cwd: repo, gh });
@@ -90,7 +93,7 @@ describe("gather", () => {
       changedSince: ["src/b.js"],
     });
     expect(ctx.footprints).toEqual({ version: 1, tests: { "test/a.test.js": ["src/a.js"] } });
-    expect(readsSummary(ctx.reads)).toBe("GitHub reads: previous failed run 91, footprint map from run 50, tested-tree pull request none.");
+    expect(readsSummary(ctx.reads)).toBe("GitHub reads: previous failed run 91, footprint map from run 55, tested-tree pull request none.");
   });
 
   describe("the default-branch push's tested-tree read", () => {

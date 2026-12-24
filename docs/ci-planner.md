@@ -37,6 +37,8 @@ Pull requests test what a change reaches; a nightly run tests everything. A repo
 - `durations` maps a test file to seconds; a missing file counts as the median. Groups are balanced by it. The
   `ci-plan` action's `durations` input (or `--durations <file>`) names a JSON file of the same shape that replaces it, so a
   measured map need not be copied into `ci.json`.
+- `min_group_seconds` (default 60): a job gets another matrix group only while its groups would each stay at least this
+  long, so a handful of reached files run in one or two groups instead of filling the cap. `0` always fills the cap.
 - `max_test_jobs` caps matrix groups across all test jobs: pull-request modes use `pull_request`, everything else
   (schedule, dispatch, default-branch push) uses `night`. More test jobs than the cap is a configuration error.
 - `main_push`: `reached` plans the merge diff; `full` tests everything on each merge.
@@ -60,7 +62,7 @@ Pull requests test what a change reaches; a nightly run tests everything. A repo
 
 A `hold` run skips every job, and `ci-required` fails it ("the plan is on hold"), so a pull request waiting for
 OpenSpec finalization cannot read as green; finalization pushes a new head that gets the real run.
-Without a footprint map (no green nightly with an uploaded `ci-footprints` artifact) each job a change reaches runs
+Without a footprint map (no recent nightly with an uploaded `ci-footprints` artifact) each job a change reaches runs
 its full set. Hold looks only at change folders the pull request itself adds or edits.
 
 ## Wiring a workflow
@@ -128,8 +130,8 @@ reporter flags are how `failed-tests.json` is written.
 each test file's process loaded; a browser test lists the modules its page was served in a JSON file passed as
 `browser-modules`. In the nightly, a final job (`needs` the test jobs, `if: always()`) calls
 `timurproko/MyWorkflows/actions/ci-footprints@main`, which merges the uploaded parts into `ci-footprints.json` and uploads
-it as `ci-footprints`; the planner reads the newest green nightly's artifact on the default branch. The map refreshes
-only on green nights; a long red streak leaves the last green map in use. Every run
+it as `ci-footprints`; the planner reads the artifact of the newest finished nightly on the default branch whose footprints
+job passed, even when other jobs of that night failed. The map refreshes only on nights where that job passes. Every run
 uploads `failed-tests-<job>-<group>` (`failed-tests.json`: the failing test files), which the next `fix` plan reads.
 Other runners write `{ "version": 1, "job": "<id in ci.json>", "group": <matrix group number>, "files": [...] }`
 themselves, one per group, even when `files` is empty: the planner matches a report to a failed job by `job` and

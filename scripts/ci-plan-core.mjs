@@ -44,6 +44,8 @@ export function normalizeConfig(raw) {
   for (const key of ["pull_request", "night"]) {
     if (!Number.isInteger(max[key]) || max[key] < 1) throw new Error(`max_test_jobs.${key} must be a positive integer`);
   }
+  const minGroupSeconds = raw.min_group_seconds ?? 60;
+  if (typeof minGroupSeconds !== "number" || !(minGroupSeconds >= 0)) throw new Error("min_group_seconds must be a non-negative number");
   const mainPush = raw.main_push ?? "reached";
   const fixScope = raw.fix_scope ?? "failed-plus-reach";
   if (!MODE_VALUES.main_push.includes(mainPush)) throw new Error(`main_push must be ${MODE_VALUES.main_push.join(" or ")}`);
@@ -53,6 +55,7 @@ export function normalizeConfig(raw) {
     globalInputs: list(raw.global_inputs, "global_inputs"),
     durations: raw.durations ?? {},
     maxTestJobs: { pull_request: max.pull_request, night: max.night },
+    minGroupSeconds,
     mainPush,
     fixScope,
     openspecDir: raw.openspec_changes_dir ?? "openspec/changes",
@@ -195,7 +198,7 @@ export function balance(files, count, durations) {
   return groups.filter((g) => g.files.length).map((g) => ({ files: g.files.sort(), seconds: g.seconds }));
 }
 
-function allocateGroups(selected, budget, durations) {
+function allocateGroups(selected, budget, durations, minGroupSeconds) {
   const fallback = median(Object.values(durations));
   const total = (files) => files.reduce((s, f) => s + (durations[f] ?? fallback), 0);
   const ids = Object.keys(selected);
@@ -210,7 +213,8 @@ function allocateGroups(selected, budget, durations) {
       const load = total(selected[id]) / counts[id];
       if (!best || load > best.load) best = { id, load };
     }
-    if (!best) break;
+    // Splitting a job halves its load; stop when the halves would be shorter than a group is worth starting a runner for.
+    if (!best || best.load < 2 * minGroupSeconds) break;
     counts[best.id]++;
   }
   return counts;
@@ -290,7 +294,7 @@ export function planCi(rawConfig, ctx) {
   }
 
   const matrix = {};
-  const counts = Object.keys(selected).length ? allocateGroups(selected, budget, config.durations) : {};
+  const counts = Object.keys(selected).length ? allocateGroups(selected, budget, config.durations, config.minGroupSeconds) : {};
   for (const [id, files] of Object.entries(selected)) {
     if (!files.length) { jobs[id] = { ...jobs[id], state: "skip", reason: "no test files selected" }; continue; }
     const groups = balance(files, counts[id], config.durations);
