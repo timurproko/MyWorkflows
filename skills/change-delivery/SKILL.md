@@ -434,6 +434,8 @@ Do not run it or any live label apply/prune without separate named-repository au
   Optional default pruning excludes managed current/historical names and needs separate explicit consent.
   Implementation approval never authorizes variables, permissions, pruning or live label writes.
 
+Review-label automation (Build, Review, Approved and Ready labels) was removed from MyWorkflows: the review-label workflows and caller templates no longer exist, so CI does not assign these labels. The text below describes the retired behavior and is kept for history.
+
 The separate reusable `.github/workflows/review-labels.yml` advisory `review-label-reconciliation` job enforces open-PR exclusivity, whoever adds a managed
 current/historical name, bot or person. It reads fresh assignments and ranks each exact assigned name by its latest
 `labeled` event's `created_at` timestamp; event-id ordering breaks ties between equal timestamps independently of job execution order.
@@ -449,8 +451,7 @@ A naked historic Approved label cannot be backfilled into a head-bound approval.
 Closed/merged PRs use the shared all-role closure cleanup, including late additions after close. The existing opt-out applies before token minting or API reads.
 The sole live-state assignment writer runs one job per PR at a time with `queue: max` and `cancel-in-progress: false`: normal bursts drain without pending-job replacement, and every writer reads current state even after reverse discovery order. Immutable approval/push capture precedes the writer in its own multi-pending group; fresh snapshots retry at most three times rather than silently consuming the final changed snapshot. The separate caller handles evidence capture and closure; Delivery has no label jobs. Only the proven current evaluator check is excluded from the zero-context fallback. Pending advisory work can delay Ready under the existing rules, and GitHub caps each group at 100 pending jobs. No fixed latency SLA is claimed. History delays/API failures, overflow or explicit cancellation, and the non-atomic read/DELETE race remain limits, not a cross-controller lock or timed recovery guarantee.
 Own open-PR label writes from configured App 4942462 and Bot login openspec-ci[bot] fail immediate job-level guards before discovery, runners or the concurrency group, including for installed callers. Adding Ready produces skipped advisory entries, not a new pending/queued reconciliation check; otherwise-complete checks stay settled. Editable label names are not hard-coded. People/other bots and closed-PR late additions still run; unknown App identities take the conservative normal path. No new variable, scope or setting is needed. The minimal caller retains PR lifecycle/body/draft/head, submitted/dismissed reviews and people/other-bot label changes. Remove workflow_run, check_run, check_suite and status from existing label callers; CI-only changes do not wake the evaluator. See the rollout guide for the caller edits; no external repository is edited.
-Adopt the separate `templates/review-labels-caller.yml` as `.github/workflows/review-labels.yml`,
-forwarding review, push/body/draft and PR label events; keep both label actions out of delivery and test triggers.
+The review-label caller was removed; do not adopt one, and keep label events out of delivery and test triggers.
 The separate caller evaluates complete delivery and GitHub readiness without approving unreviewed commits.
 CI completion alone never refreshes Ready. Repositories without the label caller do not capture push evidence or
 clean up assignments on closure, and cannot bind old labels to an approval head. A skipped required job can
@@ -461,9 +462,7 @@ no policy change or apply is automatic. See `docs/delivery-labels.md` for exact 
 consent requirements. The earlier xrbuild CI label subscription was repaired separately; never reintroduce it.
 
 Closure cleanup and late-addition recovery require the separate label caller above.
-Optional manual dispatch uses `templates/review-label-sweep-caller.yml` as `.github/workflows/review-label-sweep.yml`,
-with `apply: false` by default. Only separately authorized `apply: true` removes all managed roles, including Approved aliases.
-Never dispatch a sweep as part of implementation. Historical recovery is manual-only: `delivery labels-sweep --repo owner/name` reports managed current/historical
+The manual sweep workflow was removed. Historical recovery is local-only: `delivery labels-sweep --repo owner/name` reports managed current/historical
 assignments on closed/merged PRs, read-only by default. Inspect a fresh report and obtain separate named-repository
 authorization before `delivery labels-sweep --repo owner/name --apply`; never run it automatically or as part of
 implementation. It uses the signed-in credential, paginates PRs/assignments, checks current closure before each

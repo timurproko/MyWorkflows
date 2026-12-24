@@ -57,15 +57,9 @@ describe("minimal completed-workflow readiness ingress", () => {
     await expect(runLabelAutomation({ api, environment, event: event({ action: "edited", pull_request: pull() }) })).rejects.toThrow("not associated");
     expect(api).not.toHaveBeenCalled();
   });
-  it("keeps installed label-only callers and trusted PR event discovery", async () => {
+  it("keeps trusted PR event discovery and the delivery caller's read permissions", async () => {
     expect(await discover("pull_request_target", event({ action: "labeled", pull_request: pull() }))).toEqual([1]);
     expect(await discover("pull_request_target", event({ action: "synchronize", pull_request: pull() }))).toEqual([1]);
     expect(parse(await readFile("templates/delivery-caller.yml", "utf8")).permissions).toEqual({ contents: "write", "pull-requests": "read" });
-    const labels = parse(await readFile(".github/workflows/review-labels.yml", "utf8"));
-    for (const job of Object.values(labels.jobs) as any[]) {
-      expect(job["continue-on-error"]).toBe(true);
-      expect(job.steps[0].with).toMatchObject({ repository: "timurproko/MyWorkflows", ref: "${{ inputs.tools_ref }}", "persist-credentials": false });
-      expect(JSON.stringify(job)).not.toMatch(/download-artifact|pull_request.head.ref/);
-    }
   });
 });

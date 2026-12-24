@@ -6,7 +6,6 @@ import { readinessCandidates } from "../scripts/ready-label-events.mjs";
 
 const load = async (path: string) => (await readFile(path, "utf8")).replace(/\r\n/g, "\n");
 const sharedPath = ".github/workflows/delivery.yml";
-const labelsPath = ".github/workflows/review-labels.yml";
 
 function job(workflow: string, name: string): string {
   const start = workflow.indexOf(`\n  ${name}:\n`);
@@ -67,7 +66,6 @@ describe("label-only delivery events", () => {
       for (const name of ["finalize", "check", "refresh", "branch-cleanup", "diagnostics"]) {
         expect(enabled(job(workflow, name), action, eventName), name).toBe(false);
       }
-      expect(enabled(job(await load(labelsPath), "review-label-reconciliation"), action, eventName, {}, "skipped")).toBe(false);
     }
   });
 
@@ -149,38 +147,6 @@ describe("label-only delivery events", () => {
     expect(await load(".github/workflows/test.yml")).toMatch(/  pull_request:\n  push:/);
   });
 
-  it("isolates the advisory reconciliation job with trusted tooling and a scoped token", async () => {
-    const workflow = await load(sharedPath);
-    const labels = await load(labelsPath);
-    const section = job(labels, "review-label-reconciliation");
-    expect(workflow).not.toContain("review-label-reconciliation:");
-    expect(workflow).not.toContain("review-labels.yml");
-    expect(labels.match(/^  [a-z][\w-]*:/gm)).toEqual(["  workflow_call:", "  discover:", "  capture:", "  review-label-reconciliation:"]);
-    expect(section).toContain("    continue-on-error: true");
-    expect(section).toContain("    needs: [discover, capture]");
-    const concurrency = section.match(/^    concurrency:\n((?:      .*\n)+)/m)?.[1];
-    expect(concurrency).toBeDefined();
-    expect(concurrency).toContain("group: delivery-review-label-reconciliation-${{ github.repository }}-${{ matrix.pr }}");
-    expect(concurrency).toMatch(/^      queue: max$/m);
-    expect(concurrency).toMatch(/^      cancel-in-progress: false$/m);
-    expect(section).toContain("repository: timurproko/MyWorkflows");
-    expect(section).toContain("ref: ${{ inputs.tools_ref }}");
-    expect(section).toContain("persist-credentials: false");
-    expect(section).toContain("vars.DELIVERY_LABELS_ENABLED != 'false'");
-    expect(section).toContain("permission-pull-requests: write");
-    expect(section).not.toMatch(/permission-(contents|issues|workflows): write/);
-    expect(section).toContain("GH_TOKEN: ${{ steps.review-labels-app.outputs.token }}");
-    expect(section).toContain("LABELS_APP_TOKEN: ${{ steps.review-labels-app.outputs.token }}");
-    expect(section).toContain("LABELS_OPERATION: ready");
-    expect(section).toContain("READINESS_READ_TOKEN: ${{ github.token }}");
-    expect(section).not.toMatch(/head.sha|user.login/);
-    expect(section).toContain("github.event.sender.login == 'openspec-ci[bot]'");
-    for (const name of ["finalize", "check", "refresh", "branch-cleanup"]) {
-      expect(job(workflow, name)).not.toMatch(/^    needs:.*review-label-reconciliation/m);
-    }
-    expect(await load(".github/protection.json")).not.toContain("Reconcile managed review labels (advisory)");
-  });
-
   it("discovers valid PR lifecycle events including closed/late additions without trusting stage state", async () => {
     for (const action of ["labeled", "unlabeled", "synchronize", "closed", "reopened", "edited", "converted_to_draft"]) {
       for (const state of ["open", "closed"]) expect(await readinessCandidates({ repository: "owner/repo", eventName: "pull_request_target",
@@ -193,33 +159,5 @@ describe("label-only delivery events", () => {
     const reference = await load(".github/workflows/reference-labels.yml");
     expect(reference).toContain("  label:\n    types: [edited, created, deleted]");
     expect(reference).toContain("github.event_name == 'label' || inputs.apply");
-  });
-});
-
-// Intent: the shared review-labels graph must not hold runners for events that cannot change readiness (XR2-521 follow-up).
-describe("advisory review-labels runner use", () => {
-  const prEvent = (action: string, extra = {}) => ({ action, repository: { default_branch: "main" },
-    pull_request: { state: "open", draft: false, merged: false, base: { ref: "main" }, user: { login: "maintainer" } }, ...extra });
-
-  it("skips discovery before a runner on a title-only edit and keeps body and base edits", async () => {
-    const discover = job(await load(labelsPath), "discover");
-    expect(enabled(discover, "edited", "pull_request_target", { event: prEvent("edited", { changes: { title: { from: "old" } } }) })).toBe(false);
-    expect(enabled(discover, "edited", "pull_request_target", { event: prEvent("edited", { changes: { body: { from: "" } } }) })).toBe(true);
-    expect(enabled(discover, "edited", "pull_request_target", { event: prEvent("edited", { changes: { base: { ref: { from: "dev" } } } }) })).toBe(true);
-    expect(enabled(discover, "synchronize", "pull_request_target")).toBe(true);
-  });
-
-  it("captures evidence only when a review label is asked for", async () => {
-    const { captureWanted } = await import("../scripts/discover-ready-labels.mjs");
-    const withLabels = (action: string, names: string[], label?: string) => ({ action, label: label && { name: label },
-      pull_request: { labels: names.map(name => ({ name })) } });
-    expect(await captureWanted(withLabels("synchronize", ["bug"]))).toBe(false);
-    expect(await captureWanted(withLabels("synchronize", ["ready"]))).toBe(false);
-    expect(await captureWanted(withLabels("synchronize", ["bug", "review"]))).toBe(true);
-    expect(await captureWanted(withLabels("synchronize", ["approved"]))).toBe(true);
-    expect(await captureWanted(withLabels("synchronize", ["🤖 Under review"]))).toBe(true);
-    expect(await captureWanted(withLabels("labeled", ["approved"], "approved"))).toBe(true);
-    expect(await captureWanted(withLabels("labeled", ["review"], "review"))).toBe(false);
-    expect(await captureWanted(withLabels("edited", ["review"]))).toBe(false);
   });
 });

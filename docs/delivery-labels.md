@@ -1,5 +1,7 @@
 # Delivery labels
 
+Review-label automation (Build, Review, Approved and Ready labels) was removed from MyWorkflows: the review-label workflows and caller templates no longer exist, so CI does not assign these labels. The text below describes the retired behavior and is kept for history.
+
 For green Ready, the approval-evidence model, exact caller YAML for every adopter and pre-adoption behavior,
 see [Ready rollout](ready-label-rollout.md). Ready is complete delivery plus GitHub's protected merge-state decision, with or without review; lime Approved is covered approval while readiness conditions remain unmet. Protected CLEAN/HAS_HOOKS qualifies, advisory-only proven non-required UNSTABLE may qualify, and UNKNOWN retries; no competing protected latest-attempt selection remains. Positively zero required contexts instead require completed success/skipped latest head checks, success-only latest legacy statuses and at least one verified successful non-evaluator GitHub Actions workflow check. Empty, skipped-only, status-only and evaluator-only evidence never qualifies; only the provenance-verified running evaluator check is excluded. Unknown protection or producer evidence never grants Ready; protected required satisfaction is GitHub's decision. The same guide documents queued approval-capture deferral, push-stable Review precedence, explicit rework vetoes, add-before-remove stage continuity, exact App restoration coverage, the Ready guarantees table and full-run recomputation without a push. This page retains the definition/reference/cleanup contracts.
 

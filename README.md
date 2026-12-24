@@ -76,8 +76,7 @@ See [docs/ci-planner.md](docs/ci-planner.md).
 ## Adopting it in a repository
 
 1. Install the delivery bot (GitHub App) on the repository. Store its App id as the Actions variable `DELIVERY_BOT_APP_ID` and its private key as the secret `DELIVERY_BOT_PRIVATE_KEY`; every repository uses these two names.
-2. Copy `templates/delivery-caller.yml` to `.github/workflows/delivery.yml`, unchanged. For advisory review-label
-   exclusivity, also copy `templates/review-labels-caller.yml` to `.github/workflows/review-labels.yml`; never add label events to delivery or test callers.
+2. Copy `templates/delivery-caller.yml` to `.github/workflows/delivery.yml`, unchanged. Do not add a review-label caller; never add label events to delivery or test callers.
 3. Name your CI gate `CI required` and run it on default-branch pushes as well as PRs. Inspect `delivery fast-merge --repo <owner/name>`
    for effective rules/classic protection, queues, required checks and exact read-only strict-bit proposals. No apply mode exists
    for this diagnostic. The default is non-strict checks, both `CI required` and `delivery / Delivery check`, squash and linear history.
@@ -96,6 +95,8 @@ The target branch is the repository's default branch. Only repositories that nee
 optional override described below.
 
 ## Base labels and agent review
+
+> Review-label automation (Build, Review, Approved and Ready labels) was removed from MyWorkflows: the review-label workflows and caller templates no longer exist, so CI does not assign these labels. The text below describes the retired behavior and is kept for history.
 
 `labels/base.json` publishes four permanently stable role keys and their editable names/history:
 
@@ -187,16 +188,7 @@ current facts, independent of discovery order. The zero-context self-check exclu
 settle; GitHub limits each group to 100 pending jobs. API failures, history delays, overflow/explicit cancellation,
 and the non-atomic read/DELETE race remain limits. The exclusivity subroutine adds/restores nothing. The readiness
 subroutine separately captures head-bound approval and computes stages; drafts, open outcomes or non-green required CI never qualify for Ready, but valid approval can show Approved while waiting.
-Add the separate caller from `templates/review-labels-caller.yml` for PR and review events only;
-keep both label actions out of delivery and test triggers. The [exact seven-consumer caller files and policy/test audit](docs/delivery-labels.md#scheduling-and-assignment-only-events)
-include required Actions-policy allowlisting and the historical xrbuild label-triggered CI issue, repaired separately.
-Keep label additions/removals and body-only edits out of test triggers.
-Close and late-addition cleanup require the separate label caller above. Callers tracking `main` skip forwarded
-CI events before runner allocation; pinned callers update the workflow ref and matching `tools_ref` together.
-For manual historical recovery, optionally copy `templates/review-label-sweep-caller.yml` to
-`.github/workflows/review-label-sweep.yml`; dispatch with `apply: false` to report, and only after separate
-named-repository authorization with `apply: true` to remove all managed roles, including Approved aliases.
-No sweep is run as part of this change. Older closed PRs are not swept automatically.
+The review-label caller and sweep workflows were removed; no repository adds them.
 `delivery labels-sweep --repo owner/name` is an explicit,
 read-only report; `--apply` removes only managed assignments on still-closed PRs, with pagination and reopen
 checks. Obtain separate named-repository authorization and inspect a fresh report before applying; the command
