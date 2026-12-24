@@ -132,10 +132,11 @@ These are the contents for **separate follow-up PRs**. They are examples, not de
     "agentCommits": true,
     "defaultFolders": ["projects/apps/{app}"]
   },
+  "planning": { "review": "draft-pr" },
   "smallChanges": "batch"
 }
 ```
 
 Only the private workspace defaults app work under `projects/apps/<app>` to live. Both opt into own-file live
-commits. Core selects recorded plan approval and separate small changes; the private workspace keeps draft plans and
+commits. Core uses the shared defaults (recorded plan approval, separate small changes); the private workspace keeps draft plans and
 small-change batches. Remove or omit the corresponding policy keys to keep any shared default.

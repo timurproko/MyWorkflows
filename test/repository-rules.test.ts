@@ -291,7 +291,7 @@ describe("repository policy schema and snapshots", () => {
     await writeFile(join(dir, "repo.json"), bytes({ version: 1, planning: { review: "recorded-approval" }, smallChanges: "batch", skills: ["local"] }));
     await writeFile(join(localSkill, "SKILL.md"), "Accepted build guidance.\n");
     expect((await inspectCheckoutRules(local)).policy).toMatchObject({ smallChanges: "batch", planning: { review: "recorded-approval" } });
-    expect((await readAcceptedRepositoryRules({ cwd: localSkill })).policy).toMatchObject({ smallChanges: "separate", planning: { review: "draft-pr" } });
+    expect((await readAcceptedRepositoryRules({ cwd: localSkill })).policy).toMatchObject({ smallChanges: "separate", planning: { review: "recorded-approval" } });
     git(local, "add", "--", ".delivery");
     git(local, "commit", "-m", "adopt");
     expect((await readAcceptedRepositoryRules({ cwd: local })).policy).toMatchObject({ smallChanges: "separate", planning: { review: "recorded-approval" } });
