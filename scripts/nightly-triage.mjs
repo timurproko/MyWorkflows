@@ -149,9 +149,11 @@ export function cleanEnvironment(env = process.env) {
 /**
  * git bisect for up to five failing test files, sharing one time budget. `command` holds `{file}`, runs from the repo
  * root and exits non-zero on failure. The command must fail at `bad` and pass at `good` before git bisects, or a flaky
- * or broken command would name an innocent commit. Returns [{ file, result }].
+ * or broken command would name an innocent commit. `setup`, when given, runs first at every checkout (also each bisect
+ * step), from the repo root with the same environment and time budget; a commit where it fails is skipped by git
+ * bisect (exit 125) and ends the file early when it fails at the failing or last green commit. Returns [{ file, result }].
  */
-export function bisectFiles({ repo, good, bad, files, command, budgetMs = BISECT_BUDGET_MS, now = Date.now, env = cleanEnvironment() }) {
+export function bisectFiles({ repo, good, bad, files, command, setup = "", budgetMs = BISECT_BUDGET_MS, now = Date.now, env = cleanEnvironment() }) {
   const deadline = now() + budgetMs;
   const results = [];
   const git = (...a) => spawnSync("git", ["-C", repo, ...a], { encoding: "utf8" });
@@ -159,22 +161,27 @@ export function bisectFiles({ repo, good, bad, files, command, budgetMs = BISECT
   const origin = head === "HEAD" ? git("rev-parse", "HEAD").stdout.trim() : head;
   const timedOut = (r) => r.error?.code === "ETIMEDOUT";
   for (const file of files.slice(0, MAX_BISECT_FILES)) {
-    const shell = ["sh", "-c", command.replaceAll("{file}", JSON.stringify(file))];
+    const run = command.replaceAll("{file}", JSON.stringify(file));
+    const shell = ["sh", "-c", run];
+    // 125 tells git bisect to skip a commit that cannot be built; it is never the test's own verdict.
+    const stepShell = setup ? ["sh", "-c", `(\n${setup}\n) || exit 125\n${run}`] : shell;
     const at = (sha) => {
       git("checkout", "--quiet", "--detach", sha);
-      return spawnSync(shell[0], shell.slice(1), { cwd: repo, env, encoding: "utf8", timeout: Math.max(deadline - now(), 1) });
+      return spawnSync(stepShell[0], stepShell.slice(1), { cwd: repo, env, encoding: "utf8", timeout: Math.max(deadline - now(), 1) });
     };
     const finish = (result) => results.push({ file, result });
     if (deadline - now() <= 0) { finish("not bisected: the 40 minute budget was used"); continue; }
     const atBad = at(bad);
     if (timedOut(atBad)) { finish("stopped: the 40 minute budget ran out"); continue; }
+    if (setup && atBad.status === 125) { finish("not bisected: the setup command failed at the failing commit"); continue; }
     if (atBad.status === 0) { finish("not reproduced at the failing commit (flaky or already fixed)"); continue; }
     const atGood = at(good);
     if (timedOut(atGood)) { finish("stopped: the 40 minute budget ran out"); continue; }
+    if (setup && atGood.status === 125) { finish("not bisected: the setup command failed at the last green night"); continue; }
     if (atGood.status !== 0) { finish("fails at the last green night too (the command may not work in this environment)"); continue; }
     git("bisect", "reset");
     git("bisect", "start", bad, good);
-    const stepper = spawnSync("git", ["-C", repo, "bisect", "run", ...shell], { env, encoding: "utf8", timeout: Math.max(deadline - now(), 1) });
+    const stepper = spawnSync("git", ["-C", repo, "bisect", "run", ...stepShell], { env, encoding: "utf8", timeout: Math.max(deadline - now(), 1) });
     const found = /([0-9a-f]{40}) is the first '?bad'? commit/.exec(stepper.stdout ?? "");
     if (found) finish(`first bad commit ${git("log", "-1", "--format=%h %s", found[1]).stdout.trim()}`);
     else if (timedOut(stepper)) finish("stopped: the 40 minute budget ran out");
@@ -273,7 +280,7 @@ async function main(a) {
     const files = failedTestFiles(repoName, run.id, process.env.GH_WORKFLOW_TOKEN);
     if (config.bisect_command && files.length) {
       git("checkout", "--quiet", "--detach", run.head_sha);
-      bisect.push(...bisectFiles({ repo: a.repo, good: lastGreenSha, bad: run.head_sha, files, command: config.bisect_command }));
+      bisect.push(...bisectFiles({ repo: a.repo, good: lastGreenSha, bad: run.head_sha, files, command: config.bisect_command, setup: config.bisect_setup_command }));
     }
   }
   const summary = failureSummary({ runUrl: run.html_url, sha: run.head_sha, jobs: detailed, merges, bisect, lastGreenSha });
