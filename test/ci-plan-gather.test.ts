@@ -6,10 +6,11 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { normalizeConfig } from "../scripts/ci-plan-core.mjs";
+import { normalizeConfig, planCi } from "../scripts/ci-plan-core.mjs";
 import { gather, readsSummary } from "../scripts/ci-plan.mjs";
 
-const config = normalizeConfig({ jobs: { node: { tests: ["test/**/*.test.js"], inputs: ["src/**"] } }, max_test_jobs: { pull_request: 4, night: 6 } });
+const raw = { jobs: { node: { tests: ["test/**/*.test.js"], inputs: ["src/**"] } }, max_test_jobs: { pull_request: 4, night: 6 } };
+const config = normalizeConfig(raw);
 let repo: string;
 let base: string;
 let head: string;
@@ -94,6 +95,51 @@ describe("gather", () => {
     });
     expect(ctx.footprints).toEqual({ version: 1, tests: { "test/a.test.js": ["src/a.js"] } });
     expect(readsSummary(ctx.reads)).toBe("GitHub reads: previous failed run 91, footprint map from run 55, tested-tree pull request none.");
+  });
+
+  describe("the previous run of a pull request", () => {
+    // Pull request 7's completed runs, oldest first, each with the plan mode its own ci-plan artifact records.
+    const github = (runs: { id: number; conclusion: string; mode: string }[]) => (args: string[]) => {
+      if (args[0] === "run") {
+        const [, , id, , , , pattern, , dir] = args;
+        const run = runs.find((r) => r.id === Number(id));
+        if (pattern !== "ci-plan" || !run) throw Object.assign(new Error("x"), { stderr: "no valid artifacts found to download" });
+        writeFileSync(join(dir, "ci-plan.json"), JSON.stringify({ version: 1, mode: run.mode, jobs: {} }));
+        return "";
+      }
+      const path = args[1];
+      if (path.includes("event=pull_request&status=completed")) {
+        return JSON.stringify({ workflow_runs: runs.map((r, i) => ({ id: r.id, conclusion: r.conclusion, created_at: `2026-12-23T1${i}:00:00Z`, head_sha: base, pull_requests: [{ number: 7 }] })) });
+      }
+      if (/runs\/\d+\/jobs/.test(path)) return JSON.stringify({ jobs: [{ name: "Node tests 1/1", conclusion: "failure" }] });
+      if (path.includes("event=schedule")) return JSON.stringify({ workflow_runs: [] });
+      throw new Error(`unexpected ${path}`);
+    };
+    const read = (gh: (a: string[]) => string) => {
+      vi.spyOn(console, "log").mockImplementation(() => {});
+      const ctx = gather({ env, config, cwd: repo, gh });
+      expect(logged().filter((l) => l.startsWith("::warning"))).toEqual([]);
+      return ctx;
+    };
+
+    // A finalization push may cancel the OpenSpec hold run or find it already finished; the finalized head must plan the
+    // same either way, and as reached, so its green run lets the merge's push skip its tree.
+    it("plans the head after a finished hold or light run as reached, the same plan as after a cancelled one", () => {
+      for (const mode of ["hold", "light"]) {
+        const [finished, cancelled] = ["failure", "cancelled"].map((conclusion) => read(github([{ id: 95, conclusion, mode }])));
+        expect(finished.previous).toBeNull();
+        expect(planCi(raw, finished).mode).toBe("reached");
+        expect(planCi(raw, finished)).toEqual(planCi(raw, cancelled));
+      }
+    });
+
+    it("builds the fix plan on the failed run before a hold run, as when the hold run was cancelled", () => {
+      const runs = (conclusion: string) => [{ id: 91, conclusion: "failure", mode: "reached" }, { id: 95, conclusion, mode: "hold" }];
+      const [finished, cancelled] = ["failure", "cancelled"].map((conclusion) => read(github(runs(conclusion))));
+      expect(finished.previous).toMatchObject({ runId: 91, plan: { mode: "reached" } });
+      expect(finished.previous).toEqual(cancelled.previous);
+      expect(readsSummary(finished.reads)).toBe("GitHub reads: previous failed run 91, footprint map from run none, tested-tree pull request none.");
+    });
   });
 
   describe("the default-branch push's tested-tree read", () => {
