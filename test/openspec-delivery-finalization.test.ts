@@ -349,9 +349,10 @@ describe("in-branch OpenSpec delivery finalization", () => {
       body: body(), implementation, repository: "owner/repo", number: 42, targetSha: "b".repeat(40), toolRoot });
 
     // The target's spec is still the one the head was finalized against, so replay reproduces the head's spec.
-    expect(await replay(spec(requirement("preserve existing behavior")))).toBe(true);
-    expect(await replay(spec(`${requirement("preserve existing behavior")}\n### Requirement: Other behavior\nThe system SHALL keep the other behavior.\n\n#### Scenario: Other\n- **WHEN** the other path runs\n- **THEN** it SHALL keep working\n`)))
-      .toBe(false);
+    const finalized = await head.blob(specPath);
+    expect((await replay(spec(requirement("preserve existing behavior")))).get(specPath)).toEqual(finalized);
+    expect((await replay(spec(`${requirement("preserve existing behavior")}\n### Requirement: Other behavior\nThe system SHALL keep the other behavior.\n\n#### Scenario: Other\n- **WHEN** the other path runs\n- **THEN** it SHALL keep working\n`)))
+      .get(specPath)).not.toEqual(finalized);
     expect(read.filter(path => path.startsWith(earlier))).toEqual([]);
   }, 60_000);
 });

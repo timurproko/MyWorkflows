@@ -14,6 +14,7 @@ import {
   strictRefreshRequired,
   type RefreshRequester,
 } from "../scripts/ready-pull-request-refresh.mjs";
+import { CLEAN, CONFLICT, history } from "./spec-base-history";
 
 const execFileAsync = promisify(execFile);
 const repository = "timurproko/a1";
@@ -437,6 +438,58 @@ describe("ready pull-request refresh reconciliation", () => {
     };
     await expect(refreshReadyPullRequests({ repository, request })).rejects.toMatchObject({ status: 403 });
     expect(github.updates).toEqual([]);
+  });
+});
+
+// Intent: a pull request with no conflict merges without updating to main; only a conflict merges main into it and runs
+// the full suite again (the maintainer's standing CI ruling). Each case is one real pull request at one of its bot merges.
+describe("refresh of a finalized OpenSpec pull request behind its target", () => {
+  const real = history();
+  const prefix = `/repos/${real.repository}`;
+  function linked(recorded: typeof CLEAN, mergeable: boolean) {
+    const writes: string[] = [];
+    const repairs: number[] = [];
+    const ok = (body: unknown) => ({ status: 200, body });
+    const request: RefreshRequester = async (path, options = {}) => {
+      if ((options.method ?? "GET") !== "GET") { writes.push(`${options.method} ${path}`); throw new Error(`unexpected ${options.method} ${path}`); }
+      if (path === `${prefix}/pulls?state=open&base=develop&per_page=100&page=1`) return ok([{ number: real.pull }]);
+      if (path === `${prefix}/pulls/${real.pull}`) return ok({ number: real.pull, state: "open", draft: false, mergeable, user: { login: "maintainer" },
+        body: real.body, base: { ref: "develop", repo: { full_name: real.repository } }, head: { sha: recorded.head, repo: { full_name: real.repository } } });
+      if (path === `${prefix}/git/ref/heads/develop`) return ok({ object: { sha: recorded.target } });
+      if (path === `${prefix}/rules/branches/develop?per_page=100&page=1`) return ok([]);
+      const compare = new RegExp(`^${prefix}/compare/([0-9a-f]{40})\\.\\.\\.([0-9a-f]{40})(?:\\?per_page=1)?$`).exec(path);
+      if (compare?.[1] === recorded.target && compare[2] === recorded.head) {
+        return ok({ status: "diverged", behind_by: recorded.behindBy, merge_base_commit: { sha: recorded.mergeBase } });
+      }
+      if (compare?.[1] === recorded.mergeBase && [recorded.head, recorded.target].includes(compare[2]!)) {
+        return ok({ status: "ahead", merge_base_commit: { sha: recorded.mergeBase } });
+      }
+      const tree = new RegExp(`^${prefix}/git/trees/([0-9a-f]{40})\\?recursive=1$`).exec(path);
+      if (tree) return ok({ truncated: false, tree: [...real.tree(tree[1]!)].map(([file, sha]) => ({ path: file, sha, mode: "100644", type: "blob" })) });
+      const blob = new RegExp(`^${prefix}/git/blobs/([0-9a-f]{40})$`).exec(path);
+      if (blob) {
+        const bytes = real.blob(blob[1]!);
+        return ok({ encoding: "base64", content: bytes.toString("base64"), size: bytes.length });
+      }
+      throw new Error(`unexpected GET ${path}`);
+    };
+    const refresh = () => refreshReadyPullRequests({ repository: real.repository, request,
+      reconcileLinked: async number => { repairs.push(number); return { disposition: "refinalized" }; } });
+    return { refresh, writes, repairs };
+  }
+
+  it("leaves a head whose spec merges cleanly into the target as it is, merging nothing into it", async () => {
+    const f = linked(CLEAN, true);
+    expect(await f.refresh()).toEqual([{ disposition: "skipped", number: real.pull, headSha: CLEAN.head, targetSha: CLEAN.target,
+      behindBy: CLEAN.behindBy, reason: "non-strict protection; conflict-free head is merely behind" }]);
+    expect(f.repairs).toEqual([]);
+    expect(f.writes).toEqual([]);
+  });
+  it("hands a head whose spec conflicts with the target's to the publisher that merges the target in", async () => {
+    const f = linked(CONFLICT, false);
+    expect(await f.refresh()).toMatchObject([{ disposition: "refinalized", number: real.pull, headSha: CONFLICT.head, reason: "spec base invalidated" }]);
+    expect(f.repairs).toEqual([real.pull]);
+    expect(f.writes).toEqual([]);
   });
 });
 

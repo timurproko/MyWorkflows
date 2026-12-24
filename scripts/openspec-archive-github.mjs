@@ -89,7 +89,13 @@ export function archiveReaderFromGet(repository, get) {
       throw archiveFailure("commit-ancestry");
     }
   }
-  return { repository, prefix, get, pages, ancestor };
+  async function mergeBase(base, head) {
+    if (!SHA.test(base) || !SHA.test(head)) throw archiveFailure("commit-identity");
+    const sha = (await get(`${prefix}/compare/${base}...${head}`)).merge_base_commit?.sha;
+    if (!SHA.test(sha ?? "")) throw archiveFailure("commit-ancestry");
+    return sha;
+  }
+  return { repository, prefix, get, pages, ancestor, mergeBase };
 }
 
 async function snapshotBytes(snapshot, paths) {
@@ -158,7 +164,7 @@ export async function inspectDeliveryBaseImpact(reader, pull, implementation, va
     return cache.get(sha);
   };
   return await classifySpecBase({ baseline: value.manifest.specBaseSha, target: targetSha, head: pull.head.sha,
-    change: implementation.change, archive: implementation.archive, ancestor: reader.ancestor, snapshot,
+    change: implementation.change, archive: implementation.archive, ancestor: reader.ancestor, mergeBase: reader.mergeBase, snapshot,
     replay: options => replaySpecSnapshot({ ...options, body: pull.body, implementation, repository: reader.repository,
       number: pull.number, targetSha }) });
 }
