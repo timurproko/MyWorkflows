@@ -43,7 +43,7 @@ export async function classifySpecBase({ baseline, target, head, change, archive
       return { disposition: "valid", reason: "delta replay preserves finalized specs" };
     }
     // A squash merge of the head writes Git's three-way merge of each spec. Where that merge is clean and equals the
-    // delta replayed onto the target, merging the target into the head first would change nothing the merge keeps.
+    // delta replayed onto the target, the target already receives the finalized specs without first being merged in.
     if (mergeBase) {
       const base = await snapshot(await mergeBase(target, head));
       if (await everySpec(specs, async path => {
