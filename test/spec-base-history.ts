@@ -24,14 +24,35 @@ export const CONFLICT = {
   refinalized: "677bb1b0a6c4dd0affe5c765c4307597894e063c",
 };
 
-interface Recorded { repository: string; pull: number; body: string; trees: Record<string, Record<string, string>>; blobs: Record<string, string> }
+// Two real pull requests of the same repository whose active head the delivery bot merged main into on its first
+// finalization. Each records its active change, its merge base and target's control-panel spec and configuration, and
+// the spec the bot wrote after that merge. Read with history(ACTIVE_HISTORY).
+export const ACTIVE_HISTORY = "active-heads-history";
+
+/** PR 440: the head finalized at its merge base merges into main's spec with no conflict. */
+export const ACTIVE_CLEAN = {
+  change: "design-system-composites", head: "13e7ae1863d08c4b4f6750e3c9018847a3b8f0f9",
+  mergeBase: "511e503566c980ae692c15653ecef73c5fcccfe3", target: "63641cee5a2b589e9344c57c10eab1d815b56adf",
+  /** The bot's finalization after merging main (bot merge fe17ba10). */
+  refinalized: "9bac82f910504a28e64720725c22a867f6ee1902",
+};
+
+/** PR 444: finalized at its merge base, the head and main both append a requirement at the end of the spec. */
+export const ACTIVE_CONFLICT = {
+  change: "ledger-folder-stays-private", head: "cba52059177fd9f0444c9e465838e793b32c7dec",
+  mergeBase: "0d811983fb0c87705eeb5412480589b8dbb3ba87", target: "511e503566c980ae692c15653ecef73c5fcccfe3",
+  /** The bot's finalization after merging main (bot merge e75ccc9e). */
+  refinalized: "5c832caaf8a651aceed95b1bbdedf4f4229fa692",
+};
+
+interface Recorded { repository: string; pull?: number; body?: string; trees: Record<string, Record<string, string>>; blobs: Record<string, string> }
 
 export function gitBlobId(bytes: Buffer): string {
   return createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
 }
 
-export function history() {
-  const recorded: Recorded = JSON.parse(brotliDecompressSync(readFileSync(new URL("./fixtures/spec-base/control-panel-history.json.br", import.meta.url))).toString());
+export function history(name = "control-panel-history") {
+  const recorded: Recorded = JSON.parse(brotliDecompressSync(readFileSync(new URL(`./fixtures/spec-base/${name}.json.br`, import.meta.url))).toString());
   const blobs = new Map(Object.entries(recorded.blobs).map(([id, text]) => {
     const bytes = Buffer.from(text);
     if (gitBlobId(bytes) !== id) throw new Error(`fixture blob ${id} does not hold its recorded bytes`);
