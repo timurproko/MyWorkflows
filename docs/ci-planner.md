@@ -23,6 +23,7 @@ Pull requests test what a change reaches; a nightly run tests everything. A repo
   "max_test_jobs": { "pull_request": 4, "night": 6 },
   "main_push": "reached",
   "fix_scope": "failed-plus-reach",
+  "bisect_setup_command": "corepack enable && pnpm install --frozen-lockfile",
   "bisect_command": "node --test {file}"
 }
 ```
@@ -41,6 +42,9 @@ Pull requests test what a change reaches; a nightly run tests everything. A repo
 - `main_push`: `reached` plans the merge diff; `full` tests everything on each merge.
 - `fix_scope`: `failed-plus-reach` reruns failed tests, what the fix reaches and smoke; `failed-only` drops the reach.
 - `bisect_command`: nightly triage's bisect runs it per failing test file (`{file}` is replaced; exit non-zero = bad).
+- `bisect_setup_command` (optional, default none): runs through `sh` from the repository root before `bisect_command` at
+  every commit the bisect tests, such as `pnpm install` and a native build. A commit where it fails is skipped, not
+  judged bad. Use `runs_on` on `nightly-triage.yml` for a Windows runner; `sh` comes with Git for Windows.
 - Globs: `*` stays in one folder, `**` crosses folders, `{a,b}` alternates; paths are repository-relative.
 
 ## Modes

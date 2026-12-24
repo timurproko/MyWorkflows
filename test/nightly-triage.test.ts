@@ -131,6 +131,17 @@ describe("history and bisect on a real repository", () => {
     }
   });
 
+  it("runs the setup command at every tested commit before the test command", () => {
+    // Setup writes the marker the check needs; the check fails without it, so a bisect that skipped setup would find nothing.
+    const [result] = bisectFiles({ repo, good, bad, files: ["check.mjs"], setup: "echo ready > .setup-marker", command: "test -f .setup-marker && node {file}" });
+    expect(result.result).toBe(`first bad commit ${culprit.slice(0, 7)} fix: break pairing (#2)`);
+  });
+
+  it("does not judge the test when the setup command fails at the failing commit", () => {
+    const [result] = bisectFiles({ repo, good, bad, files: ["check.mjs"], setup: "exit 1", command: "exit 1" });
+    expect(result.result).toBe("not bisected: the setup command failed at the failing commit");
+  });
+
   it("bisects at most five files and stops when the budget is used", () => {
     const files = ["a", "b", "c", "d", "e", "f"].map((n) => `${n}.mjs`);
     let clock = 0;
