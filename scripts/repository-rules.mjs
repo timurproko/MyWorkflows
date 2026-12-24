@@ -19,7 +19,7 @@ const device = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])$/i;
 export const isLiveAppSegment = name => typeof name === "string" && segment.test(name) && !device.test(name);
 const fold = name => name.toLowerCase().replace(/[. ]+$/, "");
 const invalid = detail => archiveFailure("repository-rules", detail);
-const defaults = () => ({ version: 1, live: { agentCommits: false, defaultFolders: [] }, planning: { review: "draft-pr" }, smallChanges: "separate", skills: [] });
+const defaults = () => ({ version: 1, live: { agentCommits: false, defaultFolders: [] }, planning: { review: "recorded-approval" }, smallChanges: "separate", skills: [] });
 const skillPath = name => `${SKILLS}/${name}/SKILL.md`;
 
 function decode(bytes, path, limit) {

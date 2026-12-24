@@ -52,12 +52,12 @@ const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd,
 
 describe("repository policy schema and snapshots", () => {
   it("inherits defaults and accepts only declared policy choices", () => {
-    expect(parseRepositoryRules(bytes({ version: 1 }))).toEqual({ version: 1, live: { agentCommits: false, defaultFolders: [] }, planning: { review: "draft-pr" }, smallChanges: "separate", skills: [] });
+    expect(parseRepositoryRules(bytes({ version: 1 }))).toEqual({ version: 1, live: { agentCommits: false, defaultFolders: [] }, planning: { review: "recorded-approval" }, smallChanges: "separate", skills: [] });
     expect(parseRepositoryRules(bytes({ version: 1, live: { agentCommits: true, defaultFolders: ["projects/apps/{app}"] }, smallChanges: "batch", skills: ["local"] })))
       .toMatchObject({ live: { agentCommits: true, defaultFolders: ["projects/apps/{app}"] }, smallChanges: "batch", skills: ["local"] });
     expect(parseRepositoryRules(bytes({ version: 1, planning: { review: "recorded-approval" } })).planning).toEqual({ review: "recorded-approval" });
     expect(parseRepositoryRules(bytes({ version: 1, planning: { review: "draft-pr" } })).planning).toEqual({ review: "draft-pr" });
-    expect(parseRepositoryRules(bytes({ version: 1, planning: {} })).planning).toEqual({ review: "draft-pr" });
+    expect(parseRepositoryRules(bytes({ version: 1, planning: {} })).planning).toEqual({ review: "recorded-approval" });
   });
 
   it.each([
@@ -291,10 +291,10 @@ describe("repository policy schema and snapshots", () => {
     await writeFile(join(dir, "repo.json"), bytes({ version: 1, planning: { review: "recorded-approval" }, smallChanges: "batch", skills: ["local"] }));
     await writeFile(join(localSkill, "SKILL.md"), "Accepted build guidance.\n");
     expect((await inspectCheckoutRules(local)).policy).toMatchObject({ smallChanges: "batch", planning: { review: "recorded-approval" } });
-    expect((await readAcceptedRepositoryRules({ cwd: localSkill })).policy).toMatchObject({ smallChanges: "separate", planning: { review: "draft-pr" } });
+    expect((await readAcceptedRepositoryRules({ cwd: localSkill })).policy).toMatchObject({ smallChanges: "separate", planning: { review: "recorded-approval" } });
     git(local, "add", "--", ".delivery");
     git(local, "commit", "-m", "adopt");
-    expect((await readAcceptedRepositoryRules({ cwd: local })).policy).toMatchObject({ smallChanges: "separate", planning: { review: "draft-pr" } });
+    expect((await readAcceptedRepositoryRules({ cwd: local })).policy).toMatchObject({ smallChanges: "separate", planning: { review: "recorded-approval" } });
     git(local, "push", "origin", "trunk");
     const trusted = await readAcceptedRepositoryRules({ cwd: local });
     expect(trusted).toMatchObject({ policy: { smallChanges: "batch", planning: { review: "recorded-approval" } }, skills: [{ name: "local", path: ".delivery/skills/local/SKILL.md" }] });

@@ -10,10 +10,11 @@ See [live-folder commands, expiry and coordinator briefs](docs/delivery-live.md)
 
 ## The workflow
 
-1. An agent opens a **draft** pull request whose body has `## Proposal`, `## Implementation` (checkboxes),
+1. A draft is never required: by default the first pull request is the finished, ready one. Where the repository selects
+   `planning.review: "draft-pr"`, or the maintainer asks for a draft, an agent opens a **draft** pull request whose body has `## Proposal`, `## Implementation` (checkboxes),
    later `## Acceptance`, and an `## Automation` block linking the OpenSpec change. A description Infinitary
    publishes as a story may carry these sections, escaped, after its own; see the skill's body rules.
-   A repository that selects recorded plan approval skips the draft: the plan is approved in the agent host before
+   Recorded plan approval, the default, skips the draft: the plan is approved in the agent host before
    code, only the branch is pushed until the work is done, and the first pull request is the finished one.
 2. The agent ticks each Implementation checkbox as that outcome is written and pushed (under recorded plan
    approval, in the local body until the finished pull request is opened).

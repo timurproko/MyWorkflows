@@ -20,7 +20,7 @@ never changes it automatically.
 | `version` | Number `1`, required when a manifest is present | No manifest uses shared defaults |
 | `live.agentCommits` | JSON boolean | `false` |
 | `live.defaultFolders` | Array of repository-relative templates ending in `/{app}` | `[]` |
-| `planning.review` | `"draft-pr"` or `"recorded-approval"` | `"draft-pr"` |
+| `planning.review` | `"draft-pr"` or `"recorded-approval"` | `"recorded-approval"` |
 | `smallChanges` | `"separate"` or `"batch"` | `"separate"` |
 | `skills` | Array of lowercase, hyphen-separated slugs | `[]` |
 
@@ -83,8 +83,8 @@ the old check. No protection settings are changed.
   instruction, do not infer a live scope. A marker alone never grants authorization.
 - **Plan review:** with `planning.review: "recorded-approval"`, a plan that would open as a draft PR is checked the
   same way and approved, at its exact revision, in the agent host that records approval (such as Infinitary). The
-  first PR is the finished one, carrying plan, code, tests and story. The default `"draft-pr"` keeps the draft-first
-  plan. Hosted checks do not see the approval; the host's record is the evidence. A small-change batch still needs a
+  first PR is the finished one, carrying plan, code, tests and story. The default is `"recorded-approval"`: a draft is never required. A repository, or the maintainer for one piece of work, opts into the draft-first
+  plan with `"draft-pr"`. Hosted checks do not see the approval; the host's record is the evidence. A small-change batch still needs a
   draft, so a repository whose agents cannot open one selects `separate`.
 - **Small changes:** with `smallChanges: "batch"`, use one draft PR into the default branch on
   `chore/small-batch-<YYYYMMDD>-<n>` (UTC, positive sequence), titled `chore(delivery): batch small changes (<YYYYMMDD>-<n>)`.
@@ -132,10 +132,11 @@ These are the contents for **separate follow-up PRs**. They are examples, not de
     "agentCommits": true,
     "defaultFolders": ["projects/apps/{app}"]
   },
+  "planning": { "review": "draft-pr" },
   "smallChanges": "batch"
 }
 ```
 
 Only the private workspace defaults app work under `projects/apps/<app>` to live. Both opt into own-file live
-commits. Core selects recorded plan approval and separate small changes; the private workspace keeps draft plans and
+commits. Core uses the shared defaults (recorded plan approval, separate small changes); the private workspace keeps draft plans and
 small-change batches. Remove or omit the corresponding policy keys to keep any shared default.

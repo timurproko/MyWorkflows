@@ -4,5 +4,6 @@
     "agentCommits": true,
     "defaultFolders": ["projects/apps/{app}"]
   },
+  "planning": { "review": "draft-pr" },
   "smallChanges": "batch"
 }
