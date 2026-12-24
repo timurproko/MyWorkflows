@@ -2,7 +2,6 @@ import { readFile } from "node:fs/promises";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import { readinessCandidates } from "../scripts/ready-label-events.mjs";
 
 const load = async (path: string) => (await readFile(path, "utf8")).replace(/\r\n/g, "\n");
 const sharedPath = ".github/workflows/delivery.yml";
@@ -53,7 +52,6 @@ describe("Delivery job graph", () => {
     for (const graph of [delivery, ci]) {
       for (const job of Object.values(graph.jobs) as { uses?: string; steps?: { run?: string; uses?: string }[] }[]) {
         expect(job.uses).toBeUndefined();
-        for (const step of job.steps ?? []) expect(step.run ?? "").not.toMatch(/run-label-automation|capture-ready-labels/);
       }
     }
   });
@@ -145,19 +143,5 @@ describe("label-only delivery events", () => {
     }
     // Default pull_request actions are opened, synchronize and reopened, not labeled/unlabeled.
     expect(await load(".github/workflows/test.yml")).toMatch(/  pull_request:\n  push:/);
-  });
-
-  it("discovers valid PR lifecycle events including closed/late additions without trusting stage state", async () => {
-    for (const action of ["labeled", "unlabeled", "synchronize", "closed", "reopened", "edited", "converted_to_draft"]) {
-      for (const state of ["open", "closed"]) expect(await readinessCandidates({ repository: "owner/repo", eventName: "pull_request_target",
-        event: { action, repository: { full_name: "owner/repo" }, pull_request: { number: 1, state, head: { sha: "a".repeat(40) }, base: { repo: { full_name: "owner/repo" } } } } })).toEqual([1]);
-    }
-    await expect(readinessCandidates({ repository: "owner/repo", eventName: "push", event: {} })).rejects.toThrow("untrusted");
-  });
-
-  it("preserves separate repository label-definition events", async () => {
-    const reference = await load(".github/workflows/reference-labels.yml");
-    expect(reference).toContain("  label:\n    types: [edited, created, deleted]");
-    expect(reference).toContain("github.event_name == 'label' || inputs.apply");
   });
 });

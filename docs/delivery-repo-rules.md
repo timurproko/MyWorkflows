@@ -63,7 +63,7 @@ separate PR started referencing it after this branch forked. A proposed manifest
 Do not arm auto-merge for policy/catalog PRs. With the updated caller, enabling it reruns the same required check
 on that head and refuses policy changes even if the PR API still shows it unarmed. Arming observed at either PR read
 also refuses. Disarm it and use the fresh disable-event check, not a rerun of the historical enable event. Neither
-event runs the promotion or label writers. **The enable-event check is detection only. It cannot stop or undo a
+event runs the promotion writer. **The enable-event check is detection only. It cannot stop or undo a
 merge already in flight**, so it does not replace the repository-level prerequisite.
 
 Serialize manual policy merges with other target updates and run `delivery check-body --pr <number> --final`

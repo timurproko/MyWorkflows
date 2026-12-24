@@ -6,7 +6,6 @@ import { checkDelivery, deliveryCheckExitCode } from "../scripts/delivery-check.
 import { inspectDeliveryBody, main as checkBody } from "../scripts/check-delivery-body.mjs";
 import { deliveryStatus } from "../scripts/delivery-status.mjs";
 import { reconcileFinalization } from "../scripts/openspec-finalization-publication.mjs";
-import { deliverable } from "../scripts/ready-label.mjs";
 import { isSmallBatchBranch, isSmallBatchPull } from "../scripts/small-batch.mjs";
 
 const repository = "owner/repo", prefix = `/repos/${repository}`;
@@ -79,7 +78,7 @@ describe("cumulative small-change delivery", () => {
       const checked = await f.check();
       expect(checked).toEqual({ outcome: "wait", reason: "batch-accumulating" });
       expect(deliveryCheckExitCode(checked)).toBe(0);
-      expect(await deliverable(f.reader, f.pull)).toBe(false);
+      expect((await f.check()).outcome).not.toBe("pass");
     }
   });
 
@@ -109,7 +108,7 @@ describe("cumulative small-change delivery", () => {
     for (const attempt of [moved, behind, movedBase]) expect(attempt.publisher.ready).not.toHaveBeenCalled();
     const current = fixture({ body: sealed, draft: false });
     await expect(current.check()).resolves.toEqual({ outcome: "pass", reason: "unlinked" });
-    expect(await deliverable(current.reader, current.pull)).toBe(true);
+    expect((await current.check()).outcome).toBe("pass");
   });
 
   it("refuses premature non-draft readiness, linked OpenSpec and out-of-scope paths", async () => {
@@ -118,7 +117,7 @@ describe("cumulative small-change delivery", () => {
     expect(check).toMatchObject({ outcome: "fail", reason: "batch-unsealed" });
     expect(deliveryCheckExitCode(check)).toBe(1);
     await expect(ready.reconcile()).rejects.toMatchObject({ archiveCode: "batch-unsealed" });
-    expect(await deliverable(ready.reader, ready.pull)).toBe(false);
+    expect((await ready.check()).outcome).not.toBe("pass");
     for (const [options, reason] of [
       [{ body: linked }, "batch-openspec"],
       [{ files: [{ filename: "openspec/changes/new-change/proposal.md", status: "added" }] }, "batch-openspec"],
