@@ -271,6 +271,55 @@ describe("modes", () => {
   });
 });
 
+describe("nightly_only job", () => {
+  // Intent: a lane too long for pull requests (xrbuild's native host build, about 74 minutes) runs only at night, so no
+  // pull request waits on it. The inputs are xrbuild's native host folder, so a host change reaches it.
+  const host = { name: "Host build and tests", inputs: ["native/host/**"], nightly_only: true };
+  const withHost = { ...config, jobs: { ...config.jobs, host } };
+  const hostChange = ["native/host/src/app_icon.cpp"];
+  const J = (name: string, conclusion: string) => ({ name, conclusion });
+
+  it("never runs on a pull request, even when its inputs or a global input change", () => {
+    // The previous run was a full one after a global input changed: control-panel failed and the host lane was skipped.
+    const previous = {
+      failed: true, runId: 91, changedSince: hostChange, plan: null,
+      jobs: [J("names", "success"), J("Control panel tests 1/1", "failure"), J("Tool tests 1/1", "success"), J("Host build and tests", "skipped")],
+      reports: [{ job: "control-panel", group: 1, files: [`${CP}/test/host-runner.test.ts`] }],
+    };
+    const cases = {
+      reached: pull(hostChange),
+      full: pull([...hostChange, "pnpm-lock.yaml"]),
+      fix: pull(hostChange, { previous }),
+      light: pull(hostChange, { draft: true }),
+    };
+    for (const [mode, ctx] of Object.entries(cases)) {
+      const plan = planCi(withHost, ctx);
+      expect(plan.mode).toBe(mode);
+      expect(plan.jobs.host.state).toBe("skip");
+    }
+    expect(planCi(withHost, cases.full).jobs["control-panel"].state).toBe("run");
+  });
+
+  it("never runs on a push to the default branch", () => {
+    for (const main_push of ["reached", "full"]) {
+      const plan = planCi({ ...withHost, main_push }, { eventName: "push", repoFiles, footprints, changed: hostChange, push: { testedMode: null } });
+      expect(plan.jobs.host.state).toBe("skip");
+    }
+  });
+
+  it("runs in scheduled and manually dispatched runs", () => {
+    for (const eventName of ["schedule", "workflow_dispatch"]) {
+      expect(planCi(withHost, { eventName, repoFiles, footprints }).jobs.host.state).toBe("run");
+    }
+  });
+
+  it("refuses a value that is not a boolean and a job that is also light", () => {
+    const hostAs = (over: object) => ({ ...config, jobs: { ...config.jobs, host: { ...host, ...over } } });
+    expect(() => planCi(hostAs({ nightly_only: "true" }), pull(hostChange))).toThrow("jobs.host.nightly_only must be true or false");
+    expect(() => planCi(hostAs({ light: true }), pull(hostChange))).toThrow("jobs.host cannot be light and nightly_only");
+  });
+});
+
 describe("groups", () => {
   it("balances groups by duration", () => {
     const groups = balance(["a", "b", "c", "d"], 2, { a: 100, b: 90, c: 60, d: 50 });

@@ -16,7 +16,8 @@ Pull requests test what a change reaches; a nightly run tests everything. A repo
       "ignore": ["**/*.md"],
       "tests": ["packages/control-panel/test/**/*.test.ts"],
       "smoke": ["packages/control-panel/test/delivery-gates.test.ts"]
-    }
+    },
+    "native": { "name": "Host build and tests", "inputs": ["native/host/**"], "nightly_only": true }
   },
   "global_inputs": [".github/**", "package.json", "pnpm-lock.yaml"],
   "durations": { "packages/control-panel/test/host-runner.test.ts": 240 },
@@ -31,7 +32,11 @@ Pull requests test what a change reaches; a nightly run tests everything. A repo
 - A job's `inputs` are the files that make it relevant; `ignore` removes some. A job with `tests` is a test job: its
   matrix groups are test files. A job without `tests` runs whole or not at all. `light: true` marks a job that also
   runs on drafts; a light job has no tests.
-- `global_inputs` changing makes the run full (the mode shows as `full`).
+- `nightly_only: true` marks a job too long for pull requests. It runs only in scheduled and manually dispatched runs.
+  Every pull-request plan skips it, including a full one after a global input changed, and so does every push to the
+  default branch. The nightly full run and its triage report what it finds. A job cannot be both `light` and
+  `nightly_only`, and a value other than `true` or `false` is a configuration error.
+- `global_inputs` changing makes the run full (the mode shows as `full`); `nightly_only` jobs still skip.
 - `smoke` lists test files that run along with any job that runs in the reached, fix and push modes; a job that is
   skipped runs no smoke. Keep them short.
 - `durations` maps a test file to seconds; a missing file counts as the median. Groups are balanced by it. The
@@ -59,6 +64,8 @@ Pull requests test what a change reaches; a nightly run tests everything. A repo
 | pull request whose previous completed, non-cancelled run failed | `fix` | per job: a job that succeeded runs only what the diff since the previous head reaches (and nothing when `fix_scope` is `failed-only`); a failed job runs its failed test files (from each group's report) plus what that diff reaches, and runs whole when a failed group left no report; a job the previous run's own `reached` or `fix` plan skipped counts as passed; any other job that did not succeed or never ran (skipped behind a failed job, cancelled, a draft's light-only run, no plan artifact) is planned as reached from the whole pull request; smoke joins every job that runs; `full` when the diff touches a global input. If the previous run cannot be read, the whole pull request is planned as reached |
 | other pull request | `reached` | tests whose footprint meets a changed file, changed or new test files, smoke; a changed source file no footprint owns runs that job's full set |
 | push to the default branch | `reached` or `full` | per `main_push`; `skip` when the merged pull request's head had the same tree and a green run that was `reached` or `full` (only `full` when `main_push` is `full`) |
+
+A `nightly_only` job runs only in the schedule and manual dispatch row; every other row skips it.
 
 A `hold` run skips every job, and `ci-required` fails it ("the plan is on hold"), so a pull request waiting for
 OpenSpec finalization cannot read as green; finalization pushes a new head that gets the real run.
