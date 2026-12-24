@@ -21,9 +21,12 @@ jobs:
     name: Discover readiness candidates (advisory)
     # Also protects installed callers without the new caller-level guard. Job if
     # runs before runner allocation, checkout, discovery or concurrency admission.
+    # A title-only edit changes neither the body, base nor head that readiness reads.
     if: >-
       vars.DELIVERY_LABELS_ENABLED != 'false'
       && (github.event_name == 'pull_request_target' || github.event_name == 'pull_request_review')
+      && !(github.event_name == 'pull_request_target' && github.event.action == 'edited'
+        && github.event.changes.body == null && github.event.changes.base == null)
       && !(github.event_name == 'pull_request_target'
         && (github.event.action == 'labeled' || github.event.action == 'unlabeled')
         && github.event.pull_request.state == 'open'

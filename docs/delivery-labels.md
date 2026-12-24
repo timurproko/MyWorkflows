@@ -159,6 +159,8 @@ The label workflow never contains or calls delivery/test jobs, and publishes onl
 `previousNames` cannot be hard-coded in the YAML guard. The separate reference workflow still receives repository
 `label: [edited, created, deleted]` events, which concern definition changes rather than PR assignments.
 
+Runner use: a title-only PR edit skips discovery before a runner, and immutable capture runs only for an approval label or for a push while a Review, Build or Approved label is assigned. A push with none assigned needs no record, because any label added later is dated after it. Runs that the caller's own event list starts, such as the App's open-PR assignment churn, still appear as skipped runs; only the caller's `on:` list can remove them, and `labeled`/`unlabeled` cannot be filtered by actor there.
+
 ### Exact caller rollout and test-workflow audit
 
 MyWorkflows #36 deliberately removed assignment events from delivery callers. Keep that exclusion: forwarding
