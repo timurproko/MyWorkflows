@@ -195,3 +195,31 @@ describe("label-only delivery events", () => {
     expect(reference).toContain("github.event_name == 'label' || inputs.apply");
   });
 });
+
+// Intent: the shared review-labels graph must not hold runners for events that cannot change readiness (XR2-521 follow-up).
+describe("advisory review-labels runner use", () => {
+  const prEvent = (action: string, extra = {}) => ({ action, repository: { default_branch: "main" },
+    pull_request: { state: "open", draft: false, merged: false, base: { ref: "main" }, user: { login: "maintainer" } }, ...extra });
+
+  it("skips discovery before a runner on a title-only edit and keeps body and base edits", async () => {
+    const discover = job(await load(labelsPath), "discover");
+    expect(enabled(discover, "edited", "pull_request_target", { event: prEvent("edited", { changes: { title: { from: "old" } } }) })).toBe(false);
+    expect(enabled(discover, "edited", "pull_request_target", { event: prEvent("edited", { changes: { body: { from: "" } } }) })).toBe(true);
+    expect(enabled(discover, "edited", "pull_request_target", { event: prEvent("edited", { changes: { base: { ref: { from: "dev" } } } }) })).toBe(true);
+    expect(enabled(discover, "synchronize", "pull_request_target")).toBe(true);
+  });
+
+  it("captures evidence only when a review label is asked for", async () => {
+    const { captureWanted } = await import("../scripts/discover-ready-labels.mjs");
+    const withLabels = (action: string, names: string[], label?: string) => ({ action, label: label && { name: label },
+      pull_request: { labels: names.map(name => ({ name })) } });
+    expect(await captureWanted(withLabels("synchronize", ["bug"]))).toBe(false);
+    expect(await captureWanted(withLabels("synchronize", ["ready"]))).toBe(false);
+    expect(await captureWanted(withLabels("synchronize", ["bug", "review"]))).toBe(true);
+    expect(await captureWanted(withLabels("synchronize", ["approved"]))).toBe(true);
+    expect(await captureWanted(withLabels("synchronize", ["🤖 Under review"]))).toBe(true);
+    expect(await captureWanted(withLabels("labeled", ["approved"], "approved"))).toBe(true);
+    expect(await captureWanted(withLabels("labeled", ["review"], "review"))).toBe(false);
+    expect(await captureWanted(withLabels("edited", ["review"]))).toBe(false);
+  });
+});
