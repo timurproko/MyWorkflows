@@ -68,8 +68,12 @@ export function normalizeConfig(raw) {
       tests: job.tests === undefined ? null : list(job.tests, `jobs.${id}.tests`),
       smoke: list(job.smoke, `jobs.${id}.smoke`),
       light: job.light === true,
+      nightlyOnly: job.nightly_only === true,
     };
+    // A misspelt value would silently put a long lane back on every pull request, so only a boolean is accepted.
+    if (job.nightly_only !== undefined && typeof job.nightly_only !== "boolean") throw new Error(`jobs.${id}.nightly_only must be true or false`);
     if (normalized.jobs[id].light && normalized.jobs[id].tests) throw new Error(`jobs.${id} cannot be light and have tests`);
+    if (normalized.jobs[id].light && normalized.jobs[id].nightlyOnly) throw new Error(`jobs.${id} cannot be light and nightly_only`);
   }
   return normalized;
 }
@@ -232,6 +236,8 @@ export function planCi(rawConfig, ctx) {
   let { mode, reason } = chooseMode(config, ctx);
   const budgetKey = ctx.eventName === "pull_request" ? "pull_request" : "night";
   const budget = config.maxTestJobs[budgetKey];
+  // Only these events plan a nightly_only job; a full plan from a global input or main_push does not.
+  const nightly = ctx.eventName === "schedule" || ctx.eventName === "workflow_dispatch";
   const jobs = {};
   const selected = {};
 
@@ -249,6 +255,7 @@ export function planCi(rawConfig, ctx) {
     };
 
     if (mode === "skip" || mode === "hold") { skip(reason); continue; }
+    if (job.nightlyOnly && !nightly) { skip("nightly_only: runs only in scheduled and dispatched runs"); continue; }
     if (mode === "light") { job.light ? run("light job", []) : skip("draft runs light jobs only"); continue; }
     if (mode === "full") { run(reason, tests, true); continue; }
 
