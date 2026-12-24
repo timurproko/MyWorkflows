@@ -103,14 +103,14 @@ export function samePromotionSnapshot(current, expected, repository) {
     && current.head?.repo?.full_name === repository;
 }
 
-const DRAFT_INFRASTRUCTURE_FAILURES = new Set([
+const INFRASTRUCTURE_FAILURES = new Set([
   "archive-deadline", "finalization-git", "publication-app-setup", "target-identity", "target-advanced",
 ]);
 
 /** Refusal still prevents promotion. Only ordinary incomplete work is a successful waiting check. */
 function draftBlock(error) {
   if (error?.archiveCode === "finalization-head-changed") return { disposition: "retry", reason: "draft-head-changed", commits: [] };
-  return typeof error?.archiveCode === "string" && !DRAFT_INFRASTRUCTURE_FAILURES.has(error.archiveCode)
+  return typeof error?.archiveCode === "string" && !INFRASTRUCTURE_FAILURES.has(error.archiveCode)
     ? { disposition: error.archiveCode === "implementation-progress-incomplete" ? "skipped" : "blocked", reason: error.archiveCode === "planning-artifacts-incomplete" ? "draft-artifacts-incomplete" : `draft-${error.archiveCode}`,
       ...(error.missingArtifacts ? { missingArtifacts: error.missingArtifacts } : {}),
       ...(error.archiveDetail ? { detail: error.archiveDetail } : {}),
@@ -294,15 +294,43 @@ export async function reconcileFinalization({ reader, publisher, number, toolRoo
       if (!snapshots.has(sha)) snapshots.set(sha, gitOpenSpecSnapshot({ cwd: checkout, sha, env, gitImpl }));
       return snapshots.get(sha);
     };
-    const impact = await classifySpecBase({ baseline, target, head, change, archive, snapshot, mergeBase: async () => mergeBase,
+    const classify = (commit, archived, recorded) => classifySpecBase({ baseline: recorded, target, head: commit, change, archive: archived,
+      snapshot, mergeBase: async () => mergeBase,
       ancestor: async (base, tip) => {
         if (await git(["merge-base", "--is-ancestor", base, tip], { allowFailure: true }) === null) throw archiveFailure("commit-ancestry");
       },
-      replay: options => replaySpecSnapshot({ ...options, body, implementation: { ...implementation, archive,
-        acceptanceManifest: `${archive}acceptance.md` }, repository: reader.repository, number, targetSha: target, toolRoot }) });
+      replay: options => replaySpecSnapshot({ ...options, body, implementation: { ...implementation, archive: archived,
+        acceptanceManifest: `${archived}acceptance.md` }, repository: reader.repository, number, targetSha: target, toolRoot }) });
+    let impact = await classify(head, archive, baseline);
+    const preparation = { root: checkout, change, repository: reader.repository, sourcePr: number, body,
+      date: effectiveDate, knownGaps: manifest?.knownGaps ?? [], toolRoot };
+    let mergeBaseFinalization = null;
+    if (behind && !archive && impact.disposition === "invalidated" && impact.reason === "affected finalization inputs changed") {
+      // The classifier can replay or merge-check only an archived form, so an active head whose spec the target changed
+      // is first finalized at the merge base locally and that commit is classified like any finalized head. Merging the
+      // target in would start a full CI run that a pull request merging cleanly into the target does not need.
+      try {
+        const prepared = await prepareSinglePrDelivery({ ...preparation, specBaseSha: mergeBase, write: true,
+          targetSpecs: await readCanonicalSpecs({ cwd: checkout, sha: mergeBase, env, gitImpl }) });
+        await git(["add", "-A", "--", "openspec"]);
+        await git([...identity, "commit", "--quiet", "-m", `docs(openspec): finalize ${change}`]);
+        const finalized = await git(["rev-parse", "HEAD"]);
+        const finalizedImpact = await classify(finalized, prepared.implementation.archive, mergeBase);
+        if (finalizedImpact.disposition === "valid") {
+          impact = finalizedImpact;
+          mergeBaseFinalization = prepared;
+          commits.push({ kind: "finalize", sha: finalized });
+        }
+      } catch (error) {
+        // Invariant: this attempt can only spare a merge, never block one. A delta written against a requirement only the
+        // target has fails at the merge base yet finalizes once the target is merged in; Git and time failures still stop.
+        if (!error?.archiveCode || INFRASTRUCTURE_FAILURES.has(error.archiveCode)) throw error;
+      }
+      if (!mergeBaseFinalization) await git(["checkout", "--quiet", "--force", "--detach", head]);
+    }
     const needsMerge = behind && impact.disposition === "invalidated";
     // A data-only merge probe catches real code conflicts without committing or updating a clean branch.
-    if (behind && !needsMerge && await git(["merge-tree", "--write-tree", head, target], { allowFailure: true }) === null) {
+    if (behind && !needsMerge && await git(["merge-tree", "--write-tree", commits.at(-1)?.sha ?? head, target], { allowFailure: true }) === null) {
       throw archiveFailure("finalization-merge-conflict");
     }
     if (needsMerge) {
@@ -328,9 +356,7 @@ export async function reconcileFinalization({ reader, publisher, number, toolRoo
     }
 
     let specBaseSha = impact.disposition === "valid" ? baseline : target;
-    const preparation = { root: checkout, change, repository: reader.repository, sourcePr: number, body,
-      date: effectiveDate, knownGaps: manifest?.knownGaps ?? [], toolRoot };
-    let result;
+    let result = mergeBaseFinalization;
     if (archive && impact.disposition === "valid") {
       try {
         // A still-valid record keeps its historical provenance, even on a new code-only developer head.
@@ -347,7 +373,7 @@ export async function reconcileFinalization({ reader, publisher, number, toolRoo
       result = await prepareSinglePrDelivery({ ...preparation, specBaseSha, targetSpecs, write: true });
     }
     const refinalized = result.refinalized || commits.some(commit => commit.kind === "restore");
-    if (result.disposition !== "already-finalized") {
+    if (result.disposition !== "already-finalized" && result !== mergeBaseFinalization) {
       await git(["add", "-A", "--", "openspec"]);
       await git([...identity, "commit", "--quiet", "-m", `docs(openspec): ${refinalized ? "refinalize" : "finalize"} ${change}`]);
       commits.push({ kind: refinalized ? "refinalize" : "finalize", sha: await git(["rev-parse", "HEAD"]) });

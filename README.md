@@ -58,7 +58,9 @@ invalidate finalization; unrelated capabilities do not. Where affected inputs ch
 prove the same finalized output without rewriting metadata. A head also stays as it is when Git merges each affected
 spec with the target (from their merge base) without a conflict, into the bytes the replay writes: the pull request
 merges without the target merged into it. Only a real conflict, or a clean merge giving other bytes, merges the target
-in and re-finalizes. Necessary re-finalization retains scoped commits and lease checks and correctly starts fresh CI. Corrupt/unknown history, tree/API failures and failed replay block rather than
+in and re-finalizes. An active head's first finalization follows the same rule: when the target changed an affected
+spec, the bot finalizes the head at the merge base, classifies that commit, and pushes it as it is when it passes; it
+merges the target in and finalizes on it only when it does not. Necessary re-finalization retains scoped commits and lease checks and correctly starts fresh CI. Corrupt/unknown history, tree/API failures and failed replay block rather than
 silently blessing the head. Ordinary code conflicts are detected without committing a base merge. Developer edits to a
 new head still receive normal re-finalization.
 Dependabot-authored PRs are also excluded: Dependabot owns rebasing its branches. This is an author policy,

@@ -12,7 +12,7 @@ import { classifyFinalizationCandidate, reconcileFinalization } from "../scripts
 import { reportResult } from "../scripts/publish-openspec-finalization.mjs";
 import { deliverySummary } from "../scripts/delivery-status.mjs";
 import { checkDelivery } from "../scripts/delivery-check.mjs";
-import { ARCHIVE, CHANGE, CLEAN, CONFLICT, history, SPEC } from "./spec-base-history";
+import { ACTIVE_CLEAN, ACTIVE_CONFLICT, ACTIVE_HISTORY, ARCHIVE, CHANGE, CLEAN, CONFLICT, history, SPEC } from "./spec-base-history";
 
 const execute = promisify(execFile);
 const roots: string[] = [];
@@ -859,5 +859,66 @@ describe("finalized heads behind a target that changed their spec", () => {
     expect(repaired.commits.map(commit => commit.kind)).toEqual(["restore", "merge", "refinalize"]);
     expect(await blobAt(f, "refs/heads/feature/example")).toBe(real.tree(CONFLICT.refinalized).get(SPEC));
     await expect(validateVersion3Candidate(f.apiReader(), 7)).resolves.toMatchObject({ disposition: "ready-for-maintainer-integration" });
+  }, 120_000);
+});
+
+// Intent: a pull request with no conflict merges without updating to main; only a conflict merges main into it and runs
+// the full suite again (the maintainer's standing CI ruling), on an active head's first finalization too. Each real case
+// rebuilds one pull request at the bot merge it got: its real active change on its merge base's real spec, then the
+// target takes main's real spec.
+describe("active heads behind a target that changed their spec", () => {
+  const real = history(ACTIVE_HISTORY);
+  const CONFIG = "openspec/config.yaml";
+  const at = (f: Awaited<ReturnType<typeof fixture>>, ref: string, path: string) => git(f.root, ["--git-dir", f.remote, "rev-parse", `${ref}:${path}`]);
+  const parents = (f: Awaited<ReturnType<typeof fixture>>, sha: string) => git(f.root, ["--git-dir", f.remote, "rev-parse", `${sha}^@`]);
+  async function behind(recorded: typeof ACTIVE_CLEAN) {
+    const text = (commit: string, path: string) => real.file(commit, path)!.toString();
+    const active = `openspec/changes/${recorded.change}/`;
+    const change = Object.fromEntries([...real.tree(recorded.head).keys()].filter(path => path.startsWith(active)).map(path => [path, text(recorded.head, path)]));
+    const f = await fixture({ change: recorded.change,
+      base: { [CONFIG]: text(recorded.mergeBase, CONFIG), [SPEC]: text(recorded.mergeBase, SPEC), "src/app.txt": "base\n" },
+      feature: { ...change, "src/app.txt": "feature\n" } });
+    const head = await f.remoteHead();
+    await git(f.seed, ["checkout", "--quiet", "develop"]);
+    const base = await git(f.seed, ["rev-parse", "HEAD"]);
+    const target = await commit(f.seed, "docs: target's spec", { [CONFIG]: text(recorded.target, CONFIG), [SPEC]: text(recorded.target, SPEC) });
+    await git(f.seed, ["push", "--quiet", "origin", "develop"]);
+    return { f, head, base, target };
+  }
+
+  it("finalizes a head at its merge base without merging the target when the finalized spec merges cleanly", async () => {
+    const { f, head, base, target } = await behind(ACTIVE_CLEAN);
+    const finalized = await f.reconcile();
+    expect(finalized).toMatchObject({ disposition: "finalized" });
+    expect(finalized.commits.map(commit => commit.kind)).toEqual(["finalize"]);
+    expect(await parents(f, finalized.pushedHead!)).toBe(head);
+    expect(parseConditionalAcceptance(await f.remoteFile(`openspec/changes/archive/2026-09-16-${ACTIVE_CLEAN.change}/acceptance.md`)).specBaseSha).toBe(base);
+    // Merged into the target, the head gives the spec the bot wrote after merging main into the real head.
+    const merged = await git(f.root, ["--git-dir", f.remote, "merge-tree", "--write-tree", finalized.pushedHead!, target]);
+    expect(await at(f, merged, SPEC)).toBe(real.tree(ACTIVE_CLEAN.refinalized).get(SPEC));
+    await expect(validateVersion3Candidate(f.apiReader(), 7)).resolves.toMatchObject({ disposition: "ready-for-maintainer-integration" });
+    await expect(f.reconcile()).resolves.toMatchObject({ disposition: "already-finalized", commits: [] });
+  }, 180_000);
+
+  it("merges the target into a head whose finalized spec conflicts, then finalizes it on the target", async () => {
+    const { f, head, target } = await behind(ACTIVE_CONFLICT);
+    const finalized = await f.reconcile();
+    expect(finalized).toMatchObject({ disposition: "finalized" });
+    expect(finalized.commits.map(commit => commit.kind)).toEqual(["merge", "finalize"]);
+    expect(await parents(f, finalized.commits[0]!.sha)).toBe(`${head}\n${target}`);
+    expect(await at(f, "refs/heads/feature/example", SPEC)).toBe(real.tree(ACTIVE_CONFLICT.refinalized).get(SPEC));
+    await expect(validateVersion3Candidate(f.apiReader(), 7)).resolves.toMatchObject({ disposition: "ready-for-maintainer-integration" });
+  }, 180_000);
+
+  it("still merges the target into a head whose change modifies a requirement only the target has", async () => {
+    const f = await fixture({ ...example, feature: { ...example.feature,
+      "openspec/changes/example/specs/example/spec.md": `## MODIFIED Requirements\n\n${requirement("Other behavior", "keep the updated other behavior")}` } });
+    await git(f.seed, ["checkout", "--quiet", "develop"]);
+    await commit(f.seed, "docs: other requirement", {
+      "openspec/specs/example/spec.md": spec(`${requirement("Example behavior", "preserve existing behavior")}\n${requirement("Other behavior", "keep the other behavior")}`) });
+    await git(f.seed, ["push", "--quiet", "origin", "develop"]);
+    const finalized = await f.reconcile();
+    expect(finalized.commits.map(commit => commit.kind)).toEqual(["merge", "finalize"]);
+    expect(await f.remoteFile("openspec/specs/example/spec.md")).toContain("keep the updated other behavior");
   }, 120_000);
 });
