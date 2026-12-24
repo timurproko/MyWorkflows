@@ -1,16 +1,19 @@
+import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { promisify } from "node:util";
 import { archiveFailure, SHA } from "./openspec-archive-policy.mjs";
 import { prepareSinglePrDelivery } from "./openspec-delivery-finalization.mjs";
 
+const execute = promisify(execFile);
 const same = (a, b) => a === null && b === null || Buffer.isBuffer(a) && Buffer.isBuffer(b) && a.equals(b);
 
 /** A historical baseline is provenance, not an instruction to merge today's target into the head.
  * Snapshots are trusted Git trees (including missing blobs), never PR-supplied lists of affected paths.
- * Unknown ancestry/reads/replay errors throw: they never authorize a branch write.
+ * Unknown ancestry/reads/replay/merge errors throw: they never authorize a branch write.
  */
-export async function classifySpecBase({ baseline, target, head, change, archive, snapshot, ancestor, replay }) {
+export async function classifySpecBase({ baseline, target, head, change, archive, snapshot, ancestor, replay, mergeBase }) {
   if (![baseline, target, head].every(sha => SHA.test(sha ?? ""))) throw archiveFailure("delivery-target-identity");
   await ancestor(baseline, head);
   if (baseline === target) return { disposition: "valid", reason: "recorded baseline is current" };
@@ -34,14 +37,59 @@ export async function classifySpecBase({ baseline, target, head, change, archive
   for (const path of specs) if (!same(await before.blob(path), await after.blob(path))) changed.push(path);
   if (!changed.length && !configurationPaths.length) return { disposition: "valid", reason: "independent target advance" };
   // Even config comments may be independent: validate/replay with current config before requesting repair.
-  if (archive && replay && await replay({ candidate, target: after, specs, configurationPaths })) {
-    return { disposition: "valid", reason: "delta replay preserves finalized specs" };
+  if (archive && replay) {
+    const replayed = await replay({ candidate, target: after, specs, configurationPaths });
+    if (await everySpec(specs, async path => same(replayed.get(path), await candidate.blob(path)))) {
+      return { disposition: "valid", reason: "delta replay preserves finalized specs" };
+    }
+    // A squash merge of the head writes Git's three-way merge of each spec. Where that merge is clean and equals the
+    // delta replayed onto the target, merging the target into the head first would change nothing the merge keeps.
+    if (mergeBase) {
+      const base = await snapshot(await mergeBase(target, head));
+      if (await everySpec(specs, async path => {
+        const merged = await mergeSpecBytes({ base: await base.blob(path), ours: await candidate.blob(path), theirs: await after.blob(path) });
+        return merged.clean && same(merged.bytes, replayed.get(path));
+      })) return { disposition: "valid", reason: "conflict-free merge matches delta replay" };
+    }
   }
   return { disposition: "invalidated", reason: "affected finalization inputs changed", paths: [...changed, ...configurationPaths] };
 }
 
+async function everySpec(specs, test) {
+  for (const path of specs) if (!await test(path)) return false;
+  return true;
+}
+
+/** Git's own content merge of one file's three versions (null where a version has no file), with the histogram diff
+ * merge-ort uses. As in Git, a side that changed nothing takes the other side, and a deletion against a change conflicts.
+ */
+export async function mergeSpecBytes({ base, ours, theirs }) {
+  if (same(ours, theirs)) return { clean: true, bytes: ours };
+  if (same(base, ours)) return { clean: true, bytes: theirs };
+  if (same(base, theirs)) return { clean: true, bytes: ours };
+  if (ours === null || theirs === null) return { clean: false, bytes: null };
+  const root = await mkdtemp(join(tmpdir(), "delivery-spec-merge-"));
+  try {
+    const files = [["ours", ours], ["base", base ?? Buffer.alloc(0)], ["theirs", theirs]].map(([name, bytes]) => [join(root, name), bytes]);
+    for (const [path, bytes] of files) await writeFile(path, bytes);
+    // No configuration or enclosing repository may change how the merge reads its inputs.
+    const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: root, USERPROFILE: root,
+      GIT_CONFIG_GLOBAL: join(root, "no-config"), GIT_CONFIG_NOSYSTEM: "1", GIT_CEILING_DIRECTORIES: dirname(root) };
+    try {
+      const { stdout } = await execute("git", ["merge-file", "-p", "--diff-algorithm=histogram", ...files.map(([path]) => path)],
+        { cwd: root, env, encoding: "buffer", maxBuffer: 16 * 1024 * 1024 });
+      return { clean: true, bytes: Buffer.from(stdout) };
+    } catch (error) {
+      // merge-file exits with its conflict count; 128 and above, a signal or a missing program are failures, not conflicts.
+      if (Number.isInteger(error?.code) && error.code > 0 && error.code < 128) return { clean: false, bytes: null };
+      throw archiveFailure("finalization-git", "merge-file");
+    }
+  } finally { await rm(root, { recursive: true, force: true }); }
+}
+
 /** Replay using only the centrally pinned tool, in a data-only sandbox, with no inherited credentials/hooks.
- * Ignore provenance-only acceptance.md differences; compare every affected output, including deletions.
+ * Ignore provenance-only acceptance.md differences. Returns each affected canonical spec's replayed bytes, null where
+ * the replay leaves no file.
  */
 export async function replaySpecSnapshot({ candidate, target, specs, configurationPaths = [], body, implementation, repository, number, targetSha,
   toolRoot = resolve("node_modules/@fission-ai/openspec") }) {
@@ -71,6 +119,12 @@ export async function replaySpecSnapshot({ candidate, target, specs, configurati
     }
     const result = await prepareSinglePrDelivery({ root, change: implementation.change, repository, sourcePr: number, body,
       specBaseSha: targetSha, targetSpecs, write: false, toolRoot });
-    return !result.changes.some(entry => specs.includes(entry.filename));
+    // The sandbox starts as the candidate, so a spec the replay did not write keeps the candidate's bytes.
+    const output = new Map();
+    for (const path of specs) {
+      const written = result.changes.find(entry => entry.filename === path);
+      output.set(path, written ? written.data : await candidate.blob(path));
+    }
+    return output;
   } finally { await rm(root, { recursive: true, force: true }); }
 }

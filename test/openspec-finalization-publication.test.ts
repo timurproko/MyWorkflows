@@ -12,6 +12,7 @@ import { classifyFinalizationCandidate, reconcileFinalization } from "../scripts
 import { reportResult } from "../scripts/publish-openspec-finalization.mjs";
 import { deliverySummary } from "../scripts/delivery-status.mjs";
 import { checkDelivery } from "../scripts/delivery-check.mjs";
+import { ARCHIVE, CHANGE, CLEAN, CONFLICT, history, SPEC } from "./spec-base-history";
 
 const execute = promisify(execFile);
 const roots: string[] = [];
@@ -40,25 +41,17 @@ async function commit(cwd: string, message: string, files: Record<string, string
   return await git(cwd, ["rev-parse", "HEAD"]);
 }
 
-async function fixture() {
-  const root = await mkdtemp(join(tmpdir(), "a1-finalization-publication-"));
-  roots.push(root);
-  const remote = join(root, "remote.git"), seed = join(root, "seed");
-  await mkdir(seed);
-  await git(root, ["init", "--quiet", "--bare", remote]);
-  await git(seed, ["init", "--quiet", "-b", "develop"]);
-  await commit(seed, "Fixture base", {
+const example = {
+  change: "example",
+  base: {
     "openspec/config.yaml": "schema: spec-driven\n",
     "openspec/changes/archive/.gitkeep": "",
     "openspec/changes/archive/2026-01-01-first/design.md": "Historical first design.\n",
     "openspec/changes/archive/2026-01-02-second/design.md": "Historical second design.\n",
     "openspec/specs/example/spec.md": spec(requirement("Example behavior", "preserve existing behavior")),
     "src/app.txt": "base\n",
-  });
-  await git(seed, ["remote", "add", "origin", remote]);
-  await git(seed, ["push", "--quiet", "origin", "develop"]);
-  await git(seed, ["checkout", "--quiet", "-b", "feature/example"]);
-  await commit(seed, "feat: example", {
+  } as Record<string, string>,
+  feature: {
     "openspec/changes/example/.openspec.yaml": "schema: spec-driven\ncreated: 2026-09-15\n",
     "openspec/changes/example/proposal.md": proposal,
     "openspec/changes/example/design.md": "## Context\n\nFixture design.\n",
@@ -66,9 +59,23 @@ async function fixture() {
     "openspec/changes/example/specs/example/spec.md": `## MODIFIED Requirements\n\n${requirement("Example behavior", "preserve updated behavior")}`,
     "openspec/changes/example/implementation-evidence.md": "# Evidence\n\nFocused fixture passed.\n",
     "src/app.txt": "feature\n",
-  });
+  } as Record<string, string>,
+};
+
+async function fixture({ change, base, feature } = example) {
+  const root = await mkdtemp(join(tmpdir(), "a1-finalization-publication-"));
+  roots.push(root);
+  const remote = join(root, "remote.git"), seed = join(root, "seed");
+  await mkdir(seed);
+  await git(root, ["init", "--quiet", "--bare", remote]);
+  await git(seed, ["init", "--quiet", "-b", "develop"]);
+  await commit(seed, "Fixture base", base);
+  await git(seed, ["remote", "add", "origin", remote]);
+  await git(seed, ["push", "--quiet", "origin", "develop"]);
+  await git(seed, ["checkout", "--quiet", "-b", "feature/example"]);
+  await commit(seed, `feat: ${change}`, feature);
   await git(seed, ["push", "--quiet", "origin", "feature/example"]);
-  const state = { body: body(), draft: false, state: "open", baseSha: null as string | null, bodyReads: [] as string[], readyCalls: 0 };
+  const state = { body: body({ version: 3, change }), draft: false, state: "open", baseSha: null as string | null, bodyReads: [] as string[], readyCalls: 0 };
   const mutations: { path: string; method: string; body: { body: string } }[] = [];
   const reader = { repository: "owner/repo", prefix: "/repos/owner/repo",
     async get(path: string) {
@@ -813,4 +820,44 @@ describe("trusted finalization publication", () => {
     expect(await f.remoteHead()).toBe(before);
     expect(f.mutations).toHaveLength(0);
   }, 60_000);
+});
+
+// Intent: a pull request with no conflict merges without updating to main; only a conflict merges main into it and runs
+// the full suite again (the maintainer's standing CI ruling). Each case rebuilds one real pull request's history at one
+// of its bot merges: the real change is finalized at the real merge base, then the target takes main's real spec.
+describe("finalized heads behind a target that changed their spec", () => {
+  const real = history();
+  const blobAt = (f: Awaited<ReturnType<typeof fixture>>, ref: string) => git(f.root, ["--git-dir", f.remote, "rev-parse", `${ref}:${SPEC}`]);
+  async function behind(recorded: typeof CLEAN) {
+    const text = (commit: string, path: string) => real.file(commit, path)!.toString();
+    const change = Object.fromEntries([...real.tree(recorded.head).keys()].filter(path => path.startsWith(ARCHIVE) && path !== `${ARCHIVE}acceptance.md`)
+      .map(path => [`openspec/changes/${CHANGE}/${path.slice(ARCHIVE.length)}`, text(recorded.head, path)]));
+    const f = await fixture({ change: CHANGE,
+      base: { "openspec/config.yaml": text(recorded.mergeBase, "openspec/config.yaml"), [SPEC]: text(recorded.mergeBase, SPEC), "src/app.txt": "base\n" },
+      feature: { ...change, "src/app.txt": "feature\n" } });
+    const finalized = await f.reconcile();
+    // The rebuilt head holds the same finalized spec bytes as the real head.
+    expect(await blobAt(f, "refs/heads/feature/example")).toBe(real.tree(recorded.head).get(SPEC));
+    await git(f.seed, ["checkout", "--quiet", "develop"]);
+    await commit(f.seed, "docs: target's spec", { [SPEC]: text(recorded.target, SPEC) });
+    await git(f.seed, ["push", "--quiet", "origin", "develop"]);
+    return { f, finalized };
+  }
+
+  it("leaves a head whose spec merges cleanly as it is and passes the Delivery check", async () => {
+    const { f, finalized } = await behind(CLEAN);
+    await expect(f.reconcile()).resolves.toMatchObject({ disposition: "already-finalized", commits: [] });
+    expect(await f.remoteHead()).toBe(finalized.pushedHead);
+    await expect(validateVersion3Candidate(f.apiReader(), 7)).resolves.toMatchObject({ disposition: "ready-for-maintainer-integration" });
+  }, 120_000);
+
+  it("refuses a head whose spec conflicts, then restores, merges the target and refinalizes it", async () => {
+    const { f } = await behind(CONFLICT);
+    await expect(validateVersion3Candidate(f.apiReader(), 7)).rejects.toThrow("delivery-spec-base-invalidated");
+    const repaired = await f.reconcile();
+    expect(repaired).toMatchObject({ disposition: "refinalized" });
+    expect(repaired.commits.map(commit => commit.kind)).toEqual(["restore", "merge", "refinalize"]);
+    expect(await blobAt(f, "refs/heads/feature/example")).toBe(real.tree(CONFLICT.refinalized).get(SPEC));
+    await expect(validateVersion3Candidate(f.apiReader(), 7)).resolves.toMatchObject({ disposition: "ready-for-maintainer-integration" });
+  }, 120_000);
 });

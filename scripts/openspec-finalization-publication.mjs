@@ -294,7 +294,7 @@ export async function reconcileFinalization({ reader, publisher, number, toolRoo
       if (!snapshots.has(sha)) snapshots.set(sha, gitOpenSpecSnapshot({ cwd: checkout, sha, env, gitImpl }));
       return snapshots.get(sha);
     };
-    const impact = await classifySpecBase({ baseline, target, head, change, archive, snapshot,
+    const impact = await classifySpecBase({ baseline, target, head, change, archive, snapshot, mergeBase: async () => mergeBase,
       ancestor: async (base, tip) => {
         if (await git(["merge-base", "--is-ancestor", base, tip], { allowFailure: true }) === null) throw archiveFailure("commit-ancestry");
       },
