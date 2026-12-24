@@ -48,6 +48,15 @@ describe("ci-record", () => {
     expect(JSON.parse(readFileSync(join(root, "ok.json"), "utf8")).files).toEqual([]);
   });
 
+  it("runs the repository's test runner command and still writes failed-tests.json", () => {
+    // The runner stands in for a repository wrapper such as tools/test-runner/run.mjs: it adds --test itself and
+    // forwards every argument it was given, the reporter flags included.
+    write("runner.mjs", 'import { spawnSync } from "node:child_process";\nconst r = spawnSync(process.execPath, ["--test", ...process.argv.slice(2)], { stdio: "inherit" });\nprocess.exit(r.status ?? 1);\n');
+    const result = run(["run", "--runner", "node runner.mjs", "--failed", "runner.json", "--", "test/math.test.js", "test/text.test.js"]);
+    expect(result.status).toBe(1);
+    expect(JSON.parse(readFileSync(join(root, "runner.json"), "utf8")).files).toEqual(["test/text.test.js"]);
+  });
+
   it("adds the modules a browser test's page was served", () => {
     write("served.json", JSON.stringify({ "test/math.test.js": ["ui/app.js", "ui/lib/math-view.js"] }));
     run(["run", "--footprints", "browser.json", "--browser-modules", "served.json", "--failed", "b.json", "--", "--test", "test/math.test.js"]);

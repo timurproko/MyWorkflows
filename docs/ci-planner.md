@@ -33,7 +33,9 @@ Pull requests test what a change reaches; a nightly run tests everything. A repo
 - `global_inputs` changing makes the run full (the mode shows as `full`).
 - `smoke` lists test files that run along with any job that runs in the reached, fix and push modes; a job that is
   skipped runs no smoke. Keep them short.
-- `durations` maps a test file to seconds; a missing file counts as the median. Groups are balanced by it.
+- `durations` maps a test file to seconds; a missing file counts as the median. Groups are balanced by it. The
+  `ci-plan` action's `durations` input (or `--durations <file>`) names a JSON file of the same shape that replaces it, so a
+  measured map need not be copied into `ci.json`.
 - `max_test_jobs` caps matrix groups across all test jobs: pull-request modes use `pull_request`, everything else
   (schedule, dispatch, default-branch push) uses `night`. More test jobs than the cap is a configuration error.
 - `main_push`: `reached` plans the merge diff; `full` tests everything on each merge.
@@ -52,7 +54,8 @@ Pull requests test what a change reaches; a nightly run tests everything. A repo
 | other pull request | `reached` | tests whose footprint meets a changed file, changed or new test files, smoke; a changed source file no footprint owns runs that job's full set |
 | push to the default branch | `reached` or `full` | per `main_push`; `skip` when the merged pull request's head had the same tree and a green run that was `reached` or `full` (only `full` when `main_push` is `full`) |
 
-A `hold` run succeeds with every job skipped: the Delivery check, not tests, blocks an unarchived change from merging.
+A `hold` run skips every job, and `ci-required` fails it ("the plan is on hold"), so a pull request waiting for
+OpenSpec finalization cannot read as green; finalization pushes a new head that gets the real run.
 Without a footprint map (no green nightly with an uploaded `ci-footprints` artifact) each job a change reaches runs
 its full set. Hold looks only at change folders the pull request itself adds or edits.
 
@@ -111,6 +114,11 @@ plans more tests instead; its summary ends with `GitHub reads:` naming the previ
 and the tested-tree pull request it found, or `none`.
 
 ## Footprints and failed tests
+
+A repository whose tests need its own wrapper passes it as the `runner` input of `ci-record`
+(`runner: node tools/test-runner/run.mjs`). The action then runs `<runner> <reporter flags> <args>` instead of
+`node --test <args>`; the runner must add `--test` itself and forward every argument to `node --test`, because the
+reporter flags are how `failed-tests.json` is written.
 
 `ci-record` runs `node --test` with `NODE_V8_COVERAGE` (only when `footprints` is true) and keeps the repository files
 each test file's process loaded; a browser test lists the modules its page was served in a JSON file passed as

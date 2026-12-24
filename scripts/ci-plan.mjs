@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Gathers the facts a CI plan needs from the checkout and GitHub, runs the planner and writes the step outputs.
-//   node ci-plan.mjs [--config .delivery/ci.json]
+//   node ci-plan.mjs [--config .delivery/ci.json] [--durations <json of test file to seconds>]
 // Environment: GH_TOKEN, GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_WORKFLOW_REF,
 // GITHUB_OUTPUT, GITHUB_STEP_SUMMARY. The checkout must have full history.
 //
@@ -140,10 +140,21 @@ export function readsSummary(reads) {
   return `GitHub reads: previous failed run ${show(reads.previousRun)}, footprint map from run ${show(reads.footprintRun)}, tested-tree pull request ${show(reads.testedPullRequest)}.`;
 }
 
+/** A duration map file replaces the config's inline `durations`; it must map test files to seconds. */
+export function readDurations(path) {
+  const map = JSON.parse(readFileSync(path, "utf8"));
+  if (!map || typeof map !== "object" || Array.isArray(map) || Object.values(map).some((v) => typeof v !== "number")) {
+    throw new Error(`${path} must be an object mapping a test file to seconds`);
+  }
+  return map;
+}
+
 function main() {
   const argv = process.argv.slice(2);
   const configPath = argv[argv.indexOf("--config") + 1] || ".delivery/ci.json";
   const raw = JSON.parse(readFileSync(configPath, "utf8"));
+  const durationsAt = argv.indexOf("--durations") >= 0 ? argv[argv.indexOf("--durations") + 1] : "";
+  if (durationsAt) raw.durations = readDurations(durationsAt);
   const ctx = gather({ env: process.env, config: normalizeConfig(raw), cwd: process.cwd() });
   const plan = planCi(raw, ctx);
   const summary = `${planSummary(plan)}\n\n${readsSummary(ctx.reads)}`;

@@ -2,9 +2,11 @@
 // Wraps `node --test` for CI: writes failed-tests.json, and with --footprints records which repository files each
 // test file's process loaded (NODE_V8_COVERAGE) so the nightly can publish ci-footprints.json for the planner.
 //
-//   node ci-record.mjs run [--footprints <out.json>] [--browser-modules <json>] [--failed <failed-tests.json>] -- <node --test args>
+//   node ci-record.mjs run [--footprints <out.json>] [--browser-modules <json>] [--failed <failed-tests.json>] [--runner "<command>"] -- <node --test args>
 //   node ci-record.mjs merge <out.json> <partial.json>...
 //
+// --runner replaces `node --test` with the repository's own test runner command (split on spaces). The runner gets the
+// reporter flags and then the arguments after `--`, and must run node --test with all of them: it adds `--test` itself.
 // --browser-modules names a JSON object { "<test file>": ["<served module path>", ...] }: the modules a browser test's
 // page requested, which the Node process's coverage cannot see.
 import { spawnSync } from "node:child_process";
@@ -63,11 +65,12 @@ export function record(argv) {
   const env = { ...process.env };
   if (coverage) env.NODE_V8_COVERAGE = coverage;
   // Rationale: node treats everything after the first test file as a file name, so the reporter flags go first.
-  const result = spawnSync(process.execPath, [
+  const reporterFlags = [
     "--test-reporter=spec", "--test-reporter-destination=stdout",
     `--test-reporter=${pathToFileURL(reporter).href}`, `--test-reporter-destination=${failed}`,
-    ...command,
-  ], { stdio: "inherit", env });
+  ];
+  const [program, ...programArgs] = opts.runner ? opts.runner.trim().split(/\s+/) : [process.execPath];
+  const result = spawnSync(program, [...programArgs, ...reporterFlags, ...command], { stdio: "inherit", env });
   if (coverage) {
     const tests = footprintsFromCoverage(coverage);
     if (opts["browser-modules"]) {
