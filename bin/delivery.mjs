@@ -50,13 +50,6 @@ const USAGE = `Usage: delivery <command>
   fast-merge --repo <owner/name>            Read-only drift report and exact strict-bit proposals; no apply mode
                                             Repeat --repo to inspect a named list
   base-health --repo <owner/name>           Product test evidence for the exact default head; read-only
-  labels --repo <owner/name> [--apply]      Report the central base-label diff; --apply explicitly upserts it
-                                            --prune-unused-defaults reports only unused, unmodified GitHub
-                                            defaults; with --apply deletes them instead of syncing labels
-  labels-sweep --repo <owner/name> [--apply] Report managed assignments on closed PRs; --apply explicitly
-                                            removes them after fresh closure checks; never runs automatically
-  labels-reference [--apply]                Report live reference edits; --apply publishes a protected PR,
-                                            never writes label definitions or the default branch
   instructions [--apply]                    Check managed instructions and candidate repository rules;
                                             --apply writes only AGENTS.md and CLAUDE.md
   repo-rules [--json]                        Read accepted repository policy and catalog at origin's default head
@@ -188,15 +181,6 @@ try {
     const result = await protectRepository({ repository, apply: Boolean(values.apply), allowRuleChanges: Boolean(values["allow-rule-changes"]) });
     console.log(formatProtection(result));
     if (result.blocked) process.exitCode = 1;
-  } else if (command === "labels") {
-    const { labelsMain } = await import("../scripts/repository-labels.mjs");
-    console.log(JSON.stringify(await labelsMain(args), null, 2));
-  } else if (command === "labels-sweep") {
-    const { sweepMain } = await import("../scripts/review-label-sweep.mjs");
-    console.log(JSON.stringify(await sweepMain(args), null, 2));
-  } else if (command === "labels-reference") {
-    const { referenceMain } = await import("../scripts/reference-labels.mjs");
-    console.log(JSON.stringify(await referenceMain(args), null, 2));
   } else if (command === "instructions") {
     const { values } = parseArgs({ args, options: { apply: { type: "boolean" } } });
     const { inspectCheckout, LEFT_FOR_REVIEW } = await import("../scripts/repository-instructions.mjs");

@@ -1,4 +1,3 @@
-import { branchProtectionAbsent } from "./ready-label-protection.mjs";
 import { targetBranch } from "./delivery-target.mjs";
 import { parseImplementation } from "./openspec-archive-policy.mjs";
 import { archiveReaderFromGet, inspectDeliveryBaseImpact, inspectVersion3DeliverySnapshot, readFinalization } from "./openspec-archive-github.mjs";
@@ -175,4 +174,22 @@ export async function refreshReadyPullRequests({ repository, request, reconcileL
     });
     return interpretBranchUpdate(decision, response);
   }
+}
+
+/** Proves a branch has no protection when the REST rules API is refused by the plan (private repository
+ * without rulesets). Requires an unprotected named branch AND a complete inherited GraphQL ruleset
+ * listing that is genuinely empty. Any read failure or ambiguity is "not proven", never absence.
+ */
+export async function branchProtectionAbsent({ repository, branch, get, readApi }) {
+  try {
+    const prefix = `repos/${repository}`;
+    const current = await get(`${prefix}/branches/${encodeURIComponent(branch)}`);
+    const [owner, name] = repository.split("/");
+    const response = await readApi("POST", "graphql", { query: `query($owner:String!,$name:String!,$ref:String!){repository(owner:$owner,name:$name){ref(qualifiedName:$ref){branchProtectionRule{id}} rulesets(first:100,includeParents:true){nodes{id}pageInfo{hasNextPage}}}}`,
+      variables: { owner, name, ref: `refs/heads/${branch}` } });
+    const repo = response?.data?.repository;
+    return !response?.errors?.length && current.name === branch && current.protected === false
+      && Boolean(repo?.ref) && Object.hasOwn(repo.ref, "branchProtectionRule") && repo.ref.branchProtectionRule === null
+      && Array.isArray(repo.rulesets?.nodes) && repo.rulesets.nodes.length === 0 && repo.rulesets.pageInfo?.hasNextPage === false;
+  } catch { return false; /* Unknown remains unknown; no credential fallback. */ }
 }
