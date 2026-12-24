@@ -34,7 +34,7 @@ invalid, changed or unavailable (including a checkout without `origin`), report 
 app inference, live commits, batching and recorded plan approval. An explicit live-folder request still uses the shared Live folders flow
 and its receipt checks; otherwise use ordinary delivery where safe. Fetch a missing default commit outside live work. The exception is a
 planned change whose agent host expects recorded plan approval: if policy cannot be verified, stop that delivery and
-report it; never fall back to the draft route on your own. A verified absent manifest still uses the defaults.
+report it; never fall back to the draft route on your own; a draft opens only by the maintainer's choice or a `"draft-pr"` repository. A verified absent manifest still uses the defaults.
 
 Precedence: **shared defaults → validated named repository overrides → the person's explicit instruction in this
 session**. For example, respect a request for no commits, no default live folder, or a separate PR. Scope checks,
@@ -209,8 +209,8 @@ its first push; never publish Markdown first and add metadata in a repair push.
 Prepare the body in a file using the format below. Stage the complete change directory, including dotfiles
 (`git add -- openspec/changes/<change-id>`), then run `delivery check-body --body-file .artifacts/pr-body.md` from its
 task worktree. It supports untracked authoring, but refuses missing/ignored artifacts and partially staged plans.
-With the default `planning.review: "draft-pr"`, commit the plan, push, and open a **draft** PR to the default
-branch (`gh pr create --draft --body-file .artifacts/pr-body.md`). With `"recorded-approval"`, open no PR: the plan is approved in the agent host, then only the branch is pushed.
+A draft is never required. With the default `planning.review: "recorded-approval"`, open no PR: the plan is approved in the agent host, then only the branch is pushed. Only where the repository selects `"draft-pr"`, or the maintainer asks for a draft on this work, commit the plan, push, and open a **draft** PR to the default
+branch (`gh pr create --draft --body-file .artifacts/pr-body.md`).
 Both use this body:
 
 ````markdown
