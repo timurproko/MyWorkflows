@@ -24,9 +24,9 @@ export const CONFLICT = {
   refinalized: "677bb1b0a6c4dd0affe5c765c4307597894e063c",
 };
 
-// Two real xrbuild pull requests whose active head the delivery bot merged main into on its first finalization. Each
-// records its active change, its merge base and target's control-panel spec and configuration, and the spec the bot
-// wrote after that merge. Read with history(ACTIVE_HISTORY).
+// Two real pull requests of the same repository whose active head the delivery bot merged main into on its first
+// finalization. Each records its active change, its merge base and target's control-panel spec and configuration, and
+// the spec the bot wrote after that merge. Read with history(ACTIVE_HISTORY).
 export const ACTIVE_HISTORY = "active-heads-history";
 
 /** PR 440: the head finalized at its merge base merges into main's spec with no conflict. */
