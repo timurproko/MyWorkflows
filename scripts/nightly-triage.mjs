@@ -133,6 +133,28 @@ export function prBody({ change, date, runUrl, sha, jobs }) {
   ].join("\n");
 }
 
+/**
+ * Commits the change scaffold `files` ({ relativePath: text }) on `branch` and pushes it. The branch starts from the
+ * newest `base` on origin, never from the failing commit: GitHub refuses the delivery App's push of a new branch whose
+ * workflow files differ from the default branch's, because the App has no `workflows` permission, and the failing
+ * commit's differ once the default branch has taken a workflow edit after it. `base` is fetched here, not read from the
+ * checkout, because the bisect before this can run for 40 minutes while merges land. `gitAuth` runs the fetch and push.
+ */
+export function pushScaffold({ repo, git, gitAuth = git, base, branch, files, author, message }) {
+  const m = /^(.+?)\s*<([^>]+)>$/.exec(author);
+  if (!m) throw new Error('author must be "Name <email>"');
+  gitAuth("fetch", "--quiet", "origin", `refs/heads/${base}`);
+  // --force: the bisect's setup and test commands can leave files that would otherwise block the switch.
+  git("checkout", "--quiet", "--force", "-B", branch, git("rev-parse", "FETCH_HEAD"));
+  for (const [file, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
+    fs.writeFileSync(path.join(repo, file), text);
+  }
+  git("add", "-A", "--", ...Object.keys(files));
+  git("-c", `user.name=${m[1]}`, "-c", `user.email=${m[2]}`, "commit", "--quiet", "--no-verify", "-m", message);
+  gitAuth("push", "--quiet", "--force-with-lease", "origin", `HEAD:refs/heads/${branch}`);
+}
+
 /** First-parent merge lines in (good, bad], newest first. */
 export function mergesBetween({ repo, good, bad, git }) {
   const run = git ?? ((...a) => execFileSync("git", ["-C", repo, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim());
@@ -293,16 +315,10 @@ async function main(a) {
   const change = `fix-nightly-${date}`;
   const branch = `fix/nightly-${date}`;
   const base = run.head_branch;
-  git("checkout", "--quiet", "-B", branch, run.head_sha);
-  for (const [file, text] of Object.entries(scaffold({ change, date, runUrl: run.html_url, sha: run.head_sha, jobs: detailed, summary }))) {
-    fs.mkdirSync(path.dirname(path.join(a.repo, file)), { recursive: true });
-    fs.writeFileSync(path.join(a.repo, file), text);
-  }
-  const m = /^(.+?)\s*<([^>]+)>$/.exec(a.author);
-  if (!m) throw new Error('author must be "Name <email>"');
-  git("add", "-A", "--", `openspec/changes/${change}`);
-  git("-c", `user.name=${m[1]}`, "-c", `user.email=${m[2]}`, "commit", "--quiet", "--no-verify", "-m", `docs(openspec): scaffold ${change}`);
-  gitAuth("push", "--quiet", "--force-with-lease", "origin", `HEAD:refs/heads/${branch}`);
+  pushScaffold({
+    repo: a.repo, git, gitAuth, base, branch, author: a.author, message: `docs(openspec): scaffold ${change}`,
+    files: scaffold({ change, date, runUrl: run.html_url, sha: run.head_sha, jobs: detailed, summary }),
+  });
   const pr = api(`repos/${repoName}/pulls`, "POST", {
     title: `fix(ci): nightly failure ${date}`, head: branch, base, draft: true,
     body: prBody({ change, date, runUrl: run.html_url, sha: run.head_sha, jobs: detailed }),
