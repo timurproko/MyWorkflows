@@ -1,5 +1,7 @@
 # Ready labels: GitHub merge state and rollout
 
+Review-label automation (Build, Review, Approved and Ready labels) was removed from MyWorkflows: the review-label workflows and caller templates no longer exist, so CI does not assign these labels. The text below describes the retired behavior and is kept for history.
+
 ## Readiness rule
 
 **Ready means an open, non-draft, same-repository/default-target PR, with or without review, with complete delivery through the existing deliverable validator and GitHub's head-bound mergeability/state: MERGEABLE plus CLEAN or HAS_HOOKS; UNSTABLE qualifies only when every nonpassing check is non-required and positively proven to be our own advisory check. BLOCKED/BEHIND/DIRTY/DRAFT do not qualify; UNKNOWN gets short bounded retries. Positively proven zero-required-context repositories instead retain #59: every latest head check succeeds or is skipped, latest legacy statuses succeed, and at least one real non-evaluator CI success is verified. Unknown protection never means zero. Review/Approved still come from review events with the existing coverage; active Review and unresolved changes-needed or explicit rework veto Ready, but absence of review does not. Either covered Approved or unreviewed Build becomes Ready when the applicable rule and delivery qualify.**

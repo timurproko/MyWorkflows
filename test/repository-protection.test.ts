@@ -152,13 +152,13 @@ describe("repository protection configuration", () => {
     const own = validateDeclarations(JSON.parse(await readFile(PROTECTION_FILE, "utf8")), "main");
     expect(own).toEqual([
       { kind: "default-branch", checks: ["Delivery tooling tests"] },
-      { kind: "workflow-events", workflows: [".github/workflows/self-delivery.yml", ".github/workflows/self-review-labels.yml"],
+      { kind: "workflow-events", workflows: [".github/workflows/self-delivery.yml"],
         events: ["pull_request_target", "workflow_dispatch", "pull_request_review", "workflow_run", "check_run", "check_suite", "status"] },
     ]);
     const callerEvents = new Set((await Promise.all(own[1].workflows.map(async path =>
       Object.keys(parse(await readFile(path, "utf8")).on)))).flat());
-    // The existing policy is an upper bound; label callers no longer subscribe to CI events.
-    expect([...callerEvents].sort()).toEqual(["pull_request_review", "pull_request_target", "workflow_dispatch"]);
+    // The policy is an upper bound on the delivery caller's events, which subscribe to no CI events.
+    expect([...callerEvents].sort()).toEqual(["pull_request_target", "workflow_dispatch"]);
     expect(unauthorizedEvents(callerEvents, own[1].events)).toEqual([]);
     expect(buildRuleset(own[0], "main").rules.some(rule => rule.type === "required_linear_history")).toBe(false);
     await expect(readFile("protection/repositories.json", "utf8")).rejects.toMatchObject({ code: "ENOENT" });
