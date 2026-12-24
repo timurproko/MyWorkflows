@@ -144,4 +144,7 @@ Call `nightly-triage.yml` from a `workflow_run` workflow after the scheduled run
 failure opens one draft pull request `fix/nightly-<date>` labelled `nightly-failure`, with failing test names, 40 log
 lines per failed job, the merges since the last green night and a bisect of up to five failing test files within
 40 minutes. The bisect needs `bisect_command`, which must install what it needs and fail at the nightly head and pass at
-the last green night, or the file is reported as not reproduced; it runs without any token in its environment. Later failures and the next green run become comments. It never merges.
+the last green night, or the file is reported as not reproduced; it runs without any token in its environment. The fix
+branch starts from the newest commit of the failing run's branch, fetched just before the push, not from the failing
+commit: GitHub refuses the delivery App's push of a new branch whose workflow files differ from the default branch's,
+and the App has no `workflows` permission. Later failures and the next green run become comments. It never merges.

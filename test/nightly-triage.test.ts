@@ -1,11 +1,12 @@
-// Guards nightly triage: its summary (failing test names, 40 log lines, merges since the last green night) and the
-// bounded git bisect, which must reproduce the failure at both ends and keep credentials out of the tested code.
+// Guards nightly triage: its summary (failing test names, 40 log lines, merges since the last green night), the
+// bounded git bisect, which must reproduce the failure at both ends and keep credentials out of the tested code, and
+// the fix branch's start, which the delivery App must be able to push.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { bisectFiles, failingTestNames, failureSummary, logTail, mergesBetween, planTriage, scaffold } from "../scripts/nightly-triage.mjs";
+import { bisectFiles, failingTestNames, failureSummary, logTail, mergesBetween, planTriage, pushScaffold, scaffold } from "../scripts/nightly-triage.mjs";
 
 // A node:test spec log as GitHub prints it: timestamps and escape codes included.
 const specLog = [
@@ -149,5 +150,57 @@ describe("history and bisect on a real repository", () => {
     expect(results).toHaveLength(5);
     expect(results[0].result).not.toMatch(/^not bisected/);
     expect(results.at(-1)?.result).toMatch(/^not bisected/);
+  });
+});
+
+describe("fix branch", () => {
+  let root: string;
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+  // GitHub refused the App's push of fix/nightly-2026-12-23 started at the failing commit, naming .github/workflows/ci.yml,
+  // which the default branch had edited since: the branch must differ from the default branch only by the scaffold.
+  it("starts from the default branch's newest commit, not the failing commit or the checkout", () => {
+    root = mkdtempSync(join(tmpdir(), "triage-push-"));
+    const origin = join(root, "origin.git");
+    const upstream = join(root, "upstream");
+    const work = join(root, "work");
+    const gitIn = (dir: string) => (...a: string[]) => execFileSync("git", ["-C", dir, ...a], { encoding: "utf8" }).trim();
+    execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
+    execFileSync("git", ["clone", "-q", origin, upstream]);
+    const up = gitIn(upstream);
+    up("config", "user.name", "Test");
+    up("config", "user.email", "test@example.test");
+    up("config", "commit.gpgsign", "false");
+    const merge = (file: string, text: string, message: string) => {
+      mkdirSync(join(upstream, file, ".."), { recursive: true });
+      writeFileSync(join(upstream, file), text);
+      up("add", "-A");
+      up("commit", "-q", "-m", message);
+      up("push", "-q", "origin", "HEAD:main");
+      return up("rev-parse", "HEAD");
+    };
+    merge(".github/workflows/ci.yml", "name: CI\non: [push]\n", "ci: add workflow");
+    const failing = merge("src/pair.mjs", "export const pair = () => false;\n", "fix: break pairing (#2)");
+    merge(".github/workflows/ci.yml", "name: CI\non: [push, pull_request]\n", "ci: run on pull requests (#3)");
+    execFileSync("git", ["clone", "-q", origin, work]);
+    const git = gitIn(work);
+    git("config", "commit.gpgsign", "false");
+    // Where the bisect leaves the working copy.
+    git("checkout", "-q", "--detach", failing);
+    const newest = merge(".github/workflows/ci.yml", "name: CI\non: [push, pull_request, schedule]\n", "ci: add the nightly (#4)");
+
+    pushScaffold({
+      repo: work, git, base: "main", branch: "fix/nightly-2026-12-23",
+      author: "delivery-bot[bot] <1+delivery-bot[bot]@users.noreply.github.com>",
+      message: "docs(openspec): scaffold fix-nightly-2026-12-23",
+      files: scaffold({ change: "fix-nightly-2026-12-23", date: "2026-12-23", runUrl: "u", sha: failing, jobs: [{ name: "Host build" }], summary: "SUMMARY" }),
+    });
+
+    const remote = gitIn(origin);
+    expect(remote("diff", "--name-only", "main", "fix/nightly-2026-12-23").split("\n").sort()).toEqual([
+      "openspec/changes/fix-nightly-2026-12-23/.openspec.yaml", "openspec/changes/fix-nightly-2026-12-23/design.md",
+      "openspec/changes/fix-nightly-2026-12-23/proposal.md", "openspec/changes/fix-nightly-2026-12-23/tasks.md",
+    ]);
+    expect(remote("rev-parse", "fix/nightly-2026-12-23^")).toBe(newest);
   });
 });
