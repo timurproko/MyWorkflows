@@ -6,7 +6,9 @@
 // the failing test files.
 //
 //   node nightly-triage.mjs --repo <checkout> --run <run-id> --author "<name> <email>" [--config .delivery/ci.json]
-//   (GH_TOKEN as the repo's GitHub App, GH_WORKFLOW_TOKEN with Actions read and Issues write, GITHUB_REPOSITORY)
+//   (GH_TOKEN as the repo's GitHub App, GH_WORKFLOW_TOKEN with Actions read, Issues write and Pull requests write,
+//   GITHUB_REPOSITORY; the label and comments on the draft PR use the workflow token, and its label needs Pull requests
+//   write, so a caller of nightly-triage.yml must grant pull-requests: write too)
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { mkdtempSync, readdirSync, readFileSync } from "node:fs";

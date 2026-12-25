@@ -31,10 +31,14 @@ jobs:
     name: Triage
     runs-on: ${{ inputs.runs_on }}
     timeout-minutes: 70
+    # The script labels and comments on its draft pull request with this workflow token, and GitHub refuses that label
+    # with HTTP 403 without pull-requests: write. A called job can only narrow its caller's grant: a caller that grants
+    # less than these four fails at startup.
     permissions:
       actions: read
       contents: read
       issues: write
+      pull-requests: write
     steps:
       - name: Check out trusted triage tooling
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

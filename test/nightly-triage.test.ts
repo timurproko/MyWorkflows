@@ -1,11 +1,12 @@
 // Guards nightly triage: its summary (failing test names, 40 log lines, merges since the last green night), the
-// bounded git bisect, which must reproduce the failure at both ends and keep credentials out of the tested code, and
-// the fix branch's start, which the delivery App must be able to push.
+// bounded git bisect, which must reproduce the failure at both ends and keep credentials out of the tested code, the
+// fix branch's start, which the delivery App must be able to push, and the workflow token's grant.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { parse } from "yaml";
 import { bisectFiles, failingTestNames, failureSummary, logTail, mergesBetween, planTriage, pushScaffold, scaffold } from "../scripts/nightly-triage.mjs";
 
 // A node:test spec log as GitHub prints it: timestamps and escape codes included.
@@ -202,5 +203,24 @@ describe("fix branch", () => {
       "openspec/changes/fix-nightly-2026-12-23/proposal.md", "openspec/changes/fix-nightly-2026-12-23/tasks.md",
     ]);
     expect(remote("rev-parse", "fix/nightly-2026-12-23^")).toBe(newest);
+  });
+});
+
+describe("workflow token", () => {
+  const triageJob = parse(readFileSync(".github/workflows/nightly-triage.yml", "utf8")).jobs.triage;
+
+  // The label and comments on the draft pull request use the workflow token; GitHub answered the label with HTTP 403
+  // while the job asked only for actions read, contents read and issues write.
+  it("asks for pull request write, which labelling its draft pull request needs, beside its reads and issue write", () => {
+    expect(triageJob.permissions).toEqual({ actions: "read", contents: "read", issues: "write", "pull-requests": "write" });
+  });
+
+  // A caller granting less than the called job asks for fails at startup, so the documented caller must grant it all.
+  it("documents a caller that grants everything the triage job asks for", () => {
+    const docs = readFileSync("docs/ci-planner.md", "utf8").replace(/\r\n/g, "\n");
+    const section = docs.slice(docs.indexOf("\n## Nightly triage\n"));
+    const caller = parse(/```yaml\n([\s\S]*?)```/.exec(section)![1]);
+    expect(caller.jobs.triage.uses).toMatch(/\/nightly-triage\.yml@/);
+    expect(caller.jobs.triage.permissions).toEqual(triageJob.permissions);
   });
 });
