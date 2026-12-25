@@ -162,3 +162,23 @@ the last green night, or the file is reported as not reproduced; it runs without
 branch starts from the newest commit of the failing run's branch, fetched just before the push, not from the failing
 commit: GitHub refuses the delivery App's push of a new branch whose workflow files differ from the default branch's,
 and the App has no `workflows` permission. Later failures and the next green run become comments. It never merges.
+
+The label and the comments go through the caller's workflow token, not the App, and GitHub refuses the label with HTTP
+403 unless that token holds `pull-requests: write`. The triage job asks for `actions: read`, `contents: read`,
+`issues: write` and `pull-requests: write`, and a called job can only narrow its caller's grant, so the caller must
+grant all four; a caller that grants less fails at startup.
+
+```yaml
+on:
+  workflow_run: { workflows: [CI], types: [completed] }
+  workflow_dispatch:
+    inputs: { run_id: { description: CI run id to triage, required: true } }
+permissions: {}
+jobs:
+  triage:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'schedule'
+    permissions: { actions: read, contents: read, issues: write, pull-requests: write }
+    uses: timurproko/MyWorkflows/.github/workflows/nightly-triage.yml@main
+    with: { run_id: "${{ format('{0}', github.event.workflow_run.id || inputs.run_id) }}", tools_ref: main }
+    secrets: { app_id: "${{ vars.DELIVERY_BOT_APP_ID }}", app_private_key: "${{ secrets.DELIVERY_BOT_PRIVATE_KEY }}" }
+```
