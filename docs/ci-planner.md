@@ -73,8 +73,8 @@ When the planner looks for a pull request's previous run it passes over `hold` a
 ones, because they test only part of the change; a run whose plan artifact cannot be read is not passed over. So the
 finalized head plans the same whether or not the finalization push cancelled the hold run: `reached` (or `full` for a
 global input) when no earlier run failed, and that green run lets the merge's push skip its tree.
-Without a footprint map (no recent nightly with an uploaded `ci-footprints` artifact) each job a change reaches runs
-its full set. Hold looks only at change folders the pull request itself adds or edits.
+Without a footprint map (no recent scheduled or dispatched run with an uploaded `ci-footprints` artifact) each job a
+change reaches runs its full set. Hold looks only at change folders the pull request itself adds or edits.
 
 ## Wiring a workflow
 
@@ -103,9 +103,9 @@ jobs:
           job: node
           group: ${{ matrix.group }}
           args: ${{ join(matrix.files, ' ') }}
-          footprints: ${{ github.event_name == 'schedule' }}
+          footprints: ${{ contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name) }}
   footprints:
-    if: always() && github.event_name == 'schedule'
+    if: always() && contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name)
     needs: node
     runs-on: ubuntu-latest
     steps:
@@ -139,10 +139,12 @@ reporter flags are how `failed-tests.json` is written.
 
 `ci-record` runs `node --test` with `NODE_V8_COVERAGE` (only when `footprints` is true) and keeps the repository files
 each test file's process loaded; a browser test lists the modules its page was served in a JSON file passed as
-`browser-modules`. In the nightly, a final job (`needs` the test jobs, `if: always()`) calls
+`browser-modules`. In a full run, scheduled or dispatched, a final job (`needs` the test jobs, `if: always()`) calls
 `timurproko/MyWorkflows/actions/ci-footprints@main`, which merges the uploaded parts into `ci-footprints.json` and uploads
-it as `ci-footprints`; the planner reads the artifact of the newest finished nightly on the default branch whose footprints
-job passed, even when other jobs of that night failed. The map refreshes only on nights where that job passes. Every run
+it as `ci-footprints`; the planner reads the artifact of the newest finished scheduled or dispatched run on the default
+branch whose footprints job passed, even when other jobs of that run failed. The map refreshes only on runs where that
+job passes, so a dispatched full run gives pull requests a map before the first nightly fires. A dispatch whose caller
+records no footprints uploads no map and is passed over. Every run
 uploads `failed-tests-<job>-<group>` (`failed-tests.json`: the failing test files), which the next `fix` plan reads.
 Other runners write `{ "version": 1, "job": "<id in ci.json>", "group": <matrix group number>, "files": [...] }`
 themselves, one per group, even when `files` is empty: the planner matches a report to a failed job by `job` and

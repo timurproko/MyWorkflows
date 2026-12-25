@@ -50,7 +50,7 @@ describe("gather", () => {
     const warnings = logged().filter((l) => l.startsWith("::warning"));
     expect(warnings).toEqual([
       "::warning title=CI plan::reading the previous run failed (HTTP 403: Resource not accessible by integration); planning without it",
-      "::warning title=CI plan::listing the nightly runs failed (HTTP 403: Resource not accessible by integration); planning without it",
+      "::warning title=CI plan::listing the scheduled and dispatched runs failed (HTTP 403: Resource not accessible by integration); planning without it",
     ]);
     expect(ctx.previous).toBeNull();
     expect(readsSummary(ctx.reads)).toBe("GitHub reads: previous failed run none, footprint map from run none, tested-tree pull request none.");
@@ -83,7 +83,15 @@ describe("gather", () => {
         ] });
       }
       if (path.includes("/runs/91/jobs")) return JSON.stringify({ jobs: [{ name: "Node tests 1/1", conclusion: "failure" }] });
-      if (path.includes("event=schedule")) return JSON.stringify({ workflow_runs: [{ id: 70, conclusion: "cancelled" }, { id: 60, conclusion: "failure" }, { id: 55, conclusion: "failure" }, { id: 50, conclusion: "success" }] });
+      if (path.includes("event=schedule")) {
+        return JSON.stringify({ workflow_runs: [
+          { id: 70, conclusion: "cancelled", created_at: "2026-12-23T03:00:00Z" },
+          { id: 60, conclusion: "failure", created_at: "2026-12-22T03:00:00Z" },
+          { id: 55, conclusion: "failure", created_at: "2026-12-21T03:00:00Z" },
+          { id: 50, conclusion: "success", created_at: "2026-12-20T03:00:00Z" },
+        ] });
+      }
+      if (path.includes("event=workflow_dispatch")) return JSON.stringify({ workflow_runs: [] });
       throw new Error(`unexpected ${path}`);
     };
     const ctx = gather({ env, config, cwd: repo, gh });
@@ -95,6 +103,47 @@ describe("gather", () => {
     });
     expect(ctx.footprints).toEqual({ version: 1, tests: { "test/a.test.js": ["src/a.js"] } });
     expect(readsSummary(ctx.reads)).toBe("GitHub reads: previous failed run 91, footprint map from run 55, tested-tree pull request none.");
+  });
+
+  // Pull requests should test only what they reach from their first run, so a map from a dispatched full run counts as
+  // much as a nightly's: a repository whose schedule has not fired yet still gets one.
+  describe("the footprint map's run", () => {
+    type Run = { id: number; conclusion: string; created_at: string; map?: boolean };
+    const github = (runs: { schedule: Run[]; workflow_dispatch: Run[] }) => (args: string[]) => {
+      if (args[0] === "run") {
+        const [, , id, , , , pattern, , dir] = args;
+        const run = [...runs.schedule, ...runs.workflow_dispatch].find((r) => r.id === Number(id));
+        if (pattern !== "ci-footprints" || !run?.map) throw Object.assign(new Error("x"), { stderr: "no valid artifacts found to download" });
+        writeFileSync(join(dir, "ci-footprints.json"), JSON.stringify({ version: 1, tests: { "test/a.test.js": [`src/from-${id}.js`] } }));
+        return "";
+      }
+      const path = args[1];
+      if (path.includes("event=pull_request&status=completed")) return JSON.stringify({ workflow_runs: [] });
+      const event = /event=(schedule|workflow_dispatch)&branch=main&status=completed/.exec(path)?.[1] as keyof typeof runs | undefined;
+      if (event) return JSON.stringify({ workflow_runs: runs[event] });
+      throw new Error(`unexpected ${path}`);
+    };
+    const mapRun = (runs: { schedule: Run[]; workflow_dispatch: Run[] }) => {
+      vi.spyOn(console, "log").mockImplementation(() => {});
+      const ctx = gather({ env, config, cwd: repo, gh: github(runs) });
+      expect(logged().filter((l) => l.startsWith("::warning"))).toEqual([]);
+      return ctx;
+    };
+
+    it("reads a dispatched full run's map when no scheduled run has fired", () => {
+      const ctx = mapRun({ schedule: [], workflow_dispatch: [{ id: 51755825720, conclusion: "success", created_at: "2026-12-25T08:32:10Z", map: true }] });
+      expect(ctx.footprints).toEqual({ version: 1, tests: { "test/a.test.js": ["src/from-51755825720.js"] } });
+      expect(ctx.reads.footprintRun).toBe(51755825720);
+    });
+
+    it("takes the newest run of either event that uploaded a map", () => {
+      const nightly = { id: 55, conclusion: "failure", created_at: "2026-12-24T07:30:00Z", map: true };
+      const dispatchWithoutMap = { id: 65, conclusion: "success", created_at: "2026-12-24T12:00:00Z" };
+      const olderDispatch = { id: 52, conclusion: "success", created_at: "2026-12-23T12:00:00Z", map: true };
+      expect(mapRun({ schedule: [nightly], workflow_dispatch: [dispatchWithoutMap, olderDispatch] }).reads.footprintRun).toBe(55);
+      const newerDispatch = { id: 66, conclusion: "success", created_at: "2026-12-24T13:00:00Z", map: true };
+      expect(mapRun({ schedule: [nightly], workflow_dispatch: [newerDispatch, dispatchWithoutMap] }).reads.footprintRun).toBe(66);
+    });
   });
 
   describe("the previous run of a pull request", () => {
@@ -112,7 +161,7 @@ describe("gather", () => {
         return JSON.stringify({ workflow_runs: runs.map((r, i) => ({ id: r.id, conclusion: r.conclusion, created_at: `2026-12-23T1${i}:00:00Z`, head_sha: base, pull_requests: [{ number: 7 }] })) });
       }
       if (/runs\/\d+\/jobs/.test(path)) return JSON.stringify({ jobs: [{ name: "Node tests 1/1", conclusion: "failure" }] });
-      if (path.includes("event=schedule")) return JSON.stringify({ workflow_runs: [] });
+      if (/event=(schedule|workflow_dispatch)&/.test(path)) return JSON.stringify({ workflow_runs: [] });
       throw new Error(`unexpected ${path}`);
     };
     const read = (gh: (a: string[]) => string) => {
@@ -165,7 +214,7 @@ describe("gather", () => {
         const commit = /commits\/([^/]+)$/.exec(path)?.[1];
         if (commit && trees[commit]) return JSON.stringify({ commit: { tree: { sha: trees[commit] } } });
         if (path.includes("head_sha=pr-head")) return JSON.stringify({ workflow_runs: Object.keys(modes).map((id) => ({ id: Number(id) })) });
-        if (path.includes("event=schedule")) return JSON.stringify({ workflow_runs: [] });
+        if (/event=(schedule|workflow_dispatch)&/.test(path)) return JSON.stringify({ workflow_runs: [] });
         throw new Error(`unexpected ${path}`);
       };
     };

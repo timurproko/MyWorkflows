@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Wraps `node --test` for CI: writes failed-tests.json, and with --footprints records which repository files each
-// test file's process loaded (NODE_V8_COVERAGE) so the nightly can publish ci-footprints.json for the planner.
+// test file's process loaded (NODE_V8_COVERAGE) so a full run can publish ci-footprints.json for the planner.
 //
 //   node ci-record.mjs run [--footprints <out.json>] [--browser-modules <json>] [--failed <failed-tests.json>] [--runner "<command>"] -- <node --test args>
 //   node ci-record.mjs merge <out.json> <partial.json>...

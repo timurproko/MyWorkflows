@@ -12,7 +12,7 @@ inputs:
     required: false
     default: "1"
   footprints:
-    description: "true to record footprints (the nightly); the partial map is uploaded for the merge step"
+    description: "true to record footprints (a scheduled or dispatched full run); the partial map is uploaded for the merge step"
     required: false
     default: "false"
   runner:

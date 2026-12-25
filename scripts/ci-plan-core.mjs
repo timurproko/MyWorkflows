@@ -154,7 +154,7 @@ function reach(job, tests, changed, footprints) {
     else if (matchesAny(f, job.tests ?? [])) continue; // a deleted test file runs nothing
     else full = true;
   }
-  // A test the nightly map has never seen has no footprint to compare, so it runs.
+  // A test the footprint map has never seen has no footprint to compare, so it runs.
   for (const t of tests) if (!(t in footprints.tests)) files.add(t);
   return { relevant: true, full, files };
 }

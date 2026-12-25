@@ -1,8 +1,8 @@
 name: CI footprints
-description: Merge the nightly's per-group footprint parts into ci-footprints.json and upload it as the ci-footprints artifact the planner reads.
+description: Merge a full run's per-group footprint parts into ci-footprints.json and upload it as the ci-footprints artifact the planner reads.
 inputs:
   retention-days:
-    description: Days the merged map is kept; the planner needs one from the newest green night
+    description: Days the merged map is kept; the planner reads the newest scheduled or dispatched run that has one
     required: false
     default: "30"
 runs:
