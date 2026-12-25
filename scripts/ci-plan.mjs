@@ -52,10 +52,17 @@ function artifactDocuments(gh, repo, runId, pattern, name) {
   return readJsonFiles(dir, name);
 }
 
-// The newest finished night on the default branch whose footprints job passed. That job uploads `ci-footprints` as its
-// last step, so a run that has the artifact is one whose job passed even if other jobs of the night failed.
-function nightlyFootprints(gh, repo, workflow, branch) {
-  const runs = attempt("listing the nightly runs", [], () => api(gh, `repos/${repo}/actions/workflows/${workflow}/runs?event=schedule&branch=${branch}&status=completed&per_page=10`).workflow_runs.filter((r) => r.conclusion !== "cancelled"));
+// The events the planner always plans as `full`, so a map either uploaded covers every test.
+const FULL_RUN_EVENTS = ["schedule", "workflow_dispatch"];
+
+// The newest finished full run on the default branch, scheduled or dispatched, whose footprints job passed. That job
+// uploads `ci-footprints` as its last step, so a run that has the artifact is one whose job passed even if other jobs of
+// the run failed. GitHub filters runs by one event at a time, so each event's newest runs are listed and merged by age.
+function fullRunFootprints(gh, repo, workflow, branch) {
+  const runs = attempt("listing the scheduled and dispatched runs", [], () => FULL_RUN_EVENTS
+    .flatMap((event) => api(gh, `repos/${repo}/actions/workflows/${workflow}/runs?event=${event}&branch=${branch}&status=completed&per_page=10`).workflow_runs)
+    .filter((r) => r.conclusion !== "cancelled")
+    .sort((a, b) => b.created_at.localeCompare(a.created_at)));
   for (const run of runs) {
     const map = attempt(`reading the footprint map of run ${run.id}`, null, () => artifactDocuments(gh, repo, run.id, "ci-footprints", "ci-footprints.json")?.[0]);
     if (map?.tests) return { map, runId: run.id };
@@ -140,7 +147,7 @@ export function gather({ env, config, cwd, gh = realGh }) {
     reads.testedPullRequest = tested?.pr ?? null;
   }
   if (eventName === "pull_request" || eventName === "push") {
-    const { map, runId } = nightlyFootprints(gh, repo, workflow, branch);
+    const { map, runId } = fullRunFootprints(gh, repo, workflow, branch);
     ctx.footprints = map;
     reads.footprintRun = runId;
   }
