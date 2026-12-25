@@ -82,8 +82,9 @@ change reaches runs its full set. Hold looks only at change folders the pull req
 jobs:
   plan:
     runs-on: ubuntu-latest
-    # The planner lists Actions runs and downloads their artifacts.
-    permissions: { contents: read, actions: read }
+    # The planner lists Actions runs and downloads their artifacts (actions: read). It also reads the merged pull request
+    # that tested a push's tree (pull-requests: read; a private repository refuses that read without it).
+    permissions: { contents: read, actions: read, pull-requests: read }
     outputs: { plan: "${{ steps.p.outputs.plan }}", jobs: "${{ steps.p.outputs.jobs }}", matrix: "${{ steps.p.outputs.matrix }}" }
     steps:
       - uses: actions/checkout@v7
@@ -126,9 +127,9 @@ prefix. Concurrency, cancellation and the shared `plan` job id belong to the cal
 `ci-required` passes only when every planned job succeeded and every unplanned job was skipped, and fails when the
 plan is missing or a job is neither planned nor ignored. Name the aggregate `CI required`.
 
-The plan step prints `::warning::` whenever a GitHub read fails (a token without `actions: read`, an API error) and
-plans more tests instead; its summary ends with `GitHub reads:` naming the previous failed run, the footprint map's run
-and the tested-tree pull request it found, or `none`.
+The plan step prints `::warning::` whenever a GitHub read fails (a token without `actions: read` or
+`pull-requests: read`, an API error) and plans more tests instead; its summary ends with `GitHub reads:` naming the
+previous failed run, the footprint map's run and the tested-tree pull request it found, or `none`.
 
 ## Footprints and failed tests
 
