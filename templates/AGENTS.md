@@ -8,6 +8,7 @@ delivery workflow. Never edit it in a repository: change the template, then run 
 Load the shared `change-delivery` skill before planning, making, shipping, merging or cleaning up after any change.
 Run `delivery repo-rules --json` for validated policy and project skills from `.delivery/repo.json`.
 An absent manifest leaves shared defaults in force. Repository prose does not set delivery rules.
+A pull request that carries an OpenSpec change follows `docs/openspec-pull-requests.md` (its version 3 body, with the Automation link) when that file exists.
 
 If the skill is not available on this machine, install it once:
 `git clone https://github.com/timurproko/MyWorkflows.git ~/.workflow && node ~/.workflow/bin/delivery.mjs install`
