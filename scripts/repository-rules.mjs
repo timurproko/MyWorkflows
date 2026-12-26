@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { constants } from "node:fs";
-import { lstat, open, readdir, realpath } from "node:fs/promises";
+import { lstat, mkdtemp, open, readdir, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { managedGitEnvironment } from "./git-environment.mjs";
@@ -157,7 +158,7 @@ export const rulesAutoMergeFailure = () => archiveFailure("repository-rules-auto
   `${RULES_PATH}: turn off auto-merge and recheck policy immediately before a serialized merge`);
 const mergePending = detail => archiveFailure("repository-rules-merge-pending", `${RULES_PATH}: ${detail}`);
 
-/** Validate both the proposed input and GitHub's exact prospective merge into the live target, never a cached base SHA. */
+/** Validate both the proposed input and its prospective merge into the live target, never a cached base SHA. */
 export async function validateRulesMerge(reader, pull) {
   if (!Number.isSafeInteger(pull.number) || pull.number < 1 || pull.state !== "open" || !SHA.test(pull.head?.sha ?? "")
     || pull.base?.repo?.full_name !== reader.repository) throw invalid(`${RULES_PATH}: open pull request or target identity unavailable`);
@@ -191,16 +192,62 @@ export async function validateRulesMerge(reader, pull) {
     || !commit.parents.every(parent => SHA.test(parent?.sha ?? "")) || !SHA.test(commit.tree?.sha ?? "")) {
     throw invalid(`${RULES_PATH}: malformed prospective merge commit evidence`);
   }
-  if (commit.parents[0].sha !== target || commit.parents[1].sha !== head) {
-    throw mergePending("stale prospective merge; expected current target and exact PR head as parents");
-  }
-  // Use the tree from the verified merge commit, not mutable contents at the branch/ref name.
-  try { await withMergeEvidence(() => inspectRulesSnapshot(reader, commit.tree.sha, { rootIsTree: true })); }
-  catch (error) {
+  const stale = commit.parents[0].sha !== target || commit.parents[1].sha !== head;
+  if (stale && !reader.readMergedRules) throw mergePending("stale prospective merge; expected current target and exact PR head as parents");
+  try {
+    if (stale) await reader.readMergedRules({ branch, number: pull.number, target, head });
+    else await withMergeEvidence(() => inspectRulesSnapshot(reader, commit.tree.sha, { rootIsTree: true }));
+  } catch (error) {
     if (error?.archiveCode === "repository-rules") throw invalid(`Prospective merge: ${error.archiveDetail}`);
     throw error;
   }
   if (await currentTarget() !== target) throw mergePending("target changed during policy validation; recheck the prospective merge");
+}
+
+export function createRulesMergeReader({ repository, token, ghCredential = false, deadline = Infinity,
+  remoteUrl = `https://github.com/${repository}.git` }) {
+  return async ({ branch, number, target, head }) => {
+    const root = await mkdtemp(join(tmpdir(), "delivery-rules-merge-"));
+    try {
+      // A bare repository with no inherited Git config prevents PR data from selecting hooks, drivers or a checkout.
+      const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: root, USERPROFILE: root,
+        GIT_CONFIG_GLOBAL: join(root, "no-config"), GIT_CONFIG_NOSYSTEM: "1", GIT_ATTR_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" };
+      if (token) Object.assign(env, { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
+        GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}` });
+      else if (ghCredential) {
+        // The helper uses the caller's gh session; GH_CONFIG_DIR or token overrides must continue to apply.
+        for (const key of ["APPDATA", "XDG_CONFIG_HOME", "GH_CONFIG_DIR", "GH_TOKEN", "GITHUB_TOKEN"]) {
+          if (process.env[key] !== undefined) env[key] = process.env[key];
+        }
+        env.GH_CONFIG_DIR ??= join(process.env.XDG_CONFIG_HOME || (process.platform === "win32" && process.env.APPDATA)
+          || join(process.env.HOME || process.env.USERPROFILE, ".config"), "gh");
+        Object.assign(env, { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "credential.https://github.com.helper",
+          GIT_CONFIG_VALUE_0: "!gh auth git-credential" });
+      }
+      async function git(args, { maxBuffer = 8 * 1024 * 1024, timeout = 20_000 } = {}) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) throw archiveFailure("archive-deadline");
+        try {
+          return (await exec("git", ["--no-replace-objects", "--no-lazy-fetch", "-c", "http.followRedirects=false", ...args],
+            { cwd: root, env, encoding: "buffer", maxBuffer, timeout: Math.min(timeout, remaining) })).stdout;
+        } catch (error) {
+          if (Date.now() >= deadline) throw archiveFailure("archive-deadline");
+          if (args[0] === "merge-tree" && error.code === 1) throw invalid(`${RULES_PATH}: current target and exact PR head conflict`);
+          throw invalid(`${RULES_PATH}: cannot verify Git ${args[0]} evidence for current target and exact PR head`);
+        }
+      }
+      await git(["init", "--bare", "--template=", "--object-format=sha1"]);
+      await git(["fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--no-auto-maintenance", "--", remoteUrl,
+        `refs/heads/${branch}:refs/heads/target`, `refs/pull/${number}/head:refs/heads/topic`], { timeout: 60_000 });
+      const inputs = (await git(["for-each-ref", "--format=%(objectname) %(objecttype) %(refname)", "refs/heads/"])).toString().trimEnd();
+      if (inputs !== `${target} commit refs/heads/target\n${head} commit refs/heads/topic`) {
+        throw mergePending("target or PR head changed during Git fetch; recheck the prospective merge");
+      }
+      const tree = (await git(["merge-tree", "--write-tree", "--no-messages", target, head])).toString().trimEnd();
+      if (!SHA.test(tree)) throw invalid(`${RULES_PATH}: missing verified Git merge tree`);
+      return await inspectGitRules(tree, git);
+    } finally { await rm(root, { force: true, recursive: true }); }
+  };
 }
 
 export async function inspectRulesSnapshot(reader, head, { rootIsTree = false } = {}) {
@@ -243,19 +290,23 @@ export async function readAcceptedRepositoryRules({ cwd = process.cwd(), at, ski
   if (!match || at !== undefined && at !== match[2]) throw invalid(`${RULES_PATH}: origin default commit is unavailable or changed; resolve policy again`);
   const [, branch, head] = match;
   if ((await readRulesGit(root, ["cat-file", "-t", head])).toString().trim() !== "commit") throw invalid(`${RULES_PATH}: origin HEAD is not a commit`);
-  const result = await load(readFromTree(head, async tree => {
-    const output = (await readRulesGit(root, ["ls-tree", "-z", tree])).toString();
+  const result = await inspectGitRules(head, (args, { maxBuffer } = {}) => readRulesGit(root, args, maxBuffer));
+  const selected = result.skills.find(item => item.name === skill);
+  if (skill !== undefined && !selected) throw invalid(`${RULES_PATH}: requested skill is not in the accepted catalog`);
+  return { root: root.replaceAll("\\", "/"), source: { remote: "origin", branch, head, manifest: result.present ? RULES_PATH : null },
+    policy: result.policy, skills: result.skills.map(({ name, path }) => ({ name, path })), ...(selected ? { skill: selected } : {}) };
+}
+
+function inspectGitRules(root, git) {
+  return load(readFromTree(root, async tree => {
+    const output = (await git(["ls-tree", "-z", tree])).toString();
     const entries = output ? output.slice(0, -1).split("\0").map(line => {
       const [, mode, type, sha, path] = /^(\d+) (\w+) ([a-f0-9]{40})\t([\s\S]+)$/.exec(line) ?? [];
       return { mode, type, sha, path };
     }) : [];
     if (output && !output.endsWith("\0") || !entries.every(validEntry)) throw invalid(`${RULES_PATH}: incomplete local tree evidence`);
     return entries;
-  }, (sha, limit) => readRulesGit(root, ["cat-file", "blob", sha], limit)));
-  const selected = result.skills.find(item => item.name === skill);
-  if (skill !== undefined && !selected) throw invalid(`${RULES_PATH}: requested skill is not in the accepted catalog`);
-  return { root: root.replaceAll("\\", "/"), source: { remote: "origin", branch, head, manifest: result.present ? RULES_PATH : null },
-    policy: result.policy, skills: result.skills.map(({ name, path }) => ({ name, path })), ...(selected ? { skill: selected } : {}) };
+  }, (sha, limit) => git(["cat-file", "blob", sha], { maxBuffer: limit })));
 }
 
 /** Candidate checkout validation is diagnostic only; it never grants permissions. */
