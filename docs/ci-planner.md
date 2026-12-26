@@ -142,10 +142,9 @@ reporter flags are how `failed-tests.json` is written.
 each test file's process loaded; a browser test lists the modules its page was served in a JSON file passed as
 `browser-modules`. In a full run, scheduled or dispatched, a final job (`needs` the test jobs, `if: always()`) calls
 `timurproko/MyWorkflows/actions/ci-footprints@main`, which merges the uploaded parts into `ci-footprints.json` and uploads
-it as `ci-footprints`; the planner reads the artifact of the newest finished scheduled or dispatched run on the default
-branch whose footprints job passed, even when other jobs of that run failed. The map refreshes only on runs where that
-job passes, so a dispatched full run gives pull requests a map before the first nightly fires. A dispatch whose caller
-records no footprints uploads no map and is passed over. Every run
+it as `ci-footprints`. The planner uses the newest scheduled or dispatched run on the default branch with a readable
+map, even while other jobs are still running or if they failed. It passes over cancelled runs and runs without the
+artifact, so an upload that has not happened yet does not displace an older map. Every run
 uploads `failed-tests-<job>-<group>` (`failed-tests.json`: the failing test files), which the next `fix` plan reads.
 Other runners write `{ "version": 1, "job": "<id in ci.json>", "group": <matrix group number>, "files": [...] }`
 themselves, one per group, even when `files` is empty: the planner matches a report to a failed job by `job` and

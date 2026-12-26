@@ -31,8 +31,14 @@ beforeAll(() => {
   git("config", "user.name", "Test");
   git("config", "user.email", "test@example.test");
   git("config", "commit.gpgsign", "false");
-  base = commit("src/a.js", "export const a = 1;\n", "feat: a");
-  head = commit("src/b.js", "export const b = 1;\n", "feat: b");
+  mkdirSync(join(repo, "src"));
+  mkdirSync(join(repo, "test"));
+  writeFileSync(join(repo, "src/b.js"), "export const b = 1;\n");
+  for (const name of ["a", "b"]) {
+    writeFileSync(join(repo, `test/${name}.test.js`), `import assert from "node:assert/strict";\nimport { ${name} } from "../src/${name}.js";\nassert.ok(${name} > 0);\n`);
+  }
+  base = commit("src/a.js", "export const a = 1;\n", "feat: add planner fixture");
+  head = commit("src/b.js", "export const b = 2;\n", "fix: update b");
   const event = join(repo, ".event.json");
   writeFileSync(event, JSON.stringify({ pull_request: { number: 7, draft: false, base: { sha: base }, head: { sha: head } }, repository: { default_branch: "main" } }));
   env = { GITHUB_REPOSITORY: "o/r", GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: event, GITHUB_RUN_ID: "100", GITHUB_WORKFLOW_REF: "o/r/.github/workflows/ci.yml@refs/pull/7/merge" };
@@ -108,19 +114,26 @@ describe("gather", () => {
   // Pull requests should test only what they reach from their first run, so a map from a dispatched full run counts as
   // much as a nightly's: a repository whose schedule has not fired yet still gets one.
   describe("the footprint map's run", () => {
-    type Run = { id: number; conclusion: string; created_at: string; map?: boolean };
+    type Run = { id: number; status: "in_progress" | "completed"; conclusion: string | null; created_at: string; map?: boolean };
+    const footprints = { version: 1, tests: { "test/a.test.js": ["src/a.js"], "test/b.test.js": ["src/b.js"] } };
     const github = (runs: { schedule: Run[]; workflow_dispatch: Run[] }) => (args: string[]) => {
       if (args[0] === "run") {
         const [, , id, , , , pattern, , dir] = args;
         const run = [...runs.schedule, ...runs.workflow_dispatch].find((r) => r.id === Number(id));
-        if (pattern !== "ci-footprints" || !run?.map) throw Object.assign(new Error("x"), { stderr: "no valid artifacts found to download" });
-        writeFileSync(join(dir, "ci-footprints.json"), JSON.stringify({ version: 1, tests: { "test/a.test.js": [`src/from-${id}.js`] } }));
+        if (pattern !== "ci-footprints" || !run?.map) {
+          throw Object.assign(new Error("run has only other artifacts such as ci-plan"), { stderr: "no artifact matches any of the names or patterns provided" });
+        }
+        writeFileSync(join(dir, "ci-footprints.json"), JSON.stringify(footprints));
         return "";
       }
       const path = args[1];
       if (path.includes("event=pull_request&status=completed")) return JSON.stringify({ workflow_runs: [] });
-      const event = /event=(schedule|workflow_dispatch)&branch=main&status=completed/.exec(path)?.[1] as keyof typeof runs | undefined;
-      if (event) return JSON.stringify({ workflow_runs: runs[event] });
+      const query = new URLSearchParams(path.split("?")[1]);
+      const event = query.get("event");
+      if (query.get("branch") === "main" && (event === "schedule" || event === "workflow_dispatch")) {
+        const status = query.get("status");
+        return JSON.stringify({ workflow_runs: runs[event].filter((r) => !status || r.status === status) });
+      }
       throw new Error(`unexpected ${path}`);
     };
     const mapRun = (runs: { schedule: Run[]; workflow_dispatch: Run[] }) => {
@@ -130,19 +143,30 @@ describe("gather", () => {
       return ctx;
     };
 
-    it("reads a dispatched full run's map when no scheduled run has fired", () => {
-      const ctx = mapRun({ schedule: [], workflow_dispatch: [{ id: 51755825720, conclusion: "success", created_at: "2026-12-25T08:32:10Z", map: true }] });
-      expect(ctx.footprints).toEqual({ version: 1, tests: { "test/a.test.js": ["src/from-51755825720.js"] } });
-      expect(ctx.reads.footprintRun).toBe(51755825720);
+    // Replays the window when the scheduled footprint upload had finished but the host job was still running.
+    it("reads a scheduled full run's uploaded map while the run is in progress", () => {
+      const ctx = mapRun({
+        schedule: [{ id: 51914212618, status: "in_progress", conclusion: null, created_at: "2026-12-26T07:15:35Z", map: true }],
+        workflow_dispatch: [],
+      });
+      expect(planCi(raw, ctx).jobs.node).toMatchObject({ state: "run", full: false, files: ["test/b.test.js"] });
+      expect(ctx.reads.footprintRun).toBe(51914212618);
     });
 
-    it("takes the newest run of either event that uploaded a map", () => {
-      const nightly = { id: 55, conclusion: "failure", created_at: "2026-12-24T07:30:00Z", map: true };
-      const dispatchWithoutMap = { id: 65, conclusion: "success", created_at: "2026-12-24T12:00:00Z" };
-      const olderDispatch = { id: 52, conclusion: "success", created_at: "2026-12-23T12:00:00Z", map: true };
-      expect(mapRun({ schedule: [nightly], workflow_dispatch: [dispatchWithoutMap, olderDispatch] }).reads.footprintRun).toBe(55);
-      const newerDispatch = { id: 66, conclusion: "success", created_at: "2026-12-24T13:00:00Z", map: true };
-      expect(mapRun({ schedule: [nightly], workflow_dispatch: [newerDispatch, dispatchWithoutMap] }).reads.footprintRun).toBe(66);
+    it("reads a dispatched full run's uploaded map while the run is in progress", () => {
+      const ctx = mapRun({
+        schedule: [],
+        workflow_dispatch: [{ id: 51755825720, status: "in_progress", conclusion: null, created_at: "2026-12-25T08:32:10Z", map: true }],
+      });
+      expect(readsSummary(ctx.reads)).toBe("GitHub reads: previous failed run none, footprint map from run 51755825720, tested-tree pull request none.");
+    });
+
+    it("keeps using the latest available map while a newer full run has only other artifacts", () => {
+      const nightly: Run = { id: 55, status: "completed", conclusion: "failure", created_at: "2026-12-24T07:30:00Z", map: true };
+      const dispatch: Run = { id: 65, status: "in_progress", conclusion: null, created_at: "2026-12-24T12:00:00Z" };
+      const olderDispatch: Run = { id: 52, status: "completed", conclusion: "success", created_at: "2026-12-23T12:00:00Z", map: true };
+      expect(mapRun({ schedule: [nightly], workflow_dispatch: [dispatch, olderDispatch] }).reads.footprintRun).toBe(55);
+      expect(mapRun({ schedule: [nightly], workflow_dispatch: [{ ...dispatch, map: true }, olderDispatch] }).reads.footprintRun).toBe(65);
     });
   });
 
