@@ -52,13 +52,14 @@ never changes it automatically.
 
 `delivery instructions` diagnoses candidate files in the local checkout. `delivery instructions --apply` refreshes only
 `AGENTS.md` and `CLAUDE.md`; it leaves `.delivery` untouched. The required **Delivery check** validates changed policy and
-catalog paths, including both sides of renames, against the immutable PR head **and** GitHub's prospective merge
-with the live target, even for draft PRs. The prospective commit must have the observed target and exact PR head
-as parents. A target that moves during inspection, a stale merge ref, or a temporarily missing prospective ref
-can settle within the required check's bounded retry window. If evidence still has not arrived, the check stays red
-with `repository-rules-merge-pending`; see [how to rerun it](delivery-status.md#exact-head-required-checking).
-Invalid policy is not retried. Removing a referenced skill without removing its catalog entry fails, including when a
-separate PR started referencing it after this branch forked. A proposed manifest cannot grant its own PR an exception.
+catalog paths, including both sides of renames, against the immutable PR head **and** the prospective merge with
+the live target, even for draft PRs. It uses GitHub's test merge when its parents match the observed target and
+exact PR head. If that merge is stale, it fetches both refs, verifies both SHAs and uses Git to compute the merge tree
+without a checkout or push. A clean merge can pass on the unchanged PR head. Conflicts, invalid policy and
+unverifiable inputs cannot pass. A moving ref or temporarily missing GitHub test merge can settle within the
+bounded retry window; see [how to rerun it](delivery-status.md#exact-head-required-checking).
+Removing a referenced skill without removing its catalog entry fails, including when a separate PR started
+referencing it after this branch forked. A proposed manifest cannot grant its own PR an exception.
 
 Do not arm auto-merge for policy/catalog PRs. With the updated caller, enabling it reruns the same required check
 on that head and refuses policy changes even if the PR API still shows it unarmed. Arming observed at either PR read

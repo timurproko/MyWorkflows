@@ -57,11 +57,12 @@ re-reads before returning either success or refusal:
 
 - Same-head body/draft/target mutation or a ready head the bot has not yet finalized gets bounded settling.
   A target that moves during verification is also retried, not mistaken for an immutable missing artifact.
-- A stale or temporarily missing prospective policy merge waits with `repository-rules-merge-pending`. If the
-  retry window expires (nine total attempts by default), the required check fails closed. Once GitHub has a
-  current merge ref, open the failed **Delivery** run for the current PR head in Actions and choose **Re-run
-  failed jobs** (or `gh run rerun <run-id> --failed`). Resolve actual conflicts first. The read-only `delivery
-  check-body --pr <number> --final` preflight does not republish a required check.
+- If GitHub's prospective policy merge is stale, the check computes a merge tree from the verified live target
+  and exact PR head. It can pass without an update to the PR branch. A conflict or invalid policy stays red.
+  A temporarily missing test merge or a moving ref waits with `repository-rules-merge-pending`; after nine total
+  attempts by default it fails closed. After repairing a conflict or restoring stable inputs, open the failed
+  **Delivery** run for the current head in Actions and choose **Re-run failed jobs** (or `gh run rerun <run-id>
+  --failed`). The read-only `delivery check-body --pr <number> --final` preflight does not republish a required check.
 - Adopting callers forward `auto_merge_enabled` and `auto_merge_disabled` to the required check. The arming
   event itself or an armed state on either read refuses a policy-changing PR, including after a prior green
   result. Disarm and use the fresh disable-event result; do not rerun an old arming event to clear it.

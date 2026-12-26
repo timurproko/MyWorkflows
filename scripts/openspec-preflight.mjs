@@ -14,7 +14,7 @@ import { gitOpenSpecSnapshot } from "./openspec-delivery-git.mjs";
 import { inspectUnassociatedActiveDelivery } from "./openspec-association-policy.mjs";
 import { inspectPlanningArtifacts, PLANNING_ARTIFACTS } from "./openspec-artifacts.mjs";
 import { assertSmallBatchPaths } from "./small-batch.mjs";
-import { rulesAutoMergeFailure, touchesRepositoryRules, validateRulesMerge } from "./repository-rules.mjs";
+import { createRulesMergeReader, rulesAutoMergeFailure, touchesRepositoryRules, validateRulesMerge } from "./repository-rules.mjs";
 
 const execute = promisify(execFile);
 const TOOL_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../node_modules/@fission-ai/openspec");
@@ -150,7 +150,7 @@ export async function checkPullOpenSpec(body, number, { run = execute, cwd = pro
       await validatePinnedChange(tool, root, implementation.change);
     });
   }
-  if (policyChange) await validateRulesMerge(reader, pull);
+  if (policyChange) await validateRulesMerge({ ...reader, readMergedRules: createRulesMergeReader({ repository, ghCredential: true }) }, pull);
   const current = await reader.get(`${reader.prefix}/pulls/${number}`);
   if (policyChange && current.number === pull.number && current.auto_merge) throw rulesAutoMergeFailure();
   if (current.head?.sha !== pull.head?.sha || current.base?.sha !== pull.base?.sha || current.body !== body || (policyChange

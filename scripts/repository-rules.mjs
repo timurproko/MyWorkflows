@@ -192,12 +192,12 @@ export async function validateRulesMerge(reader, pull) {
     || !commit.parents.every(parent => SHA.test(parent?.sha ?? "")) || !SHA.test(commit.tree?.sha ?? "")) {
     throw invalid(`${RULES_PATH}: malformed prospective merge commit evidence`);
   }
-  if (commit.parents[0].sha !== target || commit.parents[1].sha !== head) {
-    throw mergePending("stale prospective merge; expected current target and exact PR head as parents");
-  }
-  // Use the tree from the verified merge commit, not mutable contents at the branch/ref name.
-  try { await withMergeEvidence(() => inspectRulesSnapshot(reader, commit.tree.sha, { rootIsTree: true })); }
-  catch (error) {
+  const stale = commit.parents[0].sha !== target || commit.parents[1].sha !== head;
+  if (stale && !reader.readMergedRules) throw mergePending("stale prospective merge; expected current target and exact PR head as parents");
+  try {
+    if (stale) await reader.readMergedRules({ branch, number: pull.number, target, head });
+    else await withMergeEvidence(() => inspectRulesSnapshot(reader, commit.tree.sha, { rootIsTree: true }));
+  } catch (error) {
     if (error?.archiveCode === "repository-rules") throw invalid(`Prospective merge: ${error.archiveDetail}`);
     throw error;
   }

@@ -10,7 +10,7 @@ import { createArchiveReader, githubRoute, readFinalization, validateVersion3Can
 import { parseImplementation, SHA } from "./openspec-archive-policy.mjs";
 import { deliveryRepairAction, safeStatusText } from "./delivery-status.mjs";
 import { inspectSmallBatchBody, isSmallBatchPull, validateSmallBatchScope } from "./small-batch.mjs";
-import { rulesAutoMergeFailure } from "./repository-rules.mjs";
+import { createRulesMergeReader, rulesAutoMergeFailure } from "./repository-rules.mjs";
 
 /**
  * The delivery gate a repository requires next to its own tests. It answers one question for the
@@ -144,7 +144,7 @@ const EXPLANATION = {
   "head-replaced": "This event's head is no longer the PR tip. Its result certifies neither head; the replacement receives its own required check.",
   "snapshot-changed": "The PR body, draft state or target changed during validation; a coherent snapshot must be rechecked.",
   "live-marker-committed": "A reserved .delivery-live marker was committed. Live authorization belongs only in ignored primary-checkout state, never in a pull request or its introduced history.",
-  "repository-rules-merge-pending": "GitHub did not provide a current prospective merge within the retry window. No policy or head was certified.",
+  "repository-rules-merge-pending": "A stable prospective merge could not be verified within the retry window. No policy or head was certified.",
   "repository-instructions": "Keep AGENTS.md identical to the shared template and CLAUDE.md as only @AGENTS.md. Use .delivery/repo.json for declared policies and cataloged project skills, not new or extended native instruction files.",
   "agent-attribution": "A commit, the title or the body names an AI agent as author or co-author. Rewrite those commits under the maintainer identity without the trailer (git rebase, then git push --force-with-lease), so the squash merge cannot copy the agent into the contributors.",
   "archive-deadline": "The check stopped at its own time limit, before the job limit, because its GitHub reads had not finished. It certifies nothing. The progress lines in the step log show how many reads it made and of which kind: rerun the failed job, and if it stops again, they name the slow reads.",
@@ -215,8 +215,9 @@ export async function main(environment = process.env, { reader: providedReader, 
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)) throw new Error("GITHUB_REPOSITORY is required");
   const deadline = Date.now() + budgetMs;
   const progress = readProgress({ log, every: progressEvery });
-  const reader = providedReader ?? createArchiveReader({ repository, token: environment.GITHUB_TOKEN ?? environment.GH_TOKEN, fetchImpl,
-    deadline, onRead: progress.onRead });
+  const token = environment.GITHUB_TOKEN ?? environment.GH_TOKEN;
+  const reader = providedReader ?? { ...createArchiveReader({ repository, token, fetchImpl, deadline, onRead: progress.onRead }),
+    readMergedRules: createRulesMergeReader({ repository, token, deadline }) };
   log(`Delivery check for pull request ${safeStatusText(environment.DELIVERY_PR_NUMBER)} at ${safeStatusText(environment.DELIVERY_EXPECTED_HEAD)}; `
     + `GitHub reads stop after ${Math.round(budgetMs / 1000)} s`);
   let result;
