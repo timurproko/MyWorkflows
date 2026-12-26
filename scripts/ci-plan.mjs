@@ -46,7 +46,7 @@ function artifactDocuments(gh, repo, runId, pattern, name) {
   try {
     gh(["run", "download", String(runId), "-R", repo, "-p", pattern, "-D", dir]);
   } catch (error) {
-    if (/no valid artifacts found/i.test(reason(error))) return null;
+    if (/^(no valid artifacts found to download|no artifact matches any of the names or patterns provided)$/i.test(reason(error))) return null;
     throw error;
   }
   return readJsonFiles(dir, name);
@@ -55,12 +55,11 @@ function artifactDocuments(gh, repo, runId, pattern, name) {
 // The events the planner always plans as `full`, so a map either uploaded covers every test.
 const FULL_RUN_EVENTS = ["schedule", "workflow_dispatch"];
 
-// The newest finished full run on the default branch, scheduled or dispatched, whose footprints job passed. That job
-// uploads `ci-footprints` as its last step, so a run that has the artifact is one whose job passed even if other jobs of
-// the run failed. GitHub filters runs by one event at a time, so each event's newest runs are listed and merged by age.
+// The footprints job uploads the merged map as its last step. Other jobs can still be running, so the artifact,
+// not the run's completion, determines when the map is ready. Merge the separate event listings by age.
 function fullRunFootprints(gh, repo, workflow, branch) {
   const runs = attempt("listing the scheduled and dispatched runs", [], () => FULL_RUN_EVENTS
-    .flatMap((event) => api(gh, `repos/${repo}/actions/workflows/${workflow}/runs?event=${event}&branch=${branch}&status=completed&per_page=10`).workflow_runs)
+    .flatMap((event) => api(gh, `repos/${repo}/actions/workflows/${workflow}/runs?event=${event}&branch=${branch}&per_page=10`).workflow_runs)
     .filter((r) => r.conclusion !== "cancelled")
     .sort((a, b) => b.created_at.localeCompare(a.created_at)));
   for (const run of runs) {
