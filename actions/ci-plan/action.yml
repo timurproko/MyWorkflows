@@ -31,7 +31,7 @@ outputs:
     description: "JSON { id: { include: [{ job, group, groups, name, files }] } }; read a job's matrix with fromJSON(...).id"
     value: ${{ steps.plan.outputs.matrix }}
   checkout:
-    description: Exact test merge commit to check out for a retry; empty otherwise
+    description: Exact test merge commit for a retry; use ci-retry-checkout when the receipt has staleBase
     value: ${{ steps.plan.outputs.checkout }}
   retry:
     description: Retry snapshot to pass unchanged to ci-required; empty otherwise
