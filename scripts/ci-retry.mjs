@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { retryArtifactDocument } from "./ci-artifacts.mjs";
 import { readRetryArtifact, readRetryEvidence } from "./ci-retry-evidence.mjs";
 import { matchesAny, normalizeConfig } from "./ci-plan-core.mjs";
-import { retryNeed as need, retrySha as sha, withRetryMerge } from "./ci-retry-merge.mjs";
+import { retryNeed as need, retryReceiptAttempt, retrySha as sha, withRetryMerge } from "./ci-retry-merge.mjs";
 
 const gate = "CI required";
 const id = (v) => /^[1-9]\d*$/.test(String(v)) && Number.isSafeInteger(Number(v));
@@ -64,22 +64,52 @@ export function retryClient(env, gh = (args) => execFileSync("gh", args, {
   return { env, repo, read, mergeRetry, loadArtifact, readLog };
 }
 
-function verifyLatestAttempt(read, run, head) {
-  const latest = read(`actions/workflows/${run.workflow_id}/runs?event=pull_request&head_sha=${head}&per_page=1`).workflow_runs?.[0];
+function sameRun(candidate, source) {
+  return candidate?.id === source.id && candidate.workflow_id === source.workflow_id && candidate.check_suite_id === source.check_suite_id
+    && candidate.event === source.event && candidate.head_sha === source.head_sha;
+}
+
+function verifyLatestAttempt(read, run, attempt) {
+  const latest = read(`actions/workflows/${run.workflow_id}/runs?event=pull_request&head_sha=${run.head_sha}&per_page=1`).workflow_runs?.[0];
   need(id(latest?.id), "GitHub did not identify the latest pull_request run for this workflow and head");
   need(latest.id === run.id, "a newer run replaced the source run");
-  need(latest.run_attempt === undefined || latest.run_attempt === 2, "the latest listed run does not match the native retry attempt");
+  need(latest.run_attempt === undefined || latest.run_attempt === attempt, "the latest listed run does not match the native retry attempt");
   // The list establishes order; the direct record establishes the active attempt.
   const current = read(`actions/runs/${run.id}`);
-  need(current.id === run.id && current.workflow_id === run.workflow_id && current.check_suite_id === run.check_suite_id
-    && current.event === "pull_request" && current.head_sha === head && current.run_attempt === 2 && current.status === "in_progress",
-  "the latest run no longer confirms an active native retry on this head");
+  need(sameRun(current, run) && current.run_attempt === attempt && current.status === "in_progress",
+    "the latest run no longer confirms an active native retry on this head");
   return current;
 }
 
+function firstRetryStart(read, source, current) {
+  let cutoff = Date.parse(current.run_started_at);
+  need(Number.isFinite(cutoff), "GitHub did not identify when the active retry started");
+  for (let attempt = current.run_attempt - 1; attempt >= 2; attempt--) {
+    const path = `actions/runs/${source.id}/attempts/${attempt}`;
+    const prior = read(path);
+    const started = Date.parse(prior?.run_started_at);
+    need(sameRun(prior, source) && prior.run_attempt === attempt && prior.status === "completed" && prior.conclusion === "failure"
+      && started < cutoff, `attempt ${attempt} is not a verified completed failure of this pull_request run`);
+    const { total_count, jobs } = read(`${path}/jobs?per_page=100`);
+    need(Array.isArray(jobs) && jobs.length === total_count && new Set(jobs.map((job) => job.id)).size === jobs.length
+      && jobs.every((job) => id(job.id) && job.run_id === source.id && job.run_attempt === attempt
+        && job.head_sha === source.head_sha && job.status === "completed"), `attempt ${attempt} has incomplete or inconsistent job evidence`);
+    const planners = jobs.filter((job) => /^plan$/i.test(job.name));
+    const gates = jobs.filter((job) => job.name === gate);
+    need(planners.length === 1 && planners[0].conclusion === "failure" && gates.length === 1 && gates[0].conclusion === "failure"
+      && jobs.every((job) => job === planners[0] || job === gates[0]
+        || (job.conclusion === "skipped" && Array.isArray(job.steps) && job.steps.length === 0)),
+    `attempt ${attempt} did not stop in Plan with CI required failed and every other job skipped`);
+    // Artifacts from any retry are ineligible, even if they predate this recovery attempt.
+    cutoff = started;
+  }
+  return cutoff;
+}
+
 function snapshot({ env, repo, read }) {
-  need(env.GITHUB_EVENT_NAME === "pull_request" && env.GITHUB_RUN_ATTEMPT === "2" && id(env.GITHUB_RUN_ID),
-    "re-run all jobs of the failed pull_request workflow once");
+  const attempt = Number(env.GITHUB_RUN_ATTEMPT);
+  need(env.GITHUB_EVENT_NAME === "pull_request" && id(env.GITHUB_RUN_ATTEMPT) && attempt >= 2 && id(env.GITHUB_RUN_ID),
+    "re-run all jobs of the failed pull_request workflow");
   const run = read(`actions/runs/${env.GITHUB_RUN_ID}/attempts/1`);
   need(String(run.id) === env.GITHUB_RUN_ID && id(run.workflow_id) && id(run.check_suite_id) && run.event === "pull_request"
     && run.status === "completed" && run.conclusion === "failure" && run.run_attempt === 1,
@@ -93,7 +123,8 @@ function snapshot({ env, repo, read }) {
     && env.GITHUB_REF === `refs/pull/${number}/merge`, "rerun an open, ready, same-repository PR targeting its default branch");
   const head = pr.head.sha;
   need(sha(head) && head === run.head_sha, "the failed run is not for the current PR head");
-  const current = verifyLatestAttempt(read, run, head);
+  const current = verifyLatestAttempt(read, run, attempt);
+  const artifactBefore = firstRetryStart(read, run, current);
   // The PR base field and the rerun's event SHA may both predate the live default tip.
   const base = read(`branches/${encodeURIComponent(branch)}`).commit?.sha;
   need(sha(base), "GitHub did not identify the live default-branch tip");
@@ -105,7 +136,7 @@ function snapshot({ env, repo, read }) {
     "the GitHub test merge does not identify a base and the unchanged PR head as its two parents");
   const tree = commit.commit?.tree?.sha;
   need(sha(tree), "GitHub did not identify the test merge tree");
-  return { number, runId: run.id, suiteId: run.check_suite_id, startedAt: current.run_started_at,
+  return { number, runId: run.id, suiteId: run.check_suite_id, attempt, artifactBefore,
     branch, base, head, merge, tree, ...(mergeBase !== base ? { staleBase: mergeBase } : {}) };
 }
 
@@ -181,7 +212,7 @@ export async function prepareRetry(client, loadConfig) {
   sourceCheck(client, { ...observed, gateId });
   let checkpoint;
   const artifact = async (name, file) => {
-    const document = readRetryArtifact(client, observed.runId, name, file, Date.parse(observed.startedAt));
+    const document = readRetryArtifact(client, observed.runId, name, file, observed.artifactBefore);
     if (document !== null) return document;
     if (checkpoint === undefined) {
       // A shard's output is not gate evidence. Read only the GitHub job ID verified above for this run and attempt.
@@ -194,7 +225,7 @@ export async function prepareRetry(client, loadConfig) {
   const failures = sourceJobs(config, original, source.jobs, required);
   need(failures.length <= config.maxTestJobs.pull_request, "the original failed groups exceed the current PR retry job budget");
   const { target, files } = resolveMerge(client, observed, true);
-  const { startedAt, ...tested } = target;
+  const { artifactBefore, ...tested } = target;
   const receipt = { ...tested, gateId };
   const tracked = new Set(files);
   const selected = {};
@@ -223,7 +254,8 @@ export async function prepareRetry(client, loadConfig) {
 export function verifyRetry(client, receipt) {
   const observed = snapshot(client);
   const identity = ["number", "runId", "suiteId", "branch", "base", "head"];
-  const sameInputs = (target) => identity.every((key) => target[key] === receipt?.[key]);
+  const sameInputs = (target) => target.attempt === retryReceiptAttempt(receipt)
+    && identity.every((key) => target[key] === receipt?.[key]);
   need(sameInputs(observed) && id(receipt.gateId) && sha(receipt.merge) && sha(receipt.tree), "the tested PR snapshot is no longer current");
   const sameTest = (target) => target.tree === receipt.tree && (target.merge === receipt.merge
     || (sha(receipt.staleBase) && !target.staleBase));

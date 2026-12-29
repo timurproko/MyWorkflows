@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 export const retrySha = (value) => typeof value === "string" && /^[a-f0-9]{40}$/.test(value);
+// A receipt issued before recovery support could only have come from attempt two.
+export const retryReceiptAttempt = (receipt) => receipt?.attempt === undefined ? 2 : receipt.attempt;
 export const retryNeed = (condition, message) => { if (!condition) throw new Error(`PR CI retry refused: ${message}`); };
 
 export function withRetryMerge(env, { branch, number, base, head, staleBase }, use, remote) {

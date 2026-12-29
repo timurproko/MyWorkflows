@@ -1,9 +1,11 @@
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { retryNeed as need, retrySha as sha, withRetryMerge } from "./ci-retry-merge.mjs";
+import { retryNeed as need, retryReceiptAttempt, retrySha as sha, withRetryMerge } from "./ci-retry-merge.mjs";
 
 export function checkoutRetry(env, receipt, cwd = process.cwd(), remote) {
-  need(env.GITHUB_EVENT_NAME === "pull_request" && env.GITHUB_RUN_ATTEMPT === "2" && env.GITHUB_REF === `refs/pull/${receipt?.number}/merge`
+  const attempt = retryReceiptAttempt(receipt);
+  need(env.GITHUB_EVENT_NAME === "pull_request" && Number.isSafeInteger(attempt) && attempt >= 2 && env.GITHUB_RUN_ATTEMPT === String(attempt)
+    && env.GITHUB_REF === `refs/pull/${receipt?.number}/merge`
     && env.GITHUB_RUN_ID === String(receipt?.runId) && sha(env.GITHUB_SHA) && sha(receipt?.staleBase) && sha(receipt?.merge) && sha(receipt?.tree),
   "the local checkout needs a stale-merge receipt for this native pull request retry");
   const { GH_TOKEN, GITHUB_TOKEN, ...checkoutEnv } = process.env;
