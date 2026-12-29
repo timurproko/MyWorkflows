@@ -1,4 +1,6 @@
 import { execFileSync } from "node:child_process";
+import { retryArtifactDocument } from "./ci-artifacts.mjs";
+import { readRetryArtifact, readRetryEvidence } from "./ci-retry-evidence.mjs";
 import { matchesAny, normalizeConfig } from "./ci-plan-core.mjs";
 import { retryNeed as need, retrySha as sha, withRetryMerge } from "./ci-retry-merge.mjs";
 
@@ -13,7 +15,9 @@ export function retryClient(env, gh = (args) => execFileSync("gh", args, {
 }), mergeRetry = (target, use) => withRetryMerge(env, target, use)) {
   const repo = env.GITHUB_REPOSITORY;
   const read = (path) => JSON.parse(gh(["api", `repos/${repo}/${path}`]));
-  return { env, repo, read, mergeRetry };
+  const loadArtifact = (runId, name, file) => retryArtifactDocument(gh, repo, runId, name, file);
+  const readLog = (jobId) => gh(["api", `repos/${repo}/actions/jobs/${jobId}/logs`]);
+  return { env, repo, read, mergeRetry, loadArtifact, readLog };
 }
 
 function verifyLatestAttempt(read, run, head) {
@@ -71,14 +75,18 @@ function resolveMerge(client, target, inventory = false) {
   return { target, files: tree.tree.filter(({ mode }) => mode === "100644" || mode === "100755").map(({ path }) => path) };
 }
 
-function sourceJobs(config, original, { total_count, jobs }) {
+function sourceGate({ total_count, jobs }) {
   need(Array.isArray(jobs) && jobs.length === total_count, "the source job list is incomplete");
   const required = jobs.filter((job) => job.name === gate);
   need(required.length === 1 && required[0].conclusion === "failure" && id(required[0].id), `the source must have one failed ${gate} job`);
+  return required[0];
+}
+
+function sourceJobs(config, original, jobs, required) {
   need(original?.version === 1 && ["reached", "full", "fix"].includes(original.mode) && original.jobs
     && Object.keys(original.jobs).length === Object.keys(config.jobs).length, "the source has no compatible completed PR plan");
   const failures = [];
-  const assigned = new Set([required[0]]);
+  const assigned = new Set([required]);
   for (const [key, job] of Object.entries(config.jobs)) {
     const prior = original.jobs[key];
     const group = (name) => / (\d+)\/(\d+)$/.exec(name);
@@ -107,7 +115,7 @@ function sourceJobs(config, original, { total_count, jobs }) {
   }
   need(jobs.every((job) => assigned.has(job) || ["success", "skipped"].includes(job.conclusion)), "an unrelated source job did not pass");
   need(failures.length > 0, "no eligible failed test groups were found");
-  return { failures, gateId: required[0].id };
+  return failures;
 }
 
 function sourceCheck({ read }, receipt) {
@@ -120,30 +128,27 @@ function sourceCheck({ read }, receipt) {
     && job.name === gate && job.status === "completed" && job.conclusion === "failure", `the failed ${gate} check is not a native first-attempt job`);
 }
 
-function firstAttemptArtifact({ read }, target, name, file, download) {
-  const path = `actions/runs/${target.runId}/artifacts?name=${encodeURIComponent(name)}&per_page=2`;
-  const first = () => {
-    const listed = read(path);
-    const artifact = listed.artifacts?.[0];
-    if (listed.total_count === 1 && listed.artifacts?.length === 1 && artifact?.name === name && id(artifact.id)
-      && artifact.expired === false && Date.parse(artifact.created_at) < Date.parse(target.startedAt)) return artifact.id;
-    return null;
-  };
-  const before = first();
-  if (before === null) return null;
-  const document = download(target.runId, name, file);
-  // The download is by name; a replacement or duplicate during that read must not change its provenance.
-  return first() === before ? document : null;
-}
-
-export function prepareRetry(client, loadConfig, loadArtifact) {
+export function prepareRetry(client, loadConfig) {
   const observed = snapshot(client);
   const config = normalizeConfig(loadConfig(observed.base));
-  const artifact = (name, file) => firstAttemptArtifact(client, observed, name, file, loadArtifact);
-  const original = artifact("ci-plan", "ci-plan.json");
-  const { failures, gateId } = sourceJobs(config, original, client.read(`actions/runs/${observed.runId}/attempts/1/jobs?per_page=100`));
-  need(failures.length <= config.maxTestJobs.pull_request, "the original failed groups exceed the current PR retry job budget");
+  const source = client.read(`actions/runs/${observed.runId}/attempts/1/jobs?per_page=100`);
+  const required = sourceGate(source);
+  const gateId = required.id;
   sourceCheck(client, { ...observed, gateId });
+  let checkpoint;
+  const artifact = (name, file) => {
+    const document = readRetryArtifact(client, observed.runId, name, file, Date.parse(observed.startedAt));
+    if (document !== null) return document;
+    if (checkpoint === undefined) {
+      // A shard's output is not gate evidence. Read only the GitHub job ID verified above for this run and attempt.
+      checkpoint = readRetryEvidence(client.readLog(gateId), observed.runId);
+      if (checkpoint) console.log("CI plan: recovered first-attempt evidence from the native required job log");
+    }
+    return name === "ci-plan" ? checkpoint?.plan : checkpoint?.reports?.[name];
+  };
+  const original = artifact("ci-plan", "ci-plan.json");
+  const failures = sourceJobs(config, original, source.jobs, required);
+  need(failures.length <= config.maxTestJobs.pull_request, "the original failed groups exceed the current PR retry job budget");
   const { target, files } = resolveMerge(client, observed, true);
   const { startedAt, ...tested } = target;
   const receipt = { ...tested, gateId };
