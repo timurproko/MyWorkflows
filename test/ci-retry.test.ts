@@ -25,6 +25,7 @@ const gateId = 162431308439;
 const dispatchId = 52499580392;
 const workflowId = 408347351;
 const app = { id: 15368, slug: "github-actions" };
+const sourceListing = (headSha: string) => `actions/workflows/${workflowId}/runs?event=pull_request&head_sha=${headSha}&per_page=1`;
 const raw = {
   jobs: {
     "control-panel": { name: "Control-panel tests", tests: ["packages/control-panel/test/*.test.ts"], smoke: [smoke], retry_step: testStep },
@@ -55,11 +56,13 @@ function fixture({ head: headCommit = head, base: baseCommit = base, merge: merg
     { id: gateId, name: "CI required", conclusion: "failure" },
     { name: "Merge the full run's footprints", conclusion: "skipped" },
   ];
+  // GitHub's list schema does not require run_attempt; the list and direct responses can vary independently.
+  const listing: { workflow_runs: Partial<typeof run>[] } = { workflow_runs: [{ ...run }] };
   const responses = new Map<string, unknown>([
     [`actions/runs/${runId}`, run],
     [`actions/runs/${dispatchId}`, { workflow_id: workflowId }],
     [`pulls/${pr.number}`, pr],
-    [`actions/workflows/${workflowId}/runs?event=pull_request&head_sha=${head}&per_page=1`, { workflow_runs: [run] }],
+    [sourceListing(head), listing],
     ["branches/main", branch],
     [`commits/${merge}`, commit],
     [`actions/runs/${runId}/jobs?per_page=100`, { total_count: jobs.length, jobs }],
@@ -87,11 +90,57 @@ function fixture({ head: headCommit = head, base: baseCommit = base, merge: merg
     if (!responses.has(path)) throw new Error(`Unexpected read: ${path}`);
     return JSON.stringify(responses.get(path));
   }, remote ? (target, use) => withRetryMerge(env, target, use, remote) : undefined);
-  return { client, env, branch, pr, commit, jobs, artifacts, responses, writes,
+  return { client, env, branch, pr, commit, jobs, artifacts, responses, writes, listing, run,
     plan: () => prepareRetry(client, String(runId), raw, (run, name, file) => run === runId ? artifacts.get(`${name}/${file}`) : null) };
 }
 
 const passed = { plan: { result: "success" }, "control-panel": { result: "success" }, node: { result: "skipped" }, native: { result: "skipped" } };
+
+describe("retry source freshness after a false replacement refusal", () => {
+  it("plans a retry when only the direct run record reports the first attempt", () => {
+    const state = fixture();
+    delete state.listing.workflow_runs[0].run_attempt;
+    expect(state.plan().plan.mode).toBe("retry");
+  });
+
+  it("uses current run details when the same attempt is still in progress in the listing", () => {
+    const state = fixture();
+    Object.assign(state.listing.workflow_runs[0], { status: "in_progress", conclusion: null });
+    expect(state.plan().plan.mode).toBe("retry");
+  });
+
+  it("refuses when the listing does not identify a latest run", () => {
+    const state = fixture();
+    state.listing.workflow_runs = [];
+    expect(state.plan).toThrow("GitHub did not identify the latest pull_request run");
+  });
+
+  it("refuses a different latest run even before it completes", () => {
+    const state = fixture();
+    Object.assign(state.listing.workflow_runs[0], { id: 52553867948, status: "queued", conclusion: null });
+    expect(state.plan).toThrow("a newer run replaced the source run");
+  });
+
+  it("refuses a newer attempt already visible in the listing", () => {
+    const state = fixture();
+    state.listing.workflow_runs[0].run_attempt = 2;
+    expect(state.plan).toThrow("the latest listed run does not match the source attempt");
+  });
+
+  it("does not publish if the run was rerun between reading its details and the latest-run listing", () => {
+    const state = fixture();
+    const retry = state.plan();
+    delete state.listing.workflow_runs[0].run_attempt;
+    const read = state.client.read;
+    state.client.read = (path: string) => {
+      const response = read(path);
+      if (path === sourceListing(head)) Object.assign(state.run, { run_attempt: 2, status: "in_progress", conclusion: null });
+      return response;
+    };
+    expect(finishRequired({ ...retry, needs: passed }, state.client).problems[0]).toContain("the latest source run no longer confirms");
+    expect(state.writes).toEqual([]);
+  });
+});
 
 describe("retry on the current PR test merge", () => {
   it("selects just the reported failures, not smoke or the previous successful jobs, and pins the checkout", () => {
