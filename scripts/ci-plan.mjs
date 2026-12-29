@@ -4,14 +4,15 @@
 // Environment: GH_TOKEN, GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_WORKFLOW_REF,
 // GITHUB_OUTPUT, GITHUB_STEP_SUMMARY. The checkout must have full history.
 //
-// Every GitHub read that fails falls back to planning more tests, never fewer. Each fallback prints a ::warning:: and
-// the summary lists what was read, so a missing `actions: read` permission shows in the log instead of only in runner time.
+// Ordinary plans broaden coverage when a GitHub read fails and log the reason. An explicit failed-file retry must
+// instead refuse missing evidence: broadening a retry would run tests the dispatch did not request.
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { normalizeConfig, planCi, planSummary, unarchivedChanges } from "./ci-plan-core.mjs";
+import { prepareRetry, retryClient } from "./ci-retry.mjs";
 
 const sh = (cmd, args, options = {}) => execFileSync(cmd, args, { encoding: "utf8", maxBuffer: 256 << 20, stdio: ["ignore", "pipe", "pipe"], ...options });
 const lines = (text) => text.split(/\r?\n/).filter(Boolean);
@@ -45,11 +46,13 @@ function artifactDocuments(gh, repo, runId, pattern, name) {
   const dir = mkdtempSync(join(tmpdir(), "ci-plan-"));
   try {
     gh(["run", "download", String(runId), "-R", repo, "-p", pattern, "-D", dir]);
+    return readJsonFiles(dir, name);
   } catch (error) {
     if (/^(no valid artifacts found to download|no artifact matches any of the names or patterns provided)$/i.test(reason(error))) return null;
     throw error;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
-  return readJsonFiles(dir, name);
 }
 
 // The events the planner always plans as `full`, so a map either uploaded covers every test.
@@ -173,9 +176,23 @@ function main() {
   const raw = JSON.parse(readFileSync(configPath, "utf8"));
   const durationsAt = argv.indexOf("--durations") >= 0 ? argv[argv.indexOf("--durations") + 1] : "";
   if (durationsAt) raw.durations = readDurations(durationsAt);
-  const ctx = gather({ env: process.env, config: normalizeConfig(raw), cwd: process.cwd() });
-  const plan = planCi(raw, ctx);
-  const summary = `${planSummary(plan)}\n\n${readsSummary(ctx.reads)}`;
+  const requestedRun = process.env.CI_RETRY_RUN;
+  let plan, receipt, reads;
+  if (requestedRun) {
+    if (sh("git", ["rev-parse", "HEAD"]).trim() !== process.env.GITHUB_SHA) {
+      throw new Error("PR CI retry refused: the planner must read config from the default-branch dispatch checkout");
+    }
+    const client = retryClient(process.env);
+    ({ plan, receipt } = prepareRetry(client, requestedRun, raw, (run, artifact, file) => {
+      const docs = artifactDocuments(realGh, client.repo, run, artifact, file);
+      return docs?.length === 1 ? docs[0] : null;
+    }));
+  } else {
+    const ctx = gather({ env: process.env, config: normalizeConfig(raw), cwd: process.cwd() });
+    plan = planCi(raw, ctx);
+    reads = ctx.reads;
+  }
+  const summary = reads ? `${planSummary(plan)}\n\n${readsSummary(reads)}` : planSummary(plan);
   console.log(summary);
   const document = { version: 1, mode: plan.mode, reason: plan.reason, jobs: plan.jobs };
   writeFileSync("ci-plan.json", `${JSON.stringify(document, null, 2)}\n`);
@@ -187,6 +204,8 @@ function main() {
       `plan=${JSON.stringify({ mode: plan.mode, jobs: Object.fromEntries(Object.entries(states).map(([id, state]) => [id, { state }])) })}`,
       `jobs=${JSON.stringify(states)}`,
       `matrix=${JSON.stringify(plan.matrix)}`,
+      `checkout=${receipt?.merge ?? ""}`,
+      `retry=${receipt ? JSON.stringify(receipt) : ""}`,
       "",
     ].join("\n"));
   }

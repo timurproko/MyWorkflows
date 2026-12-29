@@ -3,6 +3,7 @@
 //   node ci-required.mjs --plan '<plan json>' --needs '<toJSON(needs)>' [--ignore plan]
 import { appendFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { publishRetry, retryClient } from "./ci-retry.mjs";
 
 /** Returns { ok, problems }. `needs` is the `needs` context: { job: { result } }. */
 export function requiredVerdict({ plan, needs, ignore = ["plan"] }) {
@@ -14,6 +15,9 @@ export function requiredVerdict({ plan, needs, ignore = ["plan"] }) {
   }
   // A hold run skips every job, so without this the aggregate check would pass a pull request that is waiting for finalization.
   if (parsed.mode === "hold") return { ok: false, problems: ["the plan is on hold: the pull request waits for its OpenSpec change to be finalized"] };
+  if (parsed.mode === "retry" && !Object.values(parsed.jobs).some((job) => job.state === "run")) {
+    return { ok: false, problems: ["a retry must run at least one test job"] };
+  }
   let results;
   try { results = typeof needs === "string" ? JSON.parse(needs) : needs; } catch { results = null; }
   if (!results || typeof results !== "object") return { ok: false, problems: ["the jobs' results are missing"] };
@@ -32,12 +36,31 @@ export function requiredVerdict({ plan, needs, ignore = ["plan"] }) {
   return { ok: !problems.length, problems };
 }
 
+export function finishRequired({ plan, needs, ignore, receipt }, client) {
+  const verdict = requiredVerdict({ plan, needs, ignore });
+  if (!verdict.ok) return verdict;
+  const { mode } = typeof plan === "string" ? JSON.parse(plan) : plan;
+  if (receipt && mode !== "retry" || !receipt && mode === "retry") {
+    return { ok: false, problems: ["the retry plan and checkout receipt must travel together"] };
+  }
+  if (!receipt) return verdict;
+  try {
+    const check = publishRetry(client, typeof receipt === "string" ? JSON.parse(receipt) : receipt);
+    return { ...verdict, check };
+  } catch (error) {
+    return { ok: false, problems: [String(error.stderr || error.message || error).trim()] };
+  }
+}
+
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const argv = process.argv.slice(2);
   const arg = (name) => { const i = argv.indexOf(`--${name}`); return i >= 0 ? argv[i + 1] : undefined; };
   const ignore = (arg("ignore") ?? "plan").split(/[\s,]+/).filter(Boolean);
-  const { ok, problems } = requiredVerdict({ plan: arg("plan") ?? "", needs: arg("needs") ?? "", ignore });
-  const text = ok ? "CI required: every planned job succeeded and every unplanned job was skipped." : `CI required failed:\n- ${problems.join("\n- ")}`;
+  const { ok, problems, check } = finishRequired({
+    plan: arg("plan") ?? "", needs: arg("needs") ?? "", ignore, receipt: process.env.CI_RETRY_RECEIPT,
+  }, retryClient(process.env));
+  const text = ok ? (check ? `CI required: published the successful retry on ${check.head_sha}. ${check.html_url}`
+    : "CI required: every planned job succeeded and every unplanned job was skipped.") : `CI required failed:\n- ${problems.join("\n- ")}`;
   console.log(text);
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${text}\n`);
   process.exit(ok ? 0 : 1);

@@ -69,7 +69,11 @@ export function normalizeConfig(raw) {
       smoke: list(job.smoke, `jobs.${id}.smoke`),
       light: job.light === true,
       nightlyOnly: job.nightly_only === true,
+      retryStep: job.retry_step,
     };
+    if (job.retry_step !== undefined && (typeof job.retry_step !== "string" || !job.retry_step.trim() || !normalized.jobs[id].tests?.length || normalized.jobs[id].nightlyOnly)) {
+      throw new Error(`jobs.${id}.retry_step must name the ci-record step of a PR test matrix job`);
+    }
     // A misspelt value would silently put a long lane back on every pull request, so only a boolean is accepted.
     if (job.nightly_only !== undefined && typeof job.nightly_only !== "boolean") throw new Error(`jobs.${id}.nightly_only must be true or false`);
     if (normalized.jobs[id].light && normalized.jobs[id].tests) throw new Error(`jobs.${id} cannot be light and have tests`);
@@ -300,6 +304,11 @@ export function planCi(rawConfig, ctx) {
     else skip(o.unrun ? "did not finish in the previous run and the change does not reach it" : "passed before and nothing reaches it");
   }
 
+  const matrix = buildMatrix(config, jobs, selected, budget);
+  return { mode, reason, jobs, matrix };
+}
+
+export function buildMatrix(config, jobs, selected, budget) {
   const matrix = {};
   const counts = Object.keys(selected).length ? allocateGroups(selected, budget, config.durations, config.minGroupSeconds) : {};
   for (const [id, files] of Object.entries(selected)) {
@@ -307,7 +316,7 @@ export function planCi(rawConfig, ctx) {
     const groups = balance(files, counts[id], config.durations);
     matrix[id] = { include: groups.map((g, i) => ({ job: id, group: i + 1, groups: groups.length, name: `${config.jobs[id].name} ${i + 1}/${groups.length}`, files: g.files, seconds: g.seconds })) };
   }
-  return { mode, reason, jobs, matrix };
+  return matrix;
 }
 
 export function planSummary(plan) {
