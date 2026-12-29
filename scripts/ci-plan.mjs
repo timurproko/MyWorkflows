@@ -5,7 +5,7 @@
 // GITHUB_OUTPUT, GITHUB_STEP_SUMMARY. The checkout must have full history.
 //
 // Ordinary plans broaden coverage when a GitHub read fails and log the reason. An explicit failed-file retry must
-// instead refuse missing evidence: broadening a retry would run tests the dispatch did not request.
+// instead refuse missing evidence: broadening a retry would run files that did not fail.
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,6 +13,7 @@ import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { normalizeConfig, planCi, planSummary, unarchivedChanges } from "./ci-plan-core.mjs";
 import { prepareRetry, retryClient } from "./ci-retry.mjs";
+import { retryNeed } from "./ci-retry-merge.mjs";
 
 const sh = (cmd, args, options = {}) => execFileSync(cmd, args, { encoding: "utf8", maxBuffer: 256 << 20, stdio: ["ignore", "pipe", "pipe"], ...options });
 const lines = (text) => text.split(/\r?\n/).filter(Boolean);
@@ -76,6 +77,8 @@ function fullRunFootprints(gh, repo, workflow, branch) {
 // push may cancel its hold run or find it already finished; passing over both gives the finalized head the same plan
 // whatever the timing, and its green reached or full run then lets the merge's push skip its tree.
 const PASSED_OVER_MODES = ["hold", "light"];
+const artifactSuffix = (run) => run.run_attempt > 1 ? `-attempt-${run.run_attempt}` : "";
+const planDocument = (gh, repo, run) => artifactDocuments(gh, repo, run.id, `ci-plan${artifactSuffix(run)}`, "ci-plan.json")?.[0] ?? null;
 
 function previousFailedRun({ gh, repo, workflow, number, currentRunId }) {
   const runs = api(gh, `repos/${repo}/actions/workflows/${workflow}/runs?event=pull_request&status=completed&per_page=50`).workflow_runs
@@ -86,13 +89,14 @@ function previousFailedRun({ gh, repo, workflow, number, currentRunId }) {
   let previous = null;
   let plan = null;
   for (const run of runs) {
-    plan = attempt(`reading the plan of run ${run.id}`, null, () => artifactDocuments(gh, repo, run.id, "ci-plan", "ci-plan.json")?.[0] ?? null);
+    plan = attempt(`reading the plan of run ${run.id}`, null, () => planDocument(gh, repo, run));
     if (!PASSED_OVER_MODES.includes(plan?.mode)) { previous = run; break; }
   }
   if (!previous || previous.conclusion !== "failure") return null;
   const jobs = api(gh, `repos/${repo}/actions/runs/${previous.id}/jobs?filter=latest&per_page=100`).jobs;
   // Each group's report names its job and group; a failed group that wrote none stays visible to the planner.
-  const reports = attempt(`reading the failed-tests reports of run ${previous.id}`, [], () => artifactDocuments(gh, repo, previous.id, "failed-tests*", "failed-tests.json") ?? []);
+  const reports = attempt(`reading the failed-tests reports of run ${previous.id}`, [], () => artifactDocuments(gh, repo, previous.id,
+    `failed-tests*${artifactSuffix(previous)}`, "failed-tests.json") ?? []);
   return {
     failed: true,
     runId: previous.id,
@@ -111,7 +115,12 @@ function testedTree({ gh, repo, workflow, sha }) {
   const tree = (commit) => api(gh, `repos/${repo}/commits/${commit}`).commit.tree.sha;
   if (tree(pr.head.sha) !== tree(sha)) return null;
   const runs = api(gh, `repos/${repo}/actions/workflows/${workflow}/runs?event=pull_request&head_sha=${pr.head.sha}&status=success&per_page=10`).workflow_runs;
-  const modes = runs.map((r) => attempt(`reading the plan of run ${r.id}`, null, () => artifactDocuments(gh, repo, r.id, "ci-plan", "ci-plan.json")?.[0]?.mode));
+  const modes = runs.map((r) => attempt(`reading the plan of run ${r.id}`, null, () => {
+    const versioned = Number.isSafeInteger(r.run_attempt) ? r : api(gh, `repos/${repo}/actions/runs/${r.id}`);
+    if (versioned.id !== r.id || versioned.run_attempt < 1 || !Number.isSafeInteger(versioned.run_attempt)
+      || versioned.status !== "completed" || versioned.conclusion !== "success" || versioned.head_sha !== pr.head.sha) return null;
+    return planDocument(gh, repo, versioned)?.mode;
+  }));
   const mode = modes.includes("full") ? "full" : modes.includes("reached") ? "reached" : null;
   return mode && { pr: pr.number, mode };
 }
@@ -170,25 +179,32 @@ export function readDurations(path) {
   return map;
 }
 
+function retryConfig(client, configPath, base) {
+  const parts = configPath.replace(/^\.\//, "").split("/");
+  retryNeed(parts.every((part) => /^[\w.-]+$/.test(part) && part !== "." && part !== ".."), "retry CI config must be a repository-relative path");
+  const file = client.read(`contents/${parts.map(encodeURIComponent).join("/")}?ref=${base}`);
+  retryNeed(file.type === "file" && file.encoding === "base64" && typeof file.content === "string", "GitHub did not return the live default branch's retry config");
+  return JSON.parse(Buffer.from(file.content, "base64").toString("utf8"));
+}
+
 function main() {
+  retryNeed(!process.env.CI_RETRY_RUN, "the default-branch dispatch cannot replace a native check; re-run all jobs of the failed pull_request workflow instead");
   const argv = process.argv.slice(2);
   const configPath = argv[argv.indexOf("--config") + 1] || ".delivery/ci.json";
   const raw = JSON.parse(readFileSync(configPath, "utf8"));
   const durationsAt = argv.indexOf("--durations") >= 0 ? argv[argv.indexOf("--durations") + 1] : "";
   if (durationsAt) raw.durations = readDurations(durationsAt);
-  const requestedRun = process.env.CI_RETRY_RUN;
+  const config = normalizeConfig(raw);
   let plan, receipt, reads;
-  if (requestedRun) {
-    if (sh("git", ["rev-parse", "HEAD"]).trim() !== process.env.GITHUB_SHA) {
-      throw new Error("PR CI retry refused: the planner must read config from the default-branch dispatch checkout");
-    }
+  if (process.env.GITHUB_EVENT_NAME === "pull_request" && Number(process.env.GITHUB_RUN_ATTEMPT) > 1
+    && Object.values(config.jobs).some((job) => job.retryStep)) {
     const client = retryClient(process.env);
-    ({ plan, receipt } = prepareRetry(client, requestedRun, raw, (run, artifact, file) => {
+    ({ plan, receipt } = prepareRetry(client, (base) => retryConfig(client, configPath, base), (run, artifact, file) => {
       const docs = artifactDocuments(realGh, client.repo, run, artifact, file);
       return docs?.length === 1 ? docs[0] : null;
     }));
   } else {
-    const ctx = gather({ env: process.env, config: normalizeConfig(raw), cwd: process.cwd() });
+    const ctx = gather({ env: process.env, config, cwd: process.cwd() });
     plan = planCi(raw, ctx);
     reads = ctx.reads;
   }

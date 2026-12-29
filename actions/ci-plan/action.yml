@@ -10,7 +10,7 @@ inputs:
     required: false
     default: ""
   retry-run:
-    description: Failed pull_request workflow run ID to retry from a default-branch dispatch; empty keeps normal planning
+    description: Obsolete dispatch input; a nonempty value fails and directs the caller to rerun the original pull request workflow
     required: false
     default: ""
   token:
@@ -50,6 +50,6 @@ runs:
     # The default-branch push reads this to learn whether a pull request's green run was a full one.
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: ci-plan
+        name: ci-plan${{ github.run_attempt != '1' && format('-attempt-{0}', github.run_attempt) || '' }}
         path: ci-plan.json
         retention-days: 14

@@ -3,7 +3,7 @@
 //   node ci-required.mjs --plan '<plan json>' --needs '<toJSON(needs)>' [--ignore plan]
 import { appendFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { publishRetry, retryClient } from "./ci-retry.mjs";
+import { verifyRetry, retryClient } from "./ci-retry.mjs";
 
 /** Returns { ok, problems }. `needs` is the `needs` context: { job: { result } }. */
 export function requiredVerdict({ plan, needs, ignore = ["plan"] }) {
@@ -45,8 +45,8 @@ export function finishRequired({ plan, needs, ignore, receipt }, client) {
   }
   if (!receipt) return verdict;
   try {
-    const check = publishRetry(client, typeof receipt === "string" ? JSON.parse(receipt) : receipt);
-    return { ...verdict, check };
+    const retry = verifyRetry(client, typeof receipt === "string" ? JSON.parse(receipt) : receipt);
+    return { ...verdict, retry };
   } catch (error) {
     return { ok: false, problems: [String(error.stderr || error.message || error).trim()] };
   }
@@ -56,10 +56,10 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const argv = process.argv.slice(2);
   const arg = (name) => { const i = argv.indexOf(`--${name}`); return i >= 0 ? argv[i + 1] : undefined; };
   const ignore = (arg("ignore") ?? "plan").split(/[\s,]+/).filter(Boolean);
-  const { ok, problems, check } = finishRequired({
+  const { ok, problems, retry } = finishRequired({
     plan: arg("plan") ?? "", needs: arg("needs") ?? "", ignore, receipt: process.env.CI_RETRY_RECEIPT,
   }, retryClient(process.env));
-  const text = ok ? (check ? `CI required: published the successful retry on ${check.head_sha}. ${check.html_url}`
+  const text = ok ? (retry ? `CI required: ${retry}`
     : "CI required: every planned job succeeded and every unplanned job was skipped.") : `CI required failed:\n- ${problems.join("\n- ")}`;
   console.log(text);
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${text}\n`);
