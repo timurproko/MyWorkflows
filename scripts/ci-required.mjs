@@ -3,6 +3,8 @@
 //   node ci-required.mjs --plan '<plan json>' --needs '<toJSON(needs)>' [--ignore plan]
 import { appendFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { readError } from "./ci-artifacts.mjs";
+import { captureRetryEvidence, retryEvidenceLines } from "./ci-retry-evidence.mjs";
 import { verifyRetry, retryClient } from "./ci-retry.mjs";
 
 /** Returns { ok, problems }. `needs` is the `needs` context: { job: { result } }. */
@@ -56,12 +58,21 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const argv = process.argv.slice(2);
   const arg = (name) => { const i = argv.indexOf(`--${name}`); return i >= 0 ? argv[i + 1] : undefined; };
   const ignore = (arg("ignore") ?? "plan").split(/[\s,]+/).filter(Boolean);
-  const { ok, problems, retry } = finishRequired({
-    plan: arg("plan") ?? "", needs: arg("needs") ?? "", ignore, receipt: process.env.CI_RETRY_RECEIPT,
-  }, retryClient(process.env));
+  const plan = arg("plan") ?? "";
+  const needs = arg("needs") ?? "";
+  const client = retryClient(process.env);
+  const { ok, problems, retry } = finishRequired({ plan, needs, ignore, receipt: process.env.CI_RETRY_RECEIPT }, client);
+  if (!ok) {
+    try {
+      const evidence = captureRetryEvidence(client, plan, needs, ignore);
+      if (evidence) for (const line of retryEvidenceLines(evidence)) console.log(line);
+    } catch (error) {
+      console.log(`First-attempt retry evidence could not be preserved: ${readError(error)}`);
+    }
+  }
   const text = ok ? (retry ? `CI required: ${retry}`
     : "CI required: every planned job succeeded and every unplanned job was skipped.") : `CI required failed:\n- ${problems.join("\n- ")}`;
   console.log(text);
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${text}\n`);
-  process.exit(ok ? 0 : 1);
+  process.exitCode = ok ? 0 : 1;
 }

@@ -156,6 +156,13 @@ is no longer an eligible test in the merge refuses the retry. There is no fallba
 or nightly tests. GitHub's list proves this is still the latest run; direct reads identify the active second attempt
 and its failed first attempt. Only artifacts from before the retry began are eligible as first-attempt evidence.
 
+On an eligible PR's failed first attempt, `ci-required` also copies the plan and available failed-file reports
+from that run's artifacts to its native job log before returning failure. If GitHub no longer serves an artifact
+on attempt two, the planner reads that exact first-attempt job's log, after verifying the GitHub Actions check and
+job IDs for the run, suite and head. A conflicting artifact is not treated as missing. Recovered plans and reports
+must pass the same checks as artifacts. Missing or incomplete evidence in both places still blocks the retry.
+The aggregate job must not run pull-request code or print pull-request test output; it is the evidence publisher.
+
 Use the existing planner workflow and normal pull request triggers. In `jobs.plan`, expose two outputs alongside
 its plan, matrix and jobs. Remove the old `retry_run` dispatch input and its mapping to `ci-plan` when adopting.
 
@@ -181,7 +188,8 @@ The local checkout path needs Git with `merge-tree --write-tree` and `contents: 
 ```
 
 In the aggregate job, keep the full `needs` list, host job name and normal `ci-required` inputs. Use only read permissions.
-The planner also needs read access to actions, checks, contents and pull requests.
+The planner also needs read access to actions, checks, contents and pull requests. The aggregate needs
+`actions: read` on attempt one as well as on the retry so it can preserve evidence before the artifacts disappear.
 
 ```yaml
 name: CI required
@@ -197,7 +205,8 @@ Keep default-branch caches, footprint collection and nightly work separate from 
 keep later plans and reports under attempt-specific names; give any additional caller artifacts unique attempt names
 or skip them for retries. Do not overwrite the original `ci-plan` or `failed-tests-<job>-<group>` artifacts.
 GitHub reruns the original workflow definition. An older PR that lacks the receipt or checkout wiring cannot use this
-path just because the default-branch caller was updated. A caller that honors the checkout output but lacks the local
+path just because the default-branch caller was updated. A run whose first attempt predates the evidence copy
+still needs its original artifacts. A caller that honors the checkout output but lacks the local
 checkout step will fail checkout on a stale merge, rather than fall back to the old event SHA.
 
 The tested merge must have the live default tip and unchanged PR head as its two parents. A cached PR base SHA is

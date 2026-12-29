@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import { finishRequired } from "../scripts/ci-required.mjs";
 import { checkoutRetry } from "../scripts/ci-retry-checkout.mjs";
 import { withRetryMerge } from "../scripts/ci-retry-merge.mjs";
+import { captureRetryEvidence, retryEvidenceLines } from "../scripts/ci-retry-evidence.mjs";
 import { prepareRetry, retryClient } from "../scripts/ci-retry.mjs";
 
 // The same-head retry request came from two failed browser shards with a passed Node lane and a skipped nightly lane.
@@ -25,6 +26,7 @@ const gateId = 162431308439;
 const suiteId = 142121214689;
 const workflowId = 408347351;
 const app = { id: 15368, slug: "github-actions" };
+const gateLog = `actions/jobs/${gateId}/logs`;
 const sourceListing = (headSha: string) => `actions/workflows/${workflowId}/runs?event=pull_request&head_sha=${headSha}&per_page=1`;
 const raw = {
   jobs: {
@@ -61,6 +63,7 @@ function fixture({ head: headCommit = head, base: baseCommit = base, merge: merg
   const listing: { workflow_runs: { id?: number; run_attempt?: number; status?: string; conclusion?: string | null }[] } = { workflow_runs: [{ ...current }] };
   const responses = new Map<string, unknown>([
     [`actions/runs/${runId}`, current],
+    [gateLog, "2026-12-29T13:38:51.7824837Z CI required failed:"],
     [`actions/runs/${runId}/attempts/1`, run],
     [`pulls/${pr.number}`, pr],
     [sourceListing(head), listing],
@@ -88,12 +91,84 @@ function fixture({ head: headCommit = head, base: baseCommit = base, merge: merg
   const client = retryClient(env, (args) => {
     const path = args[1].slice(`repos/${repo}/`.length);
     if (args.length !== 2 || args[0] !== "api" || !responses.has(path)) throw new Error(`Unexpected API request: ${args.join(" ")}`);
-    return JSON.stringify(responses.get(path));
+    return path === gateLog ? String(responses.get(path)) : JSON.stringify(responses.get(path));
   }, remote ? (target, use) => withRetryMerge(env, target, use, remote) : undefined);
+  client.loadArtifact = (run, name, file) => run === runId ? artifacts.get(`${name}/${file}`) ?? null : null;
   return { client, env, branch, pr, commit, jobs, artifacts, reports, responses, listing, run, current,
-    plan: () => prepareRetry(client, (base) => base === baseCommit ? raw : null,
-      (run, name, file) => run === runId ? artifacts.get(`${name}/${file}`) : null) };
+    plan: () => prepareRetry(client, (base) => base === baseCommit ? raw : null) };
 }
+
+function checkpoint(state: ReturnType<typeof fixture>) {
+  const artifacts = [...state.reports.values()];
+  state.responses.set(`actions/runs/${runId}/artifacts?per_page=100&page=1`, { total_count: artifacts.length, artifacts });
+  return captureRetryEvidence({ ...state.client, env: { ...state.env, GITHUB_RUN_ATTEMPT: "1" } },
+    JSON.stringify({ mode: "reached", jobs: { "control-panel": { state: "run" }, node: { state: "run" }, native: { state: "skip" } },
+      retryJobs: ["control-panel"] }),
+    JSON.stringify({ plan: { result: "success" }, "control-panel": { result: "failure" }, node: { result: "success" }, native: { result: "skipped" } }),
+    ["plan"]);
+}
+
+const gateLines = (lines: string[]) => lines.map((line) => `2026-12-29T13:38:51.7824837Z ${line}`).join("\r\n");
+
+function hideArtifacts(state: ReturnType<typeof fixture>) {
+  for (const name of state.reports.keys()) {
+    state.responses.set(`actions/runs/${runId}/artifacts?name=${name}&per_page=2`, { total_count: 0, artifacts: [] });
+  }
+  state.artifacts.clear();
+}
+
+// Source: the disposable native rerun lost both artifacts after attempt two started, though both were present before it.
+describe("first-attempt evidence after GitHub stops serving artifacts", () => {
+  it("recovers the original plan and the two failed groups from the failed native gate log", () => {
+    const state = fixture();
+    const evidence = checkpoint(state);
+    expect(evidence).not.toBeNull();
+    state.responses.set(gateLog, gateLines([...retryEvidenceLines(evidence), "CI required failed:"]));
+    hideArtifacts(state);
+    const { plan, receipt } = state.plan();
+    expect(plan.jobs["control-panel"].files).toEqual([animation, publish]);
+    expect(plan.matrix["control-panel"].include.map(({ group }) => group)).toEqual([4, 5]);
+    expect(receipt.gateId).toBe(gateId);
+  });
+
+  it("recovers a report that disappeared between its listing and download", () => {
+    const state = fixture();
+    const evidence = checkpoint(state);
+    state.responses.set(gateLog, gateLines(retryEvidenceLines(evidence)));
+    const artifact = "failed-tests-control-panel-5";
+    const download = state.client.loadArtifact;
+    state.client.loadArtifact = (run, name, file) => {
+      if (name !== artifact) return download(run, name, file);
+      state.responses.set(`actions/runs/${runId}/artifacts?name=${artifact}&per_page=2`, { total_count: 0, artifacts: [] });
+      return null;
+    };
+    expect(state.plan().plan.matrix["control-panel"].include[1].files).toEqual([publish]);
+  });
+
+  it("refuses a checkpoint from a different run, a different attempt, or a duplicate log payload", () => {
+    const state = fixture();
+    const evidence = checkpoint(state);
+    const valid = retryEvidenceLines(evidence);
+    hideArtifacts(state);
+    for (const lines of [retryEvidenceLines({ ...evidence, runId: runId + 1 }),
+      retryEvidenceLines({ ...evidence, attempt: 2 }), [...valid, ...valid]]) {
+      state.responses.set(gateLog, gateLines(lines));
+      expect(state.plan).toThrow("the source has no compatible completed PR plan");
+    }
+  });
+
+  it("refuses files outside the original plan even when the native gate preserved the report", () => {
+    const state = fixture();
+    const artifact = "failed-tests-control-panel-5/failed-tests.json";
+    state.artifacts.set(artifact, { version: 1, job: "control-panel", group: "5", files: ["packages/control-panel/test/native-retry-validation.test.ts"] });
+    const inventory = state.responses.get(`git/trees/${tree}?recursive=1`) as { tree: { mode: string; path: string }[] };
+    inventory.tree.push({ mode: "100644", path: "packages/control-panel/test/native-retry-validation.test.ts" });
+    const evidence = checkpoint(state);
+    hideArtifacts(state);
+    state.responses.set(gateLog, gateLines(retryEvidenceLines(evidence)));
+    expect(state.plan).toThrow("a reported file from control-panel group 5 is not an eligible test in the merge");
+  });
+});
 
 const passed = { plan: { result: "success" }, "control-panel": { result: "success" }, node: { result: "skipped" }, native: { result: "skipped" } };
 
@@ -184,6 +259,7 @@ describe("retry on the current PR test merge", () => {
 
   it("refuses a first-attempt report replaced during the native retry", () => {
     const state = fixture();
+    state.responses.set(gateLog, gateLines(retryEvidenceLines(checkpoint(state))));
     state.reports.get("failed-tests-control-panel-4")!.created_at = "2026-12-29T13:45:00Z";
     expect(state.plan).toThrow("missing or invalid report for control-panel group 4");
   });

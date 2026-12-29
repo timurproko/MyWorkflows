@@ -7,10 +7,10 @@
 // Ordinary plans broaden coverage when a GitHub read fails and log the reason. An explicit failed-file retry must
 // instead refuse missing evidence: broadening a retry would run files that did not fail.
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { artifactDocuments, readError as reason } from "./ci-artifacts.mjs";
 import { normalizeConfig, planCi, planSummary, unarchivedChanges } from "./ci-plan-core.mjs";
 import { prepareRetry, retryClient } from "./ci-retry.mjs";
 import { retryNeed } from "./ci-retry-merge.mjs";
@@ -19,40 +19,11 @@ const sh = (cmd, args, options = {}) => execFileSync(cmd, args, { encoding: "utf
 const lines = (text) => text.split(/\r?\n/).filter(Boolean);
 const realGh = (args) => sh("gh", args);
 const api = (gh, path) => JSON.parse(gh(["api", path]));
-const reason = (error) => String(error.stderr || error.message || error).trim().split(/\r?\n/)[0];
 
 function attempt(what, fallback, fn) {
   try { return fn(); } catch (error) {
     console.log(`::warning title=CI plan::${what} failed (${reason(error)}); planning without it`);
     return fallback;
-  }
-}
-
-function readJsonFiles(dir, name) {
-  const found = [];
-  const walk = (d) => {
-    for (const entry of readdirSync(d, { withFileTypes: true })) {
-      const p = join(d, entry.name);
-      if (entry.isDirectory()) walk(p);
-      else if (entry.name === name) found.push(JSON.parse(readFileSync(p, "utf8")));
-    }
-  };
-  walk(dir);
-  return found;
-}
-
-// The documents named `name` in a run's artifacts matching `pattern`. A run that simply has no such artifact is normal
-// (null, quietly); any other failure, such as a token without `actions: read`, is reported by the caller's attempt.
-function artifactDocuments(gh, repo, runId, pattern, name) {
-  const dir = mkdtempSync(join(tmpdir(), "ci-plan-"));
-  try {
-    gh(["run", "download", String(runId), "-R", repo, "-p", pattern, "-D", dir]);
-    return readJsonFiles(dir, name);
-  } catch (error) {
-    if (/^(no valid artifacts found to download|no artifact matches any of the names or patterns provided)$/i.test(reason(error))) return null;
-    throw error;
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
   }
 }
 
@@ -199,10 +170,7 @@ function main() {
   if (process.env.GITHUB_EVENT_NAME === "pull_request" && Number(process.env.GITHUB_RUN_ATTEMPT) > 1
     && Object.values(config.jobs).some((job) => job.retryStep)) {
     const client = retryClient(process.env);
-    ({ plan, receipt } = prepareRetry(client, (base) => retryConfig(client, configPath, base), (run, artifact, file) => {
-      const docs = artifactDocuments(realGh, client.repo, run, artifact, file);
-      return docs?.length === 1 ? docs[0] : null;
-    }));
+    ({ plan, receipt } = prepareRetry(client, (base) => retryConfig(client, configPath, base)));
   } else {
     const ctx = gather({ env: process.env, config, cwd: process.cwd() });
     plan = planCi(raw, ctx);
@@ -215,9 +183,11 @@ function main() {
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${summary}\n`);
   if (process.env.GITHUB_OUTPUT) {
     const states = Object.fromEntries(Object.entries(plan.jobs).map(([id, j]) => [id, j.state]));
+    const retryJobs = Object.entries(config.jobs).filter(([, job]) => job.tests && job.retryStep && !job.nightlyOnly).map(([id]) => id);
     appendFileSync(process.env.GITHUB_OUTPUT, [
       `mode=${plan.mode}`,
-      `plan=${JSON.stringify({ mode: plan.mode, jobs: Object.fromEntries(Object.entries(states).map(([id, state]) => [id, { state }])) })}`,
+      `plan=${JSON.stringify({ mode: plan.mode, jobs: Object.fromEntries(Object.entries(states).map(([id, state]) => [id, { state }])),
+        ...(retryJobs.length ? { retryJobs } : {}) })}`,
       `jobs=${JSON.stringify(states)}`,
       `matrix=${JSON.stringify(plan.matrix)}`,
       `checkout=${receipt?.merge ?? ""}`,
