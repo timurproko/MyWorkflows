@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { finishRequired } from "../scripts/ci-required.mjs";
 import { checkoutRetry } from "../scripts/ci-retry-checkout.mjs";
 import { withRetryMerge } from "../scripts/ci-retry-merge.mjs";
@@ -27,6 +27,8 @@ const suiteId = 142121214689;
 const workflowId = 408347351;
 const app = { id: 15368, slug: "github-actions" };
 const gateLog = `actions/jobs/${gateId}/logs`;
+const gateUrl = `https://api.github.com/repos/${repo}/${gateLog}`;
+const downloadUrl = "https://results-receiver.actions.githubusercontent.com/job-log?sig=retained-log";
 const sourceListing = (headSha: string) => `actions/workflows/${workflowId}/runs?event=pull_request&head_sha=${headSha}&per_page=1`;
 const raw = {
   jobs: {
@@ -87,14 +89,23 @@ function fixture({ head: headCommit = head, base: baseCommit = base, merge: merg
     return [name, artifact] as const;
   }));
   const env = { GITHUB_EVENT_NAME: "pull_request", GITHUB_REPOSITORY: repo, GITHUB_RUN_ID: String(runId), GITHUB_RUN_ATTEMPT: "2",
-    GITHUB_REF: "refs/pull/627/merge", GITHUB_SHA: merge, GITHUB_SERVER_URL: "https://github.com" };
+    GITHUB_REF: "refs/pull/627/merge", GITHUB_SHA: merge, GITHUB_SERVER_URL: "https://github.com",
+    GITHUB_API_URL: "https://api.github.com", GH_TOKEN: "workflow-test-token" };
+  const logRequest = vi.fn(async (url: URL, _options: RequestInit) => {
+    if (url.href === gateUrl) return new Response(null, { status: 302, headers: { location: downloadUrl } });
+    if (url.href === downloadUrl) return new Response(String(responses.get(gateLog)));
+    throw new Error(`Unexpected log request: ${url.href}`);
+  });
   const client = retryClient(env, (args) => {
     const path = args[1].slice(`repos/${repo}/`.length);
     if (args.length !== 2 || args[0] !== "api" || !responses.has(path)) throw new Error(`Unexpected API request: ${args.join(" ")}`);
-    return path === gateLog ? String(responses.get(path)) : JSON.stringify(responses.get(path));
-  }, remote ? (target, use) => withRetryMerge(env, target, use, remote) : undefined);
+    if (path !== gateLog) return JSON.stringify(responses.get(path));
+    const log = String(responses.get(path));
+    if (log.includes("\x1b")) throw new Error("gh: the response contains terminal escape sequences");
+    return log;
+  }, remote ? (target, use) => withRetryMerge(env, target, use, remote) : undefined, logRequest);
   client.loadArtifact = (run, name, file) => run === runId ? artifacts.get(`${name}/${file}`) ?? null : null;
-  return { client, env, branch, pr, commit, jobs, artifacts, reports, responses, listing, run, current,
+  return { client, env, branch, pr, commit, jobs, artifacts, reports, responses, logRequest, listing, run, current,
     plan: () => prepareRetry(client, (base) => base === baseCommit ? raw : null) };
 }
 
@@ -187,8 +198,47 @@ describe("first-attempt evidence after GitHub stops serving artifacts", () => {
 
 const passed = { plan: { result: "success" }, "control-panel": { result: "success" }, node: { result: "skipped" }, native: { result: "skipped" } };
 
-// Source: the approved retry plan requires GitHub's active native attempt and immutable first-attempt evidence.
+// Source: native retry of xrbuild PR #653 stopped at gh's terminal-escape guard before selecting its one failed file.
+describe("retained evidence in a GitHub Actions log with terminal escapes", () => {
+  it("retries only the failed file without printing runner controls or sending the token to log storage", async () => {
+    const state = fixture();
+    const otherGroup = state.jobs.find(({ name }) => name === "Control-panel tests 4/8")!;
+    otherGroup.conclusion = otherGroup.steps![1].conclusion = "success";
+    state.reports.delete("failed-tests-control-panel-4");
+    const records = retryEvidenceLines(checkpoint(state));
+    hideArtifacts(state);
+    state.responses.set(gateLog, gateLines(["\x1b[36;1mnode ci-required.mjs\x1b[0m", ...records, "\x1b[31mCI required failed:\x1b[0m"]));
+    const output = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const { plan } = await state.plan();
+      expect(plan.matrix).toEqual({ "control-panel": { include: [
+        { job: "control-panel", group: 5, groups: 8, name: "Control-panel tests 5/8", files: [publish] },
+      ] } });
+      expect(state.logRequest.mock.calls.map(([url, options]) => [url.href, new Headers(options.headers).get("authorization")]))
+        .toEqual([[gateUrl, `Bearer ${state.env.GH_TOKEN}`], [downloadUrl, null]]);
+      expect(output.mock.calls).toEqual([["CI plan: recovered first-attempt evidence from the native required job log"]]);
+    } finally { output.mockRestore(); }
+  });
+
+  it("does not turn a control-contaminated record into valid evidence", async () => {
+    const state = fixture();
+    const records = retryEvidenceLines(checkpoint(state));
+    hideArtifacts(state);
+    state.responses.set(gateLog, gateLines(records.map((line) => `${line}\x1b[0m`)));
+    await expect(async () => state.plan()).rejects.toThrow("the source has no compatible completed PR plan");
+  });
+
+  it("reports a failed log download without copying its body or signed URL into the error", async () => {
+    const state = fixture();
+    hideArtifacts(state);
+    state.logRequest.mockImplementationOnce(async () => new Response(null, { status: 302, headers: { location: downloadUrl } }))
+      .mockImplementationOnce(async () => new Response("\x1b[31mExpired download\x1b[0m", { status: 403 }));
+    await expect(async () => state.plan()).rejects.toThrow(/^PR CI retry refused: cannot read the first-attempt required job log \(HTTP 403\)$/);
+  });
+});
+
 describe("native retry source freshness", () => {
+  // Source: the approved retry plan requires GitHub's active native attempt and immutable first-attempt evidence. () => {
   it("plans a retry when only the direct run record identifies the active attempt", () => {
     const state = fixture();
     delete state.listing.workflow_runs[0].run_attempt;
