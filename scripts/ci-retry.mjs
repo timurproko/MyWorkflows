@@ -10,13 +10,57 @@ const sameRepo = (a, b) => typeof a === "string" && a.toLowerCase() === b.toLowe
 const safeFile = (file) => typeof file === "string" && /^[\w][\w./-]*$/.test(file)
   && file.split("/").every((part) => part && part !== "." && part !== "..");
 
+async function readJobLog(env, jobId, request) {
+  const repo = env.GITHUB_REPOSITORY;
+  need(/^[\w.-]+\/[\w.-]+$/.test(repo) && id(jobId), "invalid GitHub repository or job ID for the required log");
+  need(env.GH_TOKEN, "the required job log needs the workflow's Actions read token");
+  const https = (value) => {
+    const url = URL.canParse(value) && new URL(value);
+    return url && url.protocol === "https:" && !url.username && !url.password ? url : null;
+  };
+  const api = https(`${(env.GITHUB_API_URL ?? "https://api.github.com").replace(/\/+$/, "")}/`);
+  need(api && !api.search && !api.hash, "invalid GitHub API URL for the required log");
+  const cannotRead = (reason) => need(false, `cannot read the first-attempt required job log (${reason})`);
+  const abort = new AbortController();
+  const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(20_000)]);
+  const get = async (url, options) => {
+    try { return await request(url, { signal, ...options }); }
+    catch { cannotRead("request failed"); }
+  };
+  try {
+    // gh api rejects terminal escapes even with piped stdout. Keep the body in memory, never in diagnostics.
+    let response = await get(new URL(`repos/${repo}/actions/jobs/${jobId}/logs`, api), {
+      redirect: "manual", headers: { authorization: `Bearer ${env.GH_TOKEN}`, accept: "application/vnd.github+json" },
+    });
+    if (response.status === 302) {
+      const download = https(response.headers.get("location"));
+      if (!download) cannotRead("invalid HTTPS download URL");
+      // GitHub signs the download URL; the workflow token is only for the API request.
+      response = await get(download, { redirect: "error" });
+    }
+    if (response.status !== 200 || !response.body) cannotRead(`HTTP ${response.status}`);
+    const chunks = [];
+    const maxBytes = 32 << 20;
+    let size = 0;
+    try {
+      for await (const chunk of response.body) {
+        size += chunk.length;
+        if (size > maxBytes) break;
+        chunks.push(chunk);
+      }
+    } catch { cannotRead("incomplete download"); }
+    if (size > maxBytes) cannotRead("download exceeds 32 MiB");
+    return Buffer.concat(chunks).toString("utf8");
+  } finally { abort.abort(); }
+}
+
 export function retryClient(env, gh = (args) => execFileSync("gh", args, {
   encoding: "utf8", maxBuffer: 32 << 20, stdio: ["ignore", "pipe", "pipe"],
-}), mergeRetry = (target, use) => withRetryMerge(env, target, use)) {
+}), mergeRetry = (target, use) => withRetryMerge(env, target, use), request = fetch) {
   const repo = env.GITHUB_REPOSITORY;
   const read = (path) => JSON.parse(gh(["api", `repos/${repo}/${path}`]));
   const loadArtifact = (runId, name, file) => retryArtifactDocument(gh, repo, runId, name, file);
-  const readLog = (jobId) => gh(["api", `repos/${repo}/actions/jobs/${jobId}/logs`]);
+  const readLog = (jobId) => readJobLog(env, jobId, request);
   return { env, repo, read, mergeRetry, loadArtifact, readLog };
 }
 
@@ -128,7 +172,7 @@ function sourceCheck({ read }, receipt) {
     && job.name === gate && job.status === "completed" && job.conclusion === "failure", `the failed ${gate} check is not a native first-attempt job`);
 }
 
-export function prepareRetry(client, loadConfig) {
+export async function prepareRetry(client, loadConfig) {
   const observed = snapshot(client);
   const config = normalizeConfig(loadConfig(observed.base));
   const source = client.read(`actions/runs/${observed.runId}/attempts/1/jobs?per_page=100`);
@@ -136,17 +180,17 @@ export function prepareRetry(client, loadConfig) {
   const gateId = required.id;
   sourceCheck(client, { ...observed, gateId });
   let checkpoint;
-  const artifact = (name, file) => {
+  const artifact = async (name, file) => {
     const document = readRetryArtifact(client, observed.runId, name, file, Date.parse(observed.startedAt));
     if (document !== null) return document;
     if (checkpoint === undefined) {
       // A shard's output is not gate evidence. Read only the GitHub job ID verified above for this run and attempt.
-      checkpoint = readRetryEvidence(client.readLog(gateId), observed.runId);
+      checkpoint = readRetryEvidence(await client.readLog(gateId), observed.runId);
       if (checkpoint) console.log("CI plan: recovered first-attempt evidence from the native required job log");
     }
     return name === "ci-plan" ? checkpoint?.plan : checkpoint?.reports?.[name];
   };
-  const original = artifact("ci-plan", "ci-plan.json");
+  const original = await artifact("ci-plan", "ci-plan.json");
   const failures = sourceJobs(config, original, source.jobs, required);
   need(failures.length <= config.maxTestJobs.pull_request, "the original failed groups exceed the current PR retry job budget");
   const { target, files } = resolveMerge(client, observed, true);
@@ -156,7 +200,7 @@ export function prepareRetry(client, loadConfig) {
   const selected = {};
   const matrix = {};
   for (const { key, job, group, groups, name, prior } of failures) {
-    const report = artifact(`failed-tests-${key}-${group}`, "failed-tests.json");
+    const report = await artifact(`failed-tests-${key}-${group}`, "failed-tests.json");
     need(report?.version === 1 && report.job === key && String(report.group) === String(group) && Array.isArray(report.files) && report.files.length > 0,
       `missing or invalid report for ${key} group ${group}`);
     for (const file of report.files) {
