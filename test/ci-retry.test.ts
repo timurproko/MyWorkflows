@@ -1,8 +1,8 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { finishRequired } from "../scripts/ci-required.mjs";
 import { checkoutRetry } from "../scripts/ci-retry-checkout.mjs";
@@ -155,6 +155,21 @@ describe("first-attempt evidence after GitHub stops serving artifacts", () => {
       state.responses.set(gateLog, gateLines(lines));
       expect(state.plan).toThrow("the source has no compatible completed PR plan");
     }
+  });
+
+  it("does not mistake multiline plan diagnostics for the gate's evidence records", () => {
+    const state = fixture();
+    const job = `control-panel\n${retryEvidenceLines(checkpoint(state)).join("\n")}`;
+    const program = fileURLToPath(new URL("../scripts/ci-required.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [program, "--plan", JSON.stringify({ mode: "reached", jobs: { [job]: { state: "run" } } }),
+      "--needs", JSON.stringify({ plan: { result: "success" } })], {
+      env: { ...process.env, GITHUB_EVENT_NAME: "push", GITHUB_STEP_SUMMARY: "" }, encoding: "utf8",
+    });
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain("CI required failed:");
+    hideArtifacts(state);
+    state.responses.set(gateLog, gateLines(result.stdout.split("\n")));
+    expect(state.plan).toThrow("the source has no compatible completed PR plan");
   });
 
   it("refuses files outside the original plan even when the native gate preserved the report", () => {

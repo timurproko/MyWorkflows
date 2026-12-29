@@ -72,7 +72,8 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   }
   const text = ok ? (retry ? `CI required: ${retry}`
     : "CI required: every planned job succeeded and every unplanned job was skipped.") : `CI required failed:\n- ${problems.join("\n- ")}`;
-  console.log(text);
+  // A diagnostic can contain plan values; its continuation lines must never look like evidence records.
+  console.log(text.replace(/\r/g, "\\r").replace(/\n/g, "\n  "));
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${text}\n`);
   process.exitCode = ok ? 0 : 1;
 }
