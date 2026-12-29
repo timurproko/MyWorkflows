@@ -1,5 +1,12 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { finishRequired } from "../scripts/ci-required.mjs";
+import { checkoutRetry } from "../scripts/ci-retry-checkout.mjs";
+import { withRetryMerge } from "../scripts/ci-retry-merge.mjs";
 import { prepareRetry, retryClient } from "../scripts/ci-retry.mjs";
 
 // The same-head retry request came from two failed browser shards with a passed Node lane and a skipped nightly lane.
@@ -27,13 +34,17 @@ const raw = {
   max_test_jobs: { pull_request: 8, night: 8 },
 };
 
-function fixture() {
+function fixture({ head: headCommit = head, base: baseCommit = base, merge: mergeCommit = merge,
+  mergeBase = baseCommit, tree: mergeTree = tree, remote }: {
+  head?: string; base?: string; merge?: string; mergeBase?: string; tree?: string; remote?: string;
+} = {}) {
+  const { head, base, merge, tree } = { head: headCommit, base: baseCommit, merge: mergeCommit, tree: mergeTree };
   const pr = { number: 627, state: "open", draft: false, mergeable: true, merge_commit_sha: merge,
     head: { sha: head, repo: { full_name: repo } }, base: { sha: base, ref: "main", repo: { full_name: repo, default_branch: "main" } } };
   const run = { id: runId, workflow_id: workflowId, event: "pull_request", status: "completed", conclusion: "failure",
     run_attempt: 1, head_sha: head, pull_requests: [{ number: pr.number }] };
   const branch = { commit: { sha: base } };
-  const commit = { sha: merge, parents: [{ sha: base }, { sha: head }], commit: { tree: { sha: tree } } };
+  const commit = { sha: merge, parents: [{ sha: mergeBase }, { sha: head }], commit: { tree: { sha: tree } } };
   const inventory = { truncated: false, tree: [publish, animation, smoke].map((path) => ({ mode: "100644", path })) };
   const jobs = [
     { name: "Plan", conclusion: "success" },
@@ -63,8 +74,9 @@ function fixture() {
     ["failed-tests-control-panel-5/failed-tests.json", { version: 1, job: "control-panel", group: "5", files: [publish] }],
   ]);
   const writes: unknown[] = [];
-  const client = retryClient({ GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_REPOSITORY: repo, GITHUB_RUN_ID: String(dispatchId),
-    GITHUB_REF: "refs/heads/main", GITHUB_SHA: base, GITHUB_SERVER_URL: "https://github.com" }, (args, input) => {
+  const env = { GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_REPOSITORY: repo, GITHUB_RUN_ID: String(dispatchId),
+    GITHUB_REF: "refs/heads/main", GITHUB_SHA: base, GITHUB_SERVER_URL: "https://github.com" };
+  const client = retryClient(env, (args, input) => {
     const path = args[1].slice(`repos/${repo}/`.length);
     if (args.includes("POST")) {
       if (path !== "check-runs") throw new Error(`Unexpected write: ${path}`);
@@ -74,8 +86,8 @@ function fixture() {
     }
     if (!responses.has(path)) throw new Error(`Unexpected read: ${path}`);
     return JSON.stringify(responses.get(path));
-  });
-  return { client, branch, pr, commit, jobs, artifacts, responses, writes,
+  }, remote ? (target, use) => withRetryMerge(env, target, use, remote) : undefined);
+  return { client, env, branch, pr, commit, jobs, artifacts, responses, writes,
     plan: () => prepareRetry(client, String(runId), raw, (run, name, file) => run === runId ? artifacts.get(`${name}/${file}`) : null) };
 }
 
@@ -93,13 +105,13 @@ describe("retry on the current PR test merge", () => {
     expect(state.writes).toEqual([]);
   });
 
-  it("refuses a conflict or a cached merge from before main advanced", () => {
+  it("refuses a known conflict or a cached merge for any other PR head", () => {
     const state = fixture();
     state.pr.mergeable = false;
     expect(state.plan).toThrow("has not confirmed a clean merge");
     state.pr.mergeable = true;
-    state.commit.parents[0].sha = priorBase;
-    expect(state.plan).toThrow("does not have the current base and unchanged PR head as parents");
+    state.commit.parents[1].sha = priorBase;
+    expect(state.plan).toThrow("does not identify a base and the unchanged PR head as its two parents");
   });
 
   it("refuses an unavailable report or a report naming a file missing from the test merge", () => {
@@ -145,5 +157,108 @@ describe("retry on the current PR test merge", () => {
     state.pr.head.sha = priorBase;
     expect(finishRequired({ ...retry, needs: passed }, state.client).problems[0]).toContain("not for the current PR head");
     expect(state.writes).toEqual([]);
+  });
+});
+
+function withStaleMerge(scenario: string, use: (state: ReturnType<typeof fixture>, git: (repo: string, ...args: string[]) => string,
+  refs: { workspace: string; published: string; remote: string; base: string; head: string; merge: string }) => void) {
+  const root = mkdtempSync(join(tmpdir(), "ci-stale-retry-test-"));
+  const published = join(root, "published.git");
+  const workspace = join(root, "worker");
+  const remote = pathToFileURL(published).href;
+  const { GIT_AUTHOR_NAME, GIT_AUTHOR_EMAIL, GIT_COMMITTER_NAME, GIT_COMMITTER_EMAIL, ...env } = process.env;
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", args, {
+    cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+  }).trimEnd();
+  const write = (file: string, text: string) => {
+    const path = join(root, file);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, `${text}\n`);
+  };
+  const commit = (subject: string) => {
+    git(root, "add", "--all");
+    git(root, "commit", "-qm", subject);
+    return git(root, "rev-parse", "HEAD");
+  };
+  try {
+    git(root, "init", "-qb", "main");
+    git(root, "config", "user.name", "Repository maintainer");
+    git(root, "config", "user.email", "maintainer@example.test");
+    git(root, "config", "commit.gpgsign", "false");
+    git(root, "config", "core.autocrlf", "false");
+    write(animation, "export const animationPreference = 'system';");
+    write(publish, "export const releaseChannel = 'preview';");
+    write(smoke, "export const deliveryCheck = 'required';");
+    const oldBase = commit("Add control-panel browser test inputs");
+    git(root, "switch", "-qc", "respect-reduced-motion");
+    let mergeBase = oldBase;
+    if (scenario === "unrelated base") {
+      write(smoke, "export const deliveryCheck = 'preview';");
+      mergeBase = commit("Record the replaced default-branch tip in the PR history");
+    }
+    write(animation, "export const animationPreference = 'reduced';");
+    const head = commit("Respect reduced motion in the animation test");
+    const tree = git(root, "rev-parse", "HEAD^{tree}");
+    const merge = git(root, "commit-tree", tree, "-p", mergeBase, "-p", head, "-m", "Old test merge");
+    git(root, "switch", "-q", "main");
+    if (scenario === "conflict") write(animation, "export const animationPreference = 'full';");
+    else if (scenario === "deleted failure") git(root, "rm", "--", publish);
+    else write(smoke, "export const deliveryCheck = 'passed';");
+    const base = commit("Update default-branch control-panel checks");
+    git(root, "init", "-q", "--bare", published);
+    git(root, "push", remote, "refs/heads/main", `${scenario === "changed pull ref" ? oldBase : head}:refs/pull/627/head`, `${merge}:refs/pull/627/merge`);
+    use(fixture({ head, base, merge, mergeBase, tree, remote }), git, { workspace, published, remote, base, head, merge });
+  } finally { rmSync(root, { force: true, recursive: true }); }
+}
+
+describe("retry when GitHub caches a test merge from before main advanced", () => {
+  it("checks out the clean two-parent merge, reruns only failed files, and replaces the check on the unchanged head", () => {
+    withStaleMerge("clean", (state, git, { workspace, published, remote, base, head, merge }) => {
+      const retry = state.plan();
+      expect(retry.plan.matrix["control-panel"].include.flatMap(({ files }) => files).sort()).toEqual([animation, publish]);
+      expect(retry.receipt.merge).not.toBe(merge);
+      git(dirname(workspace), "clone", "-q", "--depth=1", "--branch", "main", remote, workspace);
+      checkoutRetry(state.env, retry.receipt, workspace, remote);
+      expect(git(workspace, "show", "-s", "--format=%P", "HEAD")).toBe(`${base} ${head}`);
+      expect(git(workspace, "rev-parse", "HEAD^{tree}")).toBe(retry.receipt.tree);
+      expect(readFileSync(join(workspace, animation), "utf8").trim()).toBe("export const animationPreference = 'reduced';");
+      expect(readFileSync(join(workspace, smoke), "utf8").trim()).toBe("export const deliveryCheck = 'passed';");
+      expect(finishRequired({ ...retry, needs: passed }, state.client).ok).toBe(true);
+      expect(state.writes).toMatchObject([{ name: "CI required", head_sha: head, conclusion: "success" }]);
+      expect(git(published, "show-ref").split("\n")).toEqual([
+        `${base} refs/heads/main`, `${head} refs/pull/627/head`, `${merge} refs/pull/627/merge`,
+      ]);
+    });
+  });
+
+  it.each([
+    ["conflict", "the current base and unchanged PR head conflict"],
+    ["deleted failure", "not an eligible test in the merge"],
+    ["changed pull ref", "the base or PR head changed during Git fetch"],
+    ["unrelated base", "the stale test merge base is not an ancestor of the current base"],
+  ])("fails closed before testing: %s", (scenario, reason) => {
+    withStaleMerge(scenario, (state) => {
+      expect(state.plan).toThrow(reason);
+      expect(state.writes).toEqual([]);
+    });
+  });
+
+  it("accepts refreshed GitHub metadata only when it names the tree the retry tested", () => {
+    withStaleMerge("clean", (state, git, { workspace, base, head }) => {
+      const root = dirname(workspace);
+      const retry = state.plan();
+      const observe = (merge: string) => {
+        state.pr.merge_commit_sha = merge;
+        state.responses.set(`commits/${merge}`, { sha: merge, parents: [{ sha: base }, { sha: head }],
+          commit: { tree: { sha: git(root, "rev-parse", `${merge}^{tree}`) } } });
+      };
+      const differentTree = git(root, "rev-parse", `${base}^{tree}`);
+      observe(git(root, "commit-tree", differentTree, "-p", base, "-p", head, "-m", "Test merge with different contents"));
+      expect(finishRequired({ ...retry, needs: passed }, state.client).problems[0]).toContain("tested PR snapshot is no longer current");
+      expect(state.writes).toEqual([]);
+      git(root, "merge", "--no-ff", "-qm", "Refreshed test merge", head);
+      observe(git(root, "rev-parse", "HEAD"));
+      expect(finishRequired({ ...retry, needs: passed }, state.client).ok).toBe(true);
+    });
   });
 });

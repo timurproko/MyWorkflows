@@ -166,13 +166,26 @@ outputs:
 # At the ci-plan step:
 with:
   retry-run: ${{ inputs.retry_run }}
+```
 
-# At the checkout step in every planned test job (keep any fetch-depth settings):
-with:
-  ref: ${{ needs.plan.outputs.checkout || github.sha }}
-  persist-credentials: false
+In every planned test job, use these checkout steps before setup or tests. Keep any ordinary fetch-depth settings.
+The local checkout path needs Git with `merge-tree --write-tree` and `contents: read` in the planner, test and aggregate jobs.
 
-# In the aggregate job (keep the complete needs list and normal ci-required inputs):
+```yaml
+- uses: actions/checkout@v7
+  if: ${{ !needs.plan.outputs.retry || !fromJSON(needs.plan.outputs.retry).staleBase }}
+  with:
+    ref: ${{ needs.plan.outputs.checkout || github.sha }}
+    persist-credentials: false
+- uses: timurproko/MyWorkflows/actions/ci-retry-checkout@main
+  if: ${{ needs.plan.outputs.retry && fromJSON(needs.plan.outputs.retry).staleBase }}
+  with:
+    retry: ${{ needs.plan.outputs.retry }}
+```
+
+In the aggregate job, keep the complete `needs` list and normal `ci-required` inputs:
+
+```yaml
 name: ${{ inputs.retry_run && 'PR CI retry' || 'CI required' }}
 if: always() && !cancelled()
 permissions: { actions: read, checks: write, contents: read, pull-requests: read }
@@ -186,15 +199,22 @@ code. Do not write default-branch caches or collect/publish footprints during re
 `workflow_dispatch` for full runs, add `!inputs.retry_run` to that condition. Keep any run concurrency logic from
 letting the retry cancel normal PR or default-branch CI.
 
-GitHub's test merge must have the current default tip and the unchanged PR head as its two parents. All selected
-jobs use the returned immutable checkout SHA; the aggregate rechecks the snapshot after they pass. Only the
-separate aggregate job has `checks: write`, and it never checks out or executes the PR. It uses the repository's
+The tested merge must have the current default tip and the unchanged PR head as its two parents. When GitHub's
+clean test merge still names an older ancestor of the default tip, the planner fetches the exact live base and PR
+head into an isolated repository and computes a clean merge with Git. The selected jobs' retry checkout action
+reproduces and verifies the planned commit and tree before checking them out. Update the caller with both checkout
+steps above to enable this path. An older caller still receives the exact synthetic checkout SHA, not the base or
+stale merge, so its ordinary checkout fails rather than testing the wrong tree. No synthetic commit is pushed.
+
+The aggregate rechecks the live inputs after the tests pass. It verifies the local merge independently if needed;
+if GitHub has refreshed by then, its current test merge must have the tree that was tested. Only the separate
+aggregate job has `checks: write`, and it never checks out or executes the PR. It uses the repository's
 Actions token to publish a **check run**, not a commit status, named `CI required` on the tested PR head from the
 same GitHub Actions app as the original required check. The dispatch's own job is named `PR CI retry` so it
 cannot change the default branch's `CI required` result. No check configuration or branch ref changes are needed.
-A moving head or base, an unknown merge or a conflict leaves the failed required check in place. If GitHub is still
-computing a clean merge, dispatch again once it is ready. This does not replace the separate Delivery check or the
-normal test run after conflict resolution changes the head.
+A moving head or base, an unknown merge, missing Git evidence or a conflict leaves the failed required check in
+place. If GitHub is still computing mergeability, dispatch again once it reports a clean merge. This does not
+replace the separate Delivery check or the normal test run after conflict resolution changes the head.
 
 ## Footprints and failed tests
 
