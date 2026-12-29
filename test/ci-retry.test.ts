@@ -99,10 +99,8 @@ function fixture({ head: headCommit = head, base: baseCommit = base, merge: merg
   const client = retryClient(env, (args) => {
     const path = args[1].slice(`repos/${repo}/`.length);
     if (args.length !== 2 || args[0] !== "api" || !responses.has(path)) throw new Error(`Unexpected API request: ${args.join(" ")}`);
-    if (path !== gateLog) return JSON.stringify(responses.get(path));
-    const log = String(responses.get(path));
-    if (log.includes("\x1b")) throw new Error("gh: the response contains terminal escape sequences");
-    return log;
+    if (path === gateLog) throw new Error("Job logs must not use gh api");
+    return JSON.stringify(responses.get(path));
   }, remote ? (target, use) => withRetryMerge(env, target, use, remote) : undefined, logRequest);
   client.loadArtifact = (run, name, file) => run === runId ? artifacts.get(`${name}/${file}`) ?? null : null;
   return { client, env, branch, pr, commit, jobs, artifacts, reports, responses, logRequest, listing, run, current,
@@ -130,19 +128,19 @@ function hideArtifacts(state: ReturnType<typeof fixture>) {
 
 // Source: the disposable native rerun lost both artifacts after attempt two started, though both were present before it.
 describe("first-attempt evidence after GitHub stops serving artifacts", () => {
-  it("recovers the original plan and the two failed groups from the failed native gate log", () => {
+  it("recovers the original plan and the two failed groups from the failed native gate log", async () => {
     const state = fixture();
     const evidence = checkpoint(state);
     expect(evidence).not.toBeNull();
     state.responses.set(gateLog, gateLines([...retryEvidenceLines(evidence), "CI required failed:"]));
     hideArtifacts(state);
-    const { plan, receipt } = state.plan();
+    const { plan, receipt } = await state.plan();
     expect(plan.jobs["control-panel"].files).toEqual([animation, publish]);
     expect(plan.matrix["control-panel"].include.map(({ group }) => group)).toEqual([4, 5]);
     expect(receipt.gateId).toBe(gateId);
   });
 
-  it("recovers a report that disappeared between its listing and download", () => {
+  it("recovers a report that disappeared between its listing and download", async () => {
     const state = fixture();
     const evidence = checkpoint(state);
     state.responses.set(gateLog, gateLines(retryEvidenceLines(evidence)));
@@ -153,10 +151,10 @@ describe("first-attempt evidence after GitHub stops serving artifacts", () => {
       state.responses.set(`actions/runs/${runId}/artifacts?name=${artifact}&per_page=2`, { total_count: 0, artifacts: [] });
       return null;
     };
-    expect(state.plan().plan.matrix["control-panel"].include[1].files).toEqual([publish]);
+    expect((await state.plan()).plan.matrix["control-panel"].include[1].files).toEqual([publish]);
   });
 
-  it("refuses a checkpoint from a different run, a different attempt, or a duplicate log payload", () => {
+  it("refuses a checkpoint from a different run, a different attempt, or a duplicate log payload", async () => {
     const state = fixture();
     const evidence = checkpoint(state);
     const valid = retryEvidenceLines(evidence);
@@ -164,11 +162,11 @@ describe("first-attempt evidence after GitHub stops serving artifacts", () => {
     for (const lines of [retryEvidenceLines({ ...evidence, runId: runId + 1 }),
       retryEvidenceLines({ ...evidence, attempt: 2 }), [...valid, ...valid]]) {
       state.responses.set(gateLog, gateLines(lines));
-      expect(state.plan).toThrow("the source has no compatible completed PR plan");
+      await expect(state.plan()).rejects.toThrow("the source has no compatible completed PR plan");
     }
   });
 
-  it("does not mistake multiline plan diagnostics for the gate's evidence records", () => {
+  it("does not mistake multiline plan diagnostics for the gate's evidence records", async () => {
     const state = fixture();
     const job = `control-panel\n${retryEvidenceLines(checkpoint(state)).join("\n")}`;
     const program = fileURLToPath(new URL("../scripts/ci-required.mjs", import.meta.url));
@@ -180,10 +178,10 @@ describe("first-attempt evidence after GitHub stops serving artifacts", () => {
     expect(result.stdout).toContain("CI required failed:");
     hideArtifacts(state);
     state.responses.set(gateLog, gateLines(result.stdout.split("\n")));
-    expect(state.plan).toThrow("the source has no compatible completed PR plan");
+    await expect(state.plan()).rejects.toThrow("the source has no compatible completed PR plan");
   });
 
-  it("refuses files outside the original plan even when the native gate preserved the report", () => {
+  it("refuses files outside the original plan even when the native gate preserved the report", async () => {
     const state = fixture();
     const artifact = "failed-tests-control-panel-5/failed-tests.json";
     state.artifacts.set(artifact, { version: 1, job: "control-panel", group: "5", files: ["packages/control-panel/test/native-retry-validation.test.ts"] });
@@ -192,7 +190,7 @@ describe("first-attempt evidence after GitHub stops serving artifacts", () => {
     const evidence = checkpoint(state);
     hideArtifacts(state);
     state.responses.set(gateLog, gateLines(retryEvidenceLines(evidence)));
-    expect(state.plan).toThrow("a reported file from control-panel group 5 is not an eligible test in the merge");
+    await expect(state.plan()).rejects.toThrow("a reported file from control-panel group 5 is not an eligible test in the merge");
   });
 });
 
@@ -225,7 +223,7 @@ describe("retained evidence in a GitHub Actions log with terminal escapes", () =
     const records = retryEvidenceLines(checkpoint(state));
     hideArtifacts(state);
     state.responses.set(gateLog, gateLines(records.map((line) => `${line}\x1b[0m`)));
-    await expect(async () => state.plan()).rejects.toThrow("the source has no compatible completed PR plan");
+    await expect(state.plan()).rejects.toThrow("the source has no compatible completed PR plan");
   });
 
   it("reports a failed log download without copying its body or signed URL into the error", async () => {
@@ -233,54 +231,54 @@ describe("retained evidence in a GitHub Actions log with terminal escapes", () =
     hideArtifacts(state);
     state.logRequest.mockImplementationOnce(async () => new Response(null, { status: 302, headers: { location: downloadUrl } }))
       .mockImplementationOnce(async () => new Response("\x1b[31mExpired download\x1b[0m", { status: 403 }));
-    await expect(async () => state.plan()).rejects.toThrow(/^PR CI retry refused: cannot read the first-attempt required job log \(HTTP 403\)$/);
+    await expect(state.plan()).rejects.toThrow(/^PR CI retry refused: cannot read the first-attempt required job log \(HTTP 403\)$/);
   });
 });
 
+// Source: the approved retry plan requires GitHub's active native attempt and immutable first-attempt evidence.
 describe("native retry source freshness", () => {
-  // Source: the approved retry plan requires GitHub's active native attempt and immutable first-attempt evidence. () => {
-  it("plans a retry when only the direct run record identifies the active attempt", () => {
+  it("plans a retry when only the direct run record identifies the active attempt", async () => {
     const state = fixture();
     delete state.listing.workflow_runs[0].run_attempt;
-    expect(state.plan().plan.mode).toBe("retry");
+    expect((await state.plan()).plan.mode).toBe("retry");
   });
 
-  it("refuses a second attempt when the first one was not a completed failure", () => {
+  it("refuses a second attempt when the first one was not a completed failure", async () => {
     const state = fixture();
     state.run.conclusion = "success";
-    expect(state.plan).toThrow("the source must be a completed, failed first attempt");
+    await expect(state.plan()).rejects.toThrow("the source must be a completed, failed first attempt");
   });
 
-  it("refuses the old default-branch dispatch and later attempts", () => {
+  it("refuses the old default-branch dispatch and later attempts", async () => {
     const state = fixture();
     state.env.GITHUB_EVENT_NAME = "workflow_dispatch";
-    expect(state.plan).toThrow("re-run all jobs of the failed pull_request workflow once");
+    await expect(state.plan()).rejects.toThrow("re-run all jobs of the failed pull_request workflow once");
     state.env.GITHUB_EVENT_NAME = "pull_request";
     state.env.GITHUB_RUN_ATTEMPT = "3";
-    expect(state.plan).toThrow("re-run all jobs of the failed pull_request workflow once");
+    await expect(state.plan()).rejects.toThrow("re-run all jobs of the failed pull_request workflow once");
   });
 
-  it("refuses when the listing does not identify a latest run", () => {
+  it("refuses when the listing does not identify a latest run", async () => {
     const state = fixture();
     state.listing.workflow_runs = [];
-    expect(state.plan).toThrow("GitHub did not identify the latest pull_request run");
+    await expect(state.plan()).rejects.toThrow("GitHub did not identify the latest pull_request run");
   });
 
-  it("refuses a different latest run even before it completes", () => {
+  it("refuses a different latest run even before it completes", async () => {
     const state = fixture();
     Object.assign(state.listing.workflow_runs[0], { id: 52553867948, status: "queued", conclusion: null });
-    expect(state.plan).toThrow("a newer run replaced the source run");
+    await expect(state.plan()).rejects.toThrow("a newer run replaced the source run");
   });
 
-  it("refuses a newer attempt already visible in the listing", () => {
+  it("refuses a newer attempt already visible in the listing", async () => {
     const state = fixture();
     state.listing.workflow_runs[0].run_attempt = 3;
-    expect(state.plan).toThrow("the latest listed run does not match the native retry attempt");
+    await expect(state.plan()).rejects.toThrow("the latest listed run does not match the native retry attempt");
   });
 
-  it("fails the gate if the direct run advances despite the unchanged latest-run listing", () => {
+  it("fails the gate if the direct run advances despite the unchanged latest-run listing", async () => {
     const state = fixture();
-    const retry = state.plan();
+    const retry = await state.plan();
     delete state.listing.workflow_runs[0].run_attempt;
     state.current.run_attempt = 3;
     const verdict = finishRequired({ ...retry, needs: passed }, state.client);
@@ -290,9 +288,9 @@ describe("native retry source freshness", () => {
 });
 
 describe("retry on the current PR test merge", () => {
-  it("selects just the reported failures, not smoke or the previous successful jobs, and pins the checkout", () => {
+  it("selects just the reported failures, not smoke or the previous successful jobs, and pins the checkout", async () => {
     const state = fixture();
-    const { plan, receipt } = state.plan();
+    const { plan, receipt } = await state.plan();
     expect(plan.mode).toBe("retry");
     expect(plan.matrix).toEqual({ "control-panel": { include: [
       { job: "control-panel", group: 4, groups: 8, name: "Control-panel tests 4/8", files: [animation] },
@@ -302,46 +300,46 @@ describe("retry on the current PR test merge", () => {
     expect(receipt).toMatchObject({ head, base, merge, runId, suiteId, gateId });
   });
 
-  it("refuses a known conflict or a cached merge for any other PR head", () => {
+  it("refuses a known conflict or a cached merge for any other PR head", async () => {
     const state = fixture();
     state.pr.mergeable = false;
-    expect(state.plan).toThrow("has not confirmed a clean merge");
+    await expect(state.plan()).rejects.toThrow("has not confirmed a clean merge");
     state.pr.mergeable = true;
     state.commit.parents[1].sha = priorBase;
-    expect(state.plan).toThrow("does not identify a base and the unchanged PR head as its two parents");
+    await expect(state.plan()).rejects.toThrow("does not identify a base and the unchanged PR head as its two parents");
   });
 
-  it("refuses an unavailable report or a report naming a file missing from the test merge", () => {
+  it("refuses an unavailable report or a report naming a file missing from the test merge", async () => {
     const state = fixture();
     const key = "failed-tests-control-panel-5/failed-tests.json";
     const report = state.artifacts.get(key);
     state.artifacts.delete(key);
-    expect(state.plan).toThrow("missing or invalid report for control-panel group 5");
+    await expect(state.plan()).rejects.toThrow("missing or invalid report for control-panel group 5");
     state.artifacts.set(key, report);
     state.responses.set(`git/trees/${tree}?recursive=1`, { truncated: false, tree: [{ mode: "100644", path: animation }] });
-    expect(state.plan).toThrow("not an eligible test in the merge");
+    await expect(state.plan()).rejects.toThrow("not an eligible test in the merge");
   });
 
-  it("refuses a first-attempt report replaced during the native retry", () => {
+  it("refuses a first-attempt report replaced during the native retry", async () => {
     const state = fixture();
     state.responses.set(gateLog, gateLines(retryEvidenceLines(checkpoint(state))));
     state.reports.get("failed-tests-control-panel-4")!.created_at = "2026-12-29T13:45:00Z";
-    expect(state.plan).toThrow("missing or invalid report for control-panel group 4");
+    await expect(state.plan()).rejects.toThrow("missing or invalid report for control-panel group 4");
   });
 
-  it("does not substitute a test retry for a setup failure or an unrelated failed check", () => {
+  it("does not substitute a test retry for a setup failure or an unrelated failed check", async () => {
     const state = fixture();
     const steps = state.jobs.find(({ name }) => name === "Control-panel tests 4/8")!.steps!;
     steps[0].conclusion = "failure";
-    expect(state.plan).toThrow("did not fail solely in a configured test step");
+    await expect(state.plan()).rejects.toThrow("did not fail solely in a configured test step");
     steps[0].conclusion = "success";
     state.jobs[1].conclusion = "failure";
-    expect(state.plan).toThrow("Node tests did not fail solely in a configured test step");
+    await expect(state.plan()).rejects.toThrow("Node tests did not fail solely in a configured test step");
   });
 
-  it("lets the native gate pass with read-only credentials only after the planned jobs succeed", () => {
+  it("lets the native gate pass with read-only credentials only after the planned jobs succeed", async () => {
     const state = fixture();
-    const retry = state.plan();
+    const retry = await state.plan();
     expect(finishRequired({ ...retry, needs: { ...passed, "control-panel": { result: "failure" } } }, state.client)).toEqual({
       ok: false, problems: ["control-panel: planned to run, result failure"],
     });
@@ -350,9 +348,9 @@ describe("retry on the current PR test merge", () => {
     });
   });
 
-  it("fails the gate after the live base or head moves", () => {
+  it("fails the gate after the live base or head moves", async () => {
     const state = fixture();
-    const retry = state.plan();
+    const retry = await state.plan();
     state.branch.commit.sha = priorBase;
     expect(finishRequired({ ...retry, needs: passed }, state.client)).toEqual({ ok: false,
       problems: ["PR CI retry refused: the tested PR snapshot is no longer current"],
@@ -365,8 +363,8 @@ describe("retry on the current PR test merge", () => {
   });
 });
 
-function withStaleMerge(scenario: string, use: (state: ReturnType<typeof fixture>, git: (repo: string, ...args: string[]) => string,
-  refs: { workspace: string; published: string; remote: string; base: string; head: string; merge: string }) => void) {
+async function withStaleMerge(scenario: string, use: (state: ReturnType<typeof fixture>, git: (repo: string, ...args: string[]) => string,
+  refs: { workspace: string; published: string; remote: string; base: string; head: string; merge: string }) => Promise<void>) {
   const root = mkdtempSync(join(tmpdir(), "ci-stale-retry-test-"));
   const published = join(root, "published.git");
   const workspace = join(root, "worker");
@@ -412,16 +410,16 @@ function withStaleMerge(scenario: string, use: (state: ReturnType<typeof fixture
     const base = commit("Update default-branch control-panel checks");
     git(root, "init", "-q", "--bare", published);
     git(root, "push", remote, "refs/heads/main", `${scenario === "changed pull ref" ? oldBase : head}:refs/pull/627/head`, `${merge}:refs/pull/627/merge`);
-    use(fixture({ head, base, merge, mergeBase, tree, remote }), git, { workspace, published, remote, base, head, merge });
+    await use(fixture({ head, base, merge, mergeBase, tree, remote }), git, { workspace, published, remote, base, head, merge });
   } finally { rmSync(root, { force: true, recursive: true }); }
 }
 
 describe("retry when GitHub caches a test merge from before main advanced", () => {
-  it("accepts a cached PR base only by verifying a checkout of the live base and unchanged head", () => {
-    withStaleMerge("clean", (state, git, { workspace, published, remote, base, head, merge }) => {
+  it("accepts a cached PR base only by verifying a checkout of the live base and unchanged head", async () => {
+    await withStaleMerge("clean", async (state, git, { workspace, published, remote, base, head, merge }) => {
       // PR #639 reported the same stale base in the PR and in the test merge's first parent.
       state.pr.base.sha = state.commit.parents[0].sha;
-      const retry = state.plan();
+      const retry = await state.plan();
       expect(retry.receipt.merge).not.toBe(merge);
       git(dirname(workspace), "clone", "-q", "--depth=1", "--branch", "main", remote, workspace);
       git(workspace, "fetch", "-q", "--depth=1", "origin", "refs/pull/627/merge");
@@ -443,16 +441,16 @@ describe("retry when GitHub caches a test merge from before main advanced", () =
     ["deleted failure", "not an eligible test in the merge"],
     ["changed pull ref", "the base or PR head changed during Git fetch"],
     ["unrelated base", "the stale test merge base is not an ancestor of the current base"],
-  ])("fails closed before testing: %s", (scenario, reason) => {
-    withStaleMerge(scenario, (state) => {
-      expect(state.plan).toThrow(reason);
+  ])("fails closed before testing: %s", async (scenario, reason) => {
+    await withStaleMerge(scenario, async (state) => {
+      await expect(state.plan()).rejects.toThrow(reason);
     });
   });
 
-  it("accepts refreshed GitHub metadata only when it names the tree the retry tested", () => {
-    withStaleMerge("clean", (state, git, { workspace, base, head }) => {
+  it("accepts refreshed GitHub metadata only when it names the tree the retry tested", async () => {
+    await withStaleMerge("clean", async (state, git, { workspace, base, head }) => {
       const root = dirname(workspace);
-      const retry = state.plan();
+      const retry = await state.plan();
       const observe = (merge: string) => {
         state.pr.merge_commit_sha = merge;
         state.responses.set(`commits/${merge}`, { sha: merge, parents: [{ sha: base }, { sha: head }],

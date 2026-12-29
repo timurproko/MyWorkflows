@@ -159,8 +159,10 @@ and its failed first attempt. Only artifacts from before the retry began are eli
 On an eligible PR's failed first attempt, `ci-required` also copies the plan and available failed-file reports
 from that run's artifacts to its native job log before returning failure. If GitHub no longer serves an artifact
 on attempt two, the planner reads that exact first-attempt job's log, after verifying the GitHub Actions check and
-job IDs for the run, suite and head. A conflicting artifact is not treated as missing. Recovered plans and reports
-must pass the same checks as artifacts. Missing or incomplete evidence in both places still blocks the retry.
+job IDs for the run, suite and head. Terminal escapes elsewhere in that log do not stop the download. The planner
+neither prints the log nor strips escapes to make evidence records parse. A conflicting artifact is not treated as
+missing. Recovered plans and reports must pass the same checks as artifacts. Missing or incomplete evidence in
+both places still blocks the retry.
 The aggregate job must not run pull-request code or print pull-request test output; it is the evidence publisher.
 
 Use the existing planner workflow and normal pull request triggers. In `jobs.plan`, expose two outputs alongside
