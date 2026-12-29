@@ -18,6 +18,19 @@ export function retryClient(env, gh = (args, input) => execFileSync("gh", args, 
   return { env, repo, read, write };
 }
 
+function verifyLatestSource(read, run, head) {
+  const latest = read(`actions/workflows/${run.workflow_id}/runs?event=pull_request&head_sha=${head}&per_page=1`).workflow_runs?.[0];
+  need(id(latest?.id), "GitHub did not identify the latest pull_request run for this workflow and head");
+  need(latest.id === run.id, "a newer run replaced the source run");
+  need(latest.run_attempt === undefined || latest.run_attempt === run.run_attempt,
+    "the latest listed run does not match the source attempt");
+  // The list establishes order, but can omit the attempt or lag behind the current run's state.
+  const current = read(`actions/runs/${run.id}`);
+  need(current.id === run.id && current.workflow_id === run.workflow_id && current.event === "pull_request" && current.head_sha === head
+    && current.status === "completed" && current.conclusion === "failure" && current.run_attempt === run.run_attempt,
+  "the latest source run no longer confirms a completed, failed first attempt on this head");
+}
+
 function snapshot({ env, repo, read }, requestedRun) {
   need(env.GITHUB_EVENT_NAME === "workflow_dispatch" && id(requestedRun) && id(env.GITHUB_RUN_ID), "supply a failed PR run ID in a manual dispatch from the default branch");
   const run = read(`actions/runs/${requestedRun}`);
@@ -34,9 +47,7 @@ function snapshot({ env, repo, read }, requestedRun) {
     && env.GITHUB_REF === `refs/heads/${branch}`, "dispatch from the default branch for an open, ready, same-repository PR targeting it");
   const head = pr.head.sha;
   need(sha(head) && head === run.head_sha, "the failed run is not for the current PR head");
-  const latest = read(`actions/workflows/${run.workflow_id}/runs?event=pull_request&head_sha=${head}&per_page=1`).workflow_runs?.[0];
-  need(latest?.id === run.id && latest.status === "completed" && latest.conclusion === "failure" && latest.run_attempt === run.run_attempt,
-    "a newer run or attempt replaced the source run");
+  verifyLatestSource(read, run, head);
   const base = read(`branches/${encodeURIComponent(branch)}`).commit?.sha;
   need(sha(base) && base === env.GITHUB_SHA && base === pr.base.sha, "the default branch moved or GitHub has not refreshed the PR; dispatch again");
   need(pr.mergeable === true && sha(pr.merge_commit_sha), "GitHub has not confirmed a clean merge; wait for mergeability or resolve the conflict");

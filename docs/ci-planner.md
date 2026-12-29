@@ -148,6 +148,11 @@ default branch. The original plan, all job conclusions and the failed groups' re
 a non-test failure, a missing or empty report, or a reported file that is no longer an eligible test in the merge
 refuses the retry. There is no fallback to whole shards, smoke, reach or nightly tests.
 
+The planner and the publishing gate both require the workflow's latest listed PR run for that exact head to be
+the source. Both verify a completed, failed first attempt with a fresh read of that run, rather than relying
+on status or optional attempt metadata in the list. An empty list, a different latest run, or evidence of a
+different attempt leaves the retry blocked.
+
 Add the following wiring to the normal planner workflow; keep the existing schedules, PR triggers and test steps:
 
 ```yaml
