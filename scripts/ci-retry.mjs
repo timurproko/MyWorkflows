@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { buildMatrix, matchesAny, normalizeConfig } from "./ci-plan-core.mjs";
+import { matchesAny, normalizeConfig } from "./ci-plan-core.mjs";
 import { retryNeed as need, retrySha as sha, withRetryMerge } from "./ci-retry-merge.mjs";
 
 const gate = "CI required";
@@ -8,47 +8,47 @@ const sameRepo = (a, b) => typeof a === "string" && a.toLowerCase() === b.toLowe
 const safeFile = (file) => typeof file === "string" && /^[\w][\w./-]*$/.test(file)
   && file.split("/").every((part) => part && part !== "." && part !== "..");
 
-export function retryClient(env, gh = (args, input) => execFileSync("gh", args, {
-  encoding: "utf8", maxBuffer: 32 << 20, input, stdio: ["pipe", "pipe", "pipe"],
+export function retryClient(env, gh = (args) => execFileSync("gh", args, {
+  encoding: "utf8", maxBuffer: 32 << 20, stdio: ["ignore", "pipe", "pipe"],
 }), mergeRetry = (target, use) => withRetryMerge(env, target, use)) {
   const repo = env.GITHUB_REPOSITORY;
   const read = (path) => JSON.parse(gh(["api", `repos/${repo}/${path}`]));
-  const write = (path, data) => JSON.parse(gh(["api", `repos/${repo}/${path}`, "--method", "POST", "--input", "-"], JSON.stringify(data)));
-  return { env, repo, read, write, mergeRetry };
+  return { env, repo, read, mergeRetry };
 }
 
-function verifyLatestSource(read, run, head) {
+function verifyLatestAttempt(read, run, head) {
   const latest = read(`actions/workflows/${run.workflow_id}/runs?event=pull_request&head_sha=${head}&per_page=1`).workflow_runs?.[0];
   need(id(latest?.id), "GitHub did not identify the latest pull_request run for this workflow and head");
   need(latest.id === run.id, "a newer run replaced the source run");
-  need(latest.run_attempt === undefined || latest.run_attempt === run.run_attempt,
-    "the latest listed run does not match the source attempt");
-  // The list establishes order, but can omit the attempt or lag behind the current run's state.
+  need(latest.run_attempt === undefined || latest.run_attempt === 2, "the latest listed run does not match the native retry attempt");
+  // The list establishes order; the direct record establishes the active attempt.
   const current = read(`actions/runs/${run.id}`);
-  need(current.id === run.id && current.workflow_id === run.workflow_id && current.event === "pull_request" && current.head_sha === head
-    && current.status === "completed" && current.conclusion === "failure" && current.run_attempt === run.run_attempt,
-  "the latest source run no longer confirms a completed, failed first attempt on this head");
+  need(current.id === run.id && current.workflow_id === run.workflow_id && current.check_suite_id === run.check_suite_id
+    && current.event === "pull_request" && current.head_sha === head && current.run_attempt === 2 && current.status === "in_progress",
+  "the latest run no longer confirms an active native retry on this head");
+  return current;
 }
 
-function snapshot({ env, repo, read }, requestedRun) {
-  need(env.GITHUB_EVENT_NAME === "workflow_dispatch" && id(requestedRun) && id(env.GITHUB_RUN_ID), "supply a failed PR run ID in a manual dispatch from the default branch");
-  const run = read(`actions/runs/${requestedRun}`);
-  const dispatch = read(`actions/runs/${env.GITHUB_RUN_ID}`);
-  need(String(run.id) === String(requestedRun) && id(run.workflow_id) && run.workflow_id === dispatch.workflow_id && run.event === "pull_request"
+function snapshot({ env, repo, read }) {
+  need(env.GITHUB_EVENT_NAME === "pull_request" && env.GITHUB_RUN_ATTEMPT === "2" && id(env.GITHUB_RUN_ID),
+    "re-run all jobs of the failed pull_request workflow once");
+  const run = read(`actions/runs/${env.GITHUB_RUN_ID}/attempts/1`);
+  need(String(run.id) === env.GITHUB_RUN_ID && id(run.workflow_id) && id(run.check_suite_id) && run.event === "pull_request"
     && run.status === "completed" && run.conclusion === "failure" && run.run_attempt === 1,
-  "the source must be a completed, failed first-attempt pull_request run of this workflow");
+  "the source must be a completed, failed first attempt of this pull_request run");
   need(run.pull_requests?.length === 1 && id(run.pull_requests[0].number), "the source does not identify exactly one pull request");
   const number = run.pull_requests[0].number;
   const pr = read(`pulls/${number}`);
   const branch = pr.base?.repo?.default_branch;
   need(pr.number === number && pr.state === "open" && pr.draft === false && branch && pr.base?.ref === branch
     && sameRepo(pr.base.repo.full_name, repo) && sameRepo(pr.head?.repo?.full_name, repo)
-    && env.GITHUB_REF === `refs/heads/${branch}`, "dispatch from the default branch for an open, ready, same-repository PR targeting it");
+    && env.GITHUB_REF === `refs/pull/${number}/merge`, "rerun an open, ready, same-repository PR targeting its default branch");
   const head = pr.head.sha;
   need(sha(head) && head === run.head_sha, "the failed run is not for the current PR head");
-  verifyLatestSource(read, run, head);
+  const current = verifyLatestAttempt(read, run, head);
+  // The PR base field and the rerun's event SHA may both predate the live default tip.
   const base = read(`branches/${encodeURIComponent(branch)}`).commit?.sha;
-  need(sha(base) && base === env.GITHUB_SHA && base === pr.base.sha, "the default branch moved or GitHub has not refreshed the PR; dispatch again");
+  need(sha(base), "GitHub did not identify the live default-branch tip");
   need(pr.mergeable === true && sha(pr.merge_commit_sha), "GitHub has not confirmed a clean merge; wait for mergeability or resolve the conflict");
   const merge = pr.merge_commit_sha;
   const commit = read(`commits/${merge}`);
@@ -57,7 +57,8 @@ function snapshot({ env, repo, read }, requestedRun) {
     "the GitHub test merge does not identify a base and the unchanged PR head as its two parents");
   const tree = commit.commit?.tree?.sha;
   need(sha(tree), "GitHub did not identify the test merge tree");
-  return { number, runId: run.id, branch, base, head, merge, tree, ...(mergeBase !== base ? { staleBase: mergeBase } : {}) };
+  return { number, runId: run.id, suiteId: run.check_suite_id, startedAt: current.run_started_at,
+    branch, base, head, merge, tree, ...(mergeBase !== base ? { staleBase: mergeBase } : {}) };
 }
 
 function resolveMerge(client, target, inventory = false) {
@@ -101,7 +102,7 @@ function sourceJobs(config, original, { total_count, jobs }) {
       need(entry.conclusion === "failure" && job.tests && !job.nightlyOnly && job.retryStep
         && failedSteps?.length === 1 && failedSteps[0].name === job.retryStep && failedSteps[0].conclusion === "failure",
       `${entry.name} did not fail solely in a configured test step`);
-      failures.push({ key, job, group: groups[i][0], prior });
+      failures.push({ key, job, group: groups[i][0], groups: count, name: entry.name, prior });
     }
   }
   need(jobs.every((job) => assigned.has(job) || ["success", "skipped"].includes(job.conclusion)), "an unrelated source job did not pass");
@@ -111,23 +112,46 @@ function sourceJobs(config, original, { total_count, jobs }) {
 
 function sourceCheck({ read }, receipt) {
   const check = read(`check-runs/${receipt.gateId}`);
-  need(check.head_sha === receipt.head && check.name === gate && check.status === "completed" && check.conclusion === "failure"
-    && check.app?.slug === "github-actions" && id(check.app.id), `no failed GitHub Actions ${gate} check exists on this head`);
-  return check;
+  need(check.id === receipt.gateId && check.check_suite?.id === receipt.suiteId && check.head_sha === receipt.head
+    && check.name === gate && check.status === "completed" && check.conclusion === "failure" && check.app?.slug === "github-actions"
+    && id(check.app.id), `no failed GitHub Actions ${gate} check exists in the source suite on this head`);
+  const job = read(`actions/jobs/${receipt.gateId}`);
+  need(job.id === check.id && job.run_id === receipt.runId && job.run_attempt === 1 && job.head_sha === receipt.head
+    && job.name === gate && job.status === "completed" && job.conclusion === "failure", `the failed ${gate} check is not a native first-attempt job`);
 }
 
-export function prepareRetry(client, requestedRun, raw, loadArtifact) {
-  const observed = snapshot(client, requestedRun);
-  const config = normalizeConfig(raw);
-  const original = loadArtifact(observed.runId, "ci-plan", "ci-plan.json");
-  const { failures, gateId } = sourceJobs(config, original, client.read(`actions/runs/${observed.runId}/jobs?per_page=100`));
+function firstAttemptArtifact({ read }, target, name, file, download) {
+  const path = `actions/runs/${target.runId}/artifacts?name=${encodeURIComponent(name)}&per_page=2`;
+  const first = () => {
+    const listed = read(path);
+    const artifact = listed.artifacts?.[0];
+    if (listed.total_count === 1 && listed.artifacts?.length === 1 && artifact?.name === name && id(artifact.id)
+      && artifact.expired === false && Date.parse(artifact.created_at) < Date.parse(target.startedAt)) return artifact.id;
+    return null;
+  };
+  const before = first();
+  if (before === null) return null;
+  const document = download(target.runId, name, file);
+  // The download is by name; a replacement or duplicate during that read must not change its provenance.
+  return first() === before ? document : null;
+}
+
+export function prepareRetry(client, loadConfig, loadArtifact) {
+  const observed = snapshot(client);
+  const config = normalizeConfig(loadConfig(observed.base));
+  const artifact = (name, file) => firstAttemptArtifact(client, observed, name, file, loadArtifact);
+  const original = artifact("ci-plan", "ci-plan.json");
+  const { failures, gateId } = sourceJobs(config, original, client.read(`actions/runs/${observed.runId}/attempts/1/jobs?per_page=100`));
+  need(failures.length <= config.maxTestJobs.pull_request, "the original failed groups exceed the current PR retry job budget");
   sourceCheck(client, { ...observed, gateId });
   const { target, files } = resolveMerge(client, observed, true);
-  const receipt = { ...target, gateId };
+  const { startedAt, ...tested } = target;
+  const receipt = { ...tested, gateId };
   const tracked = new Set(files);
   const selected = {};
-  for (const { key, job, group, prior } of failures) {
-    const report = loadArtifact(target.runId, `failed-tests-${key}-${group}`, "failed-tests.json");
+  const matrix = {};
+  for (const { key, job, group, groups, name, prior } of failures) {
+    const report = artifact(`failed-tests-${key}-${group}`, "failed-tests.json");
     need(report?.version === 1 && report.job === key && String(report.group) === String(group) && Array.isArray(report.files) && report.files.length > 0,
       `missing or invalid report for ${key} group ${group}`);
     for (const file of report.files) {
@@ -135,6 +159,8 @@ export function prepareRetry(client, requestedRun, raw, loadArtifact) {
         && matchesAny(file, job.tests) && !matchesAny(file, job.ignore), `a reported file from ${key} group ${group} is not an eligible test in the merge`);
       (selected[key] ??= new Set()).add(file);
     }
+    // The failed shard keeps its native check name, so it can be replaced by the retry attempt.
+    (matrix[key] ??= { include: [] }).include.push({ job: key, group, groups, name, files: [...new Set(report.files)].sort() });
   }
   const origin = target.staleBase ? `locally verified merge (GitHub still names base ${target.staleBase})` : "GitHub test merge";
   const reason = `failed files from run ${target.runId}; PR #${target.number} head ${target.head}, base ${target.base}, ${origin} ${target.merge}`;
@@ -142,38 +168,24 @@ export function prepareRetry(client, requestedRun, raw, loadArtifact) {
   const jobs = Object.fromEntries(Object.keys(config.jobs).map((key) => [key, lists[key]
     ? { state: "run", reason: "reported failed files only", full: false, files: lists[key] }
     : { state: "skip", reason: "no reported failures", full: false, files: [] }]));
-  const matrix = buildMatrix(config, jobs, lists, config.maxTestJobs.pull_request);
   return { plan: { mode: "retry", reason, jobs, matrix }, receipt };
 }
 
-export function publishRetry(client, receipt) {
-  const observed = snapshot(client, receipt?.runId);
-  const identity = ["number", "runId", "branch", "base", "head"];
-  const sameInputs = (target) => identity.every((key) => target[key] === receipt[key]);
+export function verifyRetry(client, receipt) {
+  const observed = snapshot(client);
+  const identity = ["number", "runId", "suiteId", "branch", "base", "head"];
+  const sameInputs = (target) => identity.every((key) => target[key] === receipt?.[key]);
   need(sameInputs(observed) && id(receipt.gateId) && sha(receipt.merge) && sha(receipt.tree), "the tested PR snapshot is no longer current");
-  const { target: current } = resolveMerge(client, observed);
   const sameTest = (target) => target.tree === receipt.tree && (target.merge === receipt.merge
     || (sha(receipt.staleBase) && !target.staleBase));
+  const { target: current } = resolveMerge(client, observed);
   need(sameTest(current), "the tested PR snapshot is no longer current");
-  const check = sourceCheck(client, receipt);
+  sourceCheck(client, receipt);
   if (observed.staleBase) {
     // The local fetch and merge may take time. If GitHub refreshed meanwhile, accept only the same tree.
-    const latest = snapshot(client, receipt.runId);
+    const latest = snapshot(client);
     need(sameInputs(latest) && (latest.staleBase ? latest.merge === observed.merge && latest.staleBase === observed.staleBase : sameTest(latest)),
       "the tested PR snapshot is no longer current");
   }
-  const published = client.write("check-runs", {
-    name: gate,
-    head_sha: current.head,
-    status: "completed",
-    conclusion: "success",
-    details_url: `${client.env.GITHUB_SERVER_URL}/${client.repo}/actions/runs/${client.env.GITHUB_RUN_ID}`,
-    output: {
-      title: "Failed-test retry passed",
-      summary: `PR #${current.number}: failed files from run ${current.runId} passed on ${receipt.staleBase ? "locally verified" : "test"} merge ${receipt.merge} (base ${current.base}, unchanged head ${current.head}).`,
-    },
-  });
-  need(published.head_sha === current.head && published.name === gate && published.app?.id === check.app.id && published.conclusion === "success",
-    "GitHub did not return a successful check on the tested head from the original check app");
-  return published;
+  return `PR #${current.number}: failed files from the first attempt of run ${current.runId} passed on merge ${receipt.merge} (base ${current.base}, unchanged head ${current.head}).`;
 }

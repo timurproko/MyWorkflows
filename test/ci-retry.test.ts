@@ -22,7 +22,7 @@ const smoke = "packages/control-panel/test/delivery-gates.test.ts";
 const testStep = "Run the group's control-panel test files";
 const runId = 52498836165;
 const gateId = 162431308439;
-const dispatchId = 52499580392;
+const suiteId = 142121214689;
 const workflowId = 408347351;
 const app = { id: 15368, slug: "github-actions" };
 const sourceListing = (headSha: string) => `actions/workflows/${workflowId}/runs?event=pull_request&head_sha=${headSha}&per_page=1`;
@@ -42,8 +42,9 @@ function fixture({ head: headCommit = head, base: baseCommit = base, merge: merg
   const { head, base, merge, tree } = { head: headCommit, base: baseCommit, merge: mergeCommit, tree: mergeTree };
   const pr = { number: 627, state: "open", draft: false, mergeable: true, merge_commit_sha: merge,
     head: { sha: head, repo: { full_name: repo } }, base: { sha: base, ref: "main", repo: { full_name: repo, default_branch: "main" } } };
-  const run = { id: runId, workflow_id: workflowId, event: "pull_request", status: "completed", conclusion: "failure",
+  const run = { id: runId, workflow_id: workflowId, check_suite_id: suiteId, event: "pull_request", status: "completed", conclusion: "failure",
     run_attempt: 1, head_sha: head, pull_requests: [{ number: pr.number }] };
+  const current = { ...run, status: "in_progress", conclusion: null, run_attempt: 2, run_started_at: "2026-12-29T13:39:28Z" };
   const branch = { commit: { sha: base } };
   const commit = { sha: merge, parents: [{ sha: mergeBase }, { sha: head }], commit: { tree: { sha: tree } } };
   const inventory = { truncated: false, tree: [publish, animation, smoke].map((path) => ({ mode: "100644", path })) };
@@ -57,16 +58,17 @@ function fixture({ head: headCommit = head, base: baseCommit = base, merge: merg
     { name: "Merge the full run's footprints", conclusion: "skipped" },
   ];
   // GitHub's list schema does not require run_attempt; the list and direct responses can vary independently.
-  const listing: { workflow_runs: Partial<typeof run>[] } = { workflow_runs: [{ ...run }] };
+  const listing: { workflow_runs: { id?: number; run_attempt?: number; status?: string; conclusion?: string | null }[] } = { workflow_runs: [{ ...current }] };
   const responses = new Map<string, unknown>([
-    [`actions/runs/${runId}`, run],
-    [`actions/runs/${dispatchId}`, { workflow_id: workflowId }],
+    [`actions/runs/${runId}`, current],
+    [`actions/runs/${runId}/attempts/1`, run],
     [`pulls/${pr.number}`, pr],
     [sourceListing(head), listing],
     ["branches/main", branch],
     [`commits/${merge}`, commit],
-    [`actions/runs/${runId}/jobs?per_page=100`, { total_count: jobs.length, jobs }],
-    [`check-runs/${gateId}`, { app, head_sha: head, name: "CI required", status: "completed", conclusion: "failure" }],
+    [`actions/runs/${runId}/attempts/1/jobs?per_page=100`, { total_count: jobs.length, jobs }],
+    [`actions/jobs/${gateId}`, { id: gateId, run_id: runId, run_attempt: 1, head_sha: head, name: "CI required", status: "completed", conclusion: "failure" }],
+    [`check-runs/${gateId}`, { id: gateId, check_suite: { id: suiteId }, app, head_sha: head, name: "CI required", status: "completed", conclusion: "failure" }],
     [`git/trees/${tree}?recursive=1`, inventory],
   ]);
   const artifacts = new Map<string, unknown>([
@@ -76,37 +78,46 @@ function fixture({ head: headCommit = head, base: baseCommit = base, merge: merg
     ["failed-tests-control-panel-4/failed-tests.json", { version: 1, job: "control-panel", group: "4", files: [animation] }],
     ["failed-tests-control-panel-5/failed-tests.json", { version: 1, job: "control-panel", group: "5", files: [publish] }],
   ]);
-  const writes: unknown[] = [];
-  const env = { GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_REPOSITORY: repo, GITHUB_RUN_ID: String(dispatchId),
-    GITHUB_REF: "refs/heads/main", GITHUB_SHA: base, GITHUB_SERVER_URL: "https://github.com" };
-  const client = retryClient(env, (args, input) => {
+  const reports = new Map(["ci-plan", "failed-tests-control-panel-4", "failed-tests-control-panel-5"].map((name, i) => {
+    const artifact = { id: 18147477662 + i, name, created_at: "2026-12-29T13:37:27Z", expired: false };
+    responses.set(`actions/runs/${runId}/artifacts?name=${name}&per_page=2`, { total_count: 1, artifacts: [artifact] });
+    return [name, artifact] as const;
+  }));
+  const env = { GITHUB_EVENT_NAME: "pull_request", GITHUB_REPOSITORY: repo, GITHUB_RUN_ID: String(runId), GITHUB_RUN_ATTEMPT: "2",
+    GITHUB_REF: "refs/pull/627/merge", GITHUB_SHA: merge, GITHUB_SERVER_URL: "https://github.com" };
+  const client = retryClient(env, (args) => {
     const path = args[1].slice(`repos/${repo}/`.length);
-    if (args.includes("POST")) {
-      if (path !== "check-runs") throw new Error(`Unexpected write: ${path}`);
-      const payload = JSON.parse(input);
-      writes.push(payload);
-      return JSON.stringify({ ...payload, app });
-    }
-    if (!responses.has(path)) throw new Error(`Unexpected read: ${path}`);
+    if (args.length !== 2 || args[0] !== "api" || !responses.has(path)) throw new Error(`Unexpected API request: ${args.join(" ")}`);
     return JSON.stringify(responses.get(path));
   }, remote ? (target, use) => withRetryMerge(env, target, use, remote) : undefined);
-  return { client, env, branch, pr, commit, jobs, artifacts, responses, writes, listing, run,
-    plan: () => prepareRetry(client, String(runId), raw, (run, name, file) => run === runId ? artifacts.get(`${name}/${file}`) : null) };
+  return { client, env, branch, pr, commit, jobs, artifacts, reports, responses, listing, run, current,
+    plan: () => prepareRetry(client, (base) => base === baseCommit ? raw : null,
+      (run, name, file) => run === runId ? artifacts.get(`${name}/${file}`) : null) };
 }
 
 const passed = { plan: { result: "success" }, "control-panel": { result: "success" }, node: { result: "skipped" }, native: { result: "skipped" } };
 
-describe("retry source freshness after a false replacement refusal", () => {
-  it("plans a retry when only the direct run record reports the first attempt", () => {
+// Source: the approved retry plan requires GitHub's active native attempt and immutable first-attempt evidence.
+describe("native retry source freshness", () => {
+  it("plans a retry when only the direct run record identifies the active attempt", () => {
     const state = fixture();
     delete state.listing.workflow_runs[0].run_attempt;
     expect(state.plan().plan.mode).toBe("retry");
   });
 
-  it("uses current run details when the same attempt is still in progress in the listing", () => {
+  it("refuses a second attempt when the first one was not a completed failure", () => {
     const state = fixture();
-    Object.assign(state.listing.workflow_runs[0], { status: "in_progress", conclusion: null });
-    expect(state.plan().plan.mode).toBe("retry");
+    state.run.conclusion = "success";
+    expect(state.plan).toThrow("the source must be a completed, failed first attempt");
+  });
+
+  it("refuses the old default-branch dispatch and later attempts", () => {
+    const state = fixture();
+    state.env.GITHUB_EVENT_NAME = "workflow_dispatch";
+    expect(state.plan).toThrow("re-run all jobs of the failed pull_request workflow once");
+    state.env.GITHUB_EVENT_NAME = "pull_request";
+    state.env.GITHUB_RUN_ATTEMPT = "3";
+    expect(state.plan).toThrow("re-run all jobs of the failed pull_request workflow once");
   });
 
   it("refuses when the listing does not identify a latest run", () => {
@@ -123,22 +134,18 @@ describe("retry source freshness after a false replacement refusal", () => {
 
   it("refuses a newer attempt already visible in the listing", () => {
     const state = fixture();
-    state.listing.workflow_runs[0].run_attempt = 2;
-    expect(state.plan).toThrow("the latest listed run does not match the source attempt");
+    state.listing.workflow_runs[0].run_attempt = 3;
+    expect(state.plan).toThrow("the latest listed run does not match the native retry attempt");
   });
 
-  it("does not publish if the run was rerun between reading its details and the latest-run listing", () => {
+  it("fails the gate if the direct run advances despite the unchanged latest-run listing", () => {
     const state = fixture();
     const retry = state.plan();
     delete state.listing.workflow_runs[0].run_attempt;
-    const read = state.client.read;
-    state.client.read = (path: string) => {
-      const response = read(path);
-      if (path === sourceListing(head)) Object.assign(state.run, { run_attempt: 2, status: "in_progress", conclusion: null });
-      return response;
-    };
-    expect(finishRequired({ ...retry, needs: passed }, state.client).problems[0]).toContain("the latest source run no longer confirms");
-    expect(state.writes).toEqual([]);
+    state.current.run_attempt = 3;
+    const verdict = finishRequired({ ...retry, needs: passed }, state.client);
+    expect(verdict.ok).toBe(false);
+    expect(verdict.problems[0]).toContain("the latest run no longer confirms an active native retry");
   });
 });
 
@@ -147,11 +154,12 @@ describe("retry on the current PR test merge", () => {
     const state = fixture();
     const { plan, receipt } = state.plan();
     expect(plan.mode).toBe("retry");
-    expect(plan.matrix["control-panel"].include.flatMap(({ files }) => files).sort()).toEqual([animation, publish]);
-    expect(Object.keys(plan.matrix)).toEqual(["control-panel"]);
+    expect(plan.matrix).toEqual({ "control-panel": { include: [
+      { job: "control-panel", group: 4, groups: 8, name: "Control-panel tests 4/8", files: [animation] },
+      { job: "control-panel", group: 5, groups: 8, name: "Control-panel tests 5/8", files: [publish] },
+    ] } });
     expect(plan.jobs.node.state).toBe("skip");
-    expect(receipt).toMatchObject({ head, base, merge });
-    expect(state.writes).toEqual([]);
+    expect(receipt).toMatchObject({ head, base, merge, runId, suiteId, gateId });
   });
 
   it("refuses a known conflict or a cached merge for any other PR head", () => {
@@ -174,6 +182,12 @@ describe("retry on the current PR test merge", () => {
     expect(state.plan).toThrow("not an eligible test in the merge");
   });
 
+  it("refuses a first-attempt report replaced during the native retry", () => {
+    const state = fixture();
+    state.reports.get("failed-tests-control-panel-4")!.created_at = "2026-12-29T13:45:00Z";
+    expect(state.plan).toThrow("missing or invalid report for control-panel group 4");
+  });
+
   it("does not substitute a test retry for a setup failure or an unrelated failed check", () => {
     const state = fixture();
     const steps = state.jobs.find(({ name }) => name === "Control-panel tests 4/8")!.steps!;
@@ -184,28 +198,29 @@ describe("retry on the current PR test merge", () => {
     expect(state.plan).toThrow("Node tests did not fail solely in a configured test step");
   });
 
-  it("publishes the unchanged head's required check only when the retry gate passes on the still-current snapshot", () => {
+  it("lets the native gate pass with read-only credentials only after the planned jobs succeed", () => {
     const state = fixture();
     const retry = state.plan();
-    expect(finishRequired({ ...retry, needs: { ...passed, "control-panel": { result: "failure" } } }, state.client).ok).toBe(false);
-    expect(state.writes).toEqual([]);
-    expect(finishRequired({ ...retry, needs: passed }, state.client).ok).toBe(true);
-    expect(state.writes).toEqual([{
-      name: "CI required", head_sha: head, status: "completed", conclusion: "success",
-      details_url: `https://github.com/${repo}/actions/runs/${dispatchId}`,
-      output: { title: "Failed-test retry passed", summary: `PR #627: failed files from run ${runId} passed on test merge ${merge} (base ${base}, unchanged head ${head}).` },
-    }]);
+    expect(finishRequired({ ...retry, needs: { ...passed, "control-panel": { result: "failure" } } }, state.client)).toEqual({
+      ok: false, problems: ["control-panel: planned to run, result failure"],
+    });
+    expect(finishRequired({ ...retry, needs: passed }, state.client)).toEqual({ ok: true, problems: [],
+      retry: `PR #627: failed files from the first attempt of run ${runId} passed on merge ${merge} (base ${base}, unchanged head ${head}).`,
+    });
   });
 
-  it("does not publish a passing retry after the base or head moves", () => {
+  it("fails the gate after the live base or head moves", () => {
     const state = fixture();
     const retry = state.plan();
     state.branch.commit.sha = priorBase;
-    expect(finishRequired({ ...retry, needs: passed }, state.client).problems[0]).toContain("default branch moved");
+    expect(finishRequired({ ...retry, needs: passed }, state.client)).toEqual({ ok: false,
+      problems: ["PR CI retry refused: the tested PR snapshot is no longer current"],
+    });
     state.branch.commit.sha = base;
     state.pr.head.sha = priorBase;
-    expect(finishRequired({ ...retry, needs: passed }, state.client).problems[0]).toContain("not for the current PR head");
-    expect(state.writes).toEqual([]);
+    expect(finishRequired({ ...retry, needs: passed }, state.client)).toEqual({ ok: false,
+      problems: ["PR CI retry refused: the failed run is not for the current PR head"],
+    });
   });
 });
 
@@ -261,19 +276,21 @@ function withStaleMerge(scenario: string, use: (state: ReturnType<typeof fixture
 }
 
 describe("retry when GitHub caches a test merge from before main advanced", () => {
-  it("checks out the clean two-parent merge, reruns only failed files, and replaces the check on the unchanged head", () => {
+  it("accepts a cached PR base only by verifying a checkout of the live base and unchanged head", () => {
     withStaleMerge("clean", (state, git, { workspace, published, remote, base, head, merge }) => {
+      // PR #639 reported the same stale base in the PR and in the test merge's first parent.
+      state.pr.base.sha = state.commit.parents[0].sha;
       const retry = state.plan();
-      expect(retry.plan.matrix["control-panel"].include.flatMap(({ files }) => files).sort()).toEqual([animation, publish]);
       expect(retry.receipt.merge).not.toBe(merge);
       git(dirname(workspace), "clone", "-q", "--depth=1", "--branch", "main", remote, workspace);
+      git(workspace, "fetch", "-q", "--depth=1", "origin", "refs/pull/627/merge");
+      git(workspace, "checkout", "-q", "--detach", "FETCH_HEAD");
       checkoutRetry(state.env, retry.receipt, workspace, remote);
       expect(git(workspace, "show", "-s", "--format=%P", "HEAD")).toBe(`${base} ${head}`);
       expect(git(workspace, "rev-parse", "HEAD^{tree}")).toBe(retry.receipt.tree);
       expect(readFileSync(join(workspace, animation), "utf8").trim()).toBe("export const animationPreference = 'reduced';");
       expect(readFileSync(join(workspace, smoke), "utf8").trim()).toBe("export const deliveryCheck = 'passed';");
       expect(finishRequired({ ...retry, needs: passed }, state.client).ok).toBe(true);
-      expect(state.writes).toMatchObject([{ name: "CI required", head_sha: head, conclusion: "success" }]);
       expect(git(published, "show-ref").split("\n")).toEqual([
         `${base} refs/heads/main`, `${head} refs/pull/627/head`, `${merge} refs/pull/627/merge`,
       ]);
@@ -288,7 +305,6 @@ describe("retry when GitHub caches a test merge from before main advanced", () =
   ])("fails closed before testing: %s", (scenario, reason) => {
     withStaleMerge(scenario, (state) => {
       expect(state.plan).toThrow(reason);
-      expect(state.writes).toEqual([]);
     });
   });
 
@@ -304,7 +320,6 @@ describe("retry when GitHub caches a test merge from before main advanced", () =
       const differentTree = git(root, "rev-parse", `${base}^{tree}`);
       observe(git(root, "commit-tree", differentTree, "-p", base, "-p", head, "-m", "Test merge with different contents"));
       expect(finishRequired({ ...retry, needs: passed }, state.client).problems[0]).toContain("tested PR snapshot is no longer current");
-      expect(state.writes).toEqual([]);
       git(root, "merge", "--no-ff", "-qm", "Refreshed test merge", head);
       observe(git(root, "rev-parse", "HEAD"));
       expect(finishRequired({ ...retry, needs: passed }, state.client).ok).toBe(true);

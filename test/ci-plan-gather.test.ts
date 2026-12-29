@@ -222,22 +222,32 @@ describe("gather", () => {
       return { ...env, GITHUB_EVENT_NAME: "push", GITHUB_EVENT_PATH: event };
     };
     // GitHub's answers for a merged pull request 7 whose head commit "pr-head" has run modes by run id.
-    const github = (over: { trees?: Record<string, string>; pulls?: unknown[]; modes?: Record<number, string> } = {}) => {
+    const github = (over: { trees?: Record<string, string>; pulls?: unknown[]; modes?: Record<number, string>;
+      retry?: { id: number; mode: string } } = {}) => {
       const trees = over.trees ?? { [head]: "tree-1", "pr-head": "tree-1" };
       const pulls = over.pulls ?? [{ number: 7, merge_commit_sha: head, merged_at: "2026-12-23T10:00:00Z", head: { sha: "pr-head" } }];
       const modes = over.modes ?? { 11: "fix", 12: "reached", 13: "light" };
       return (args: string[]) => {
         if (args[0] === "run") {
           const [, , id, , , , pattern, , dir] = args;
-          if (pattern !== "ci-plan" || !modes[Number(id)]) throw Object.assign(new Error("x"), { stderr: "no valid artifacts found to download" });
-          writeFileSync(join(dir, "ci-plan.json"), JSON.stringify({ version: 1, mode: modes[Number(id)], jobs: {} }));
+          const mode = pattern === "ci-plan" ? modes[Number(id)] : pattern === "ci-plan-attempt-2" && Number(id) === over.retry?.id ? over.retry.mode : null;
+          if (!mode) throw Object.assign(new Error("x"), { stderr: "no valid artifacts found to download" });
+          writeFileSync(join(dir, "ci-plan.json"), JSON.stringify({ version: 1, mode, jobs: {} }));
           return "";
         }
         const path = args[1];
         if (path === `repos/o/r/commits/${head}/pulls`) return JSON.stringify(pulls);
         const commit = /commits\/([^/]+)$/.exec(path)?.[1];
         if (commit && trees[commit]) return JSON.stringify({ commit: { tree: { sha: trees[commit] } } });
-        if (path.includes("head_sha=pr-head")) return JSON.stringify({ workflow_runs: Object.keys(modes).map((id) => ({ id: Number(id) })) });
+        const run = (id: number) => ({ id, run_attempt: id === over.retry?.id ? 2 : 1, status: "completed", conclusion: "success", head_sha: "pr-head" });
+        if (path.includes("head_sha=pr-head")) return JSON.stringify({ workflow_runs: Object.keys(modes).map((id) => {
+          const detail = run(Number(id));
+          if (detail.id !== over.retry?.id) return detail;
+          const { run_attempt, ...listed } = detail;
+          return listed;
+        }) });
+        const runId = /\/actions\/runs\/(\d+)$/.exec(path)?.[1];
+        if (runId) return JSON.stringify(run(Number(runId)));
         if (/event=(schedule|workflow_dispatch)&/.test(path)) return JSON.stringify({ workflow_runs: [] });
         throw new Error(`unexpected ${path}`);
       };
@@ -257,6 +267,13 @@ describe("gather", () => {
 
     it("prefers a green full run", () => {
       expect(read(github({ modes: { 11: "reached", 12: "full" } })).push).toEqual({ testedMode: "full" });
+    });
+
+    // A native retry verifies only the failed files; it must not credit the original failed full plan to a default push.
+    it("does not skip default-branch CI based on a successful focused retry of a failed full run", () => {
+      const ctx = read(github({ modes: { 11: "full" }, retry: { id: 11, mode: "retry" } }));
+      expect(ctx.push).toEqual({ testedMode: null });
+      expect(ctx.reads.testedPullRequest).toBeNull();
     });
 
     it("finds nothing tested when only fix, light or hold runs were green", () => {

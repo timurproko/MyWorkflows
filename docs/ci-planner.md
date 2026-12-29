@@ -58,8 +58,8 @@ Pull requests test what a change reaches; a nightly run tests everything. A repo
 
 | Event | Mode | What runs |
 | --- | --- | --- |
-| schedule, manual dispatch without a retry run ID | `full` | every job, every test |
-| manual dispatch with a failed PR run ID | `retry` | only the reported failed test files, from the unchanged PR head merged with the current default branch |
+| schedule, manual dispatch | `full` | every job, every test |
+| native rerun of an eligible failed pull-request workflow | `retry` | only the reported failed test files, from the unchanged PR head merged with the current default branch |
 | draft pull request | `light` | `light` jobs only |
 | ready head with an unarchived OpenSpec change | `hold` | nothing: finalization pushes a new head that gets the real run |
 | pull request whose previous run failed (passing over cancelled, `hold` and `light` runs) | `fix` | per job: a job that succeeded runs only what the diff since the previous head reaches (and nothing when `fix_scope` is `failed-only`); a failed job runs its failed test files (from each group's report) plus what that diff reaches, and runs whole when a failed group left no report; a job the previous run's own `reached` or `fix` plan skipped counts as passed; any other job that did not succeed or never ran (skipped behind a failed job, cancelled, no plan artifact) is planned as reached from the whole pull request; smoke joins every job that runs; `full` when the diff touches a global input. If the previous run cannot be read, the whole pull request is planned as reached |
@@ -124,7 +124,7 @@ jobs:
 ```
 
 The `job` input of `ci-record` is the job's id in `ci.json`. Name the matrix `name` so a job's runs read `<job name> 1/3`; the planner finds a previous run's failed jobs by that
-prefix. Concurrency, cancellation and the shared `plan` job id belong to the caller; the optional retry below is a fresh dispatch, not an automatic retry or a GitHub Actions rerun.
+prefix. Concurrency, cancellation and the shared `plan` job id belong to the caller; the optional retry below is a native second attempt, never an automatic rerun.
 `ci-required` passes only when every planned job succeeded and every unplanned job was skipped, and fails when the
 plan is missing or a job is neither planned nor ignored. Name the aggregate `CI required`.
 
@@ -134,46 +134,38 @@ previous failed run, the footprint map's run and the tested-tree pull request it
 
 ## Retry failed files against the current default branch
 
-Dispatch **the same CI workflow** on the default branch and supply the ID of its failed pull-request run:
+On the failed **pull request run**, choose **Re-run all jobs**, or run:
 
 ```sh
-gh workflow run ci.yml --ref main -f retry_run=<failed-run-id>
+gh run rerun <failed-run-id>
 ```
 
-This works without any change to the PR branch, including when the failed run predates adoption. The source must be
-its workflow's latest first-attempt PR run for the current head of an open, ready, same-repository PR targeting the
-default branch. The original plan, all job conclusions and the failed groups' reports must be available. In
-`.delivery/ci.json`, set `retry_step` for each eligible matrix job to the **name of the step that calls `ci-record`**
-(for example `"retry_step": "Run the group's control-panel test files"`). A failed setup step, a cancelled job,
-a non-test failure, a missing or empty report, or a reported file that is no longer an eligible test in the merge
-refuses the retry. There is no fallback to whole shards, smoke, reach or nightly tests.
+This starts the second attempt of the same workflow run so its native `CI required` job owns the result.
+Do not choose **Re-run failed jobs** or rerun a single job: GitHub can reuse the original plan instead of running
+`ci-plan` again. The old default-branch dispatch with a retry run ID is refused because a separate check on the
+same head did not replace the original native failure. A normal default-branch dispatch still runs full CI.
 
-The planner and the publishing gate both require the workflow's latest listed PR run for that exact head to be
-the source. Both verify a completed, failed first attempt with a fresh read of that run, rather than relying
-on status or optional attempt metadata in the list. An empty list, a different latest run, or evidence of a
-different attempt leaves the retry blocked.
+The source must be the current head's latest pull-request run of this workflow. The PR must be open, ready,
+and from the same repository into its default branch. The first attempt must be a completed failure with a
+native failed `CI required` job, a complete plan and job list, and usable reports from the failed groups.
+In `.delivery/ci.json`, set `retry_step` to the **name of the step that calls `ci-record`** in each eligible matrix job
+(for example, `"retry_step": "Run the group's control-panel test files"`). The retry validates that configuration
+from the exact live default tip. It keeps each failed group's native job name but runs only its verified failed
+files. A failed setup step, a cancelled job, a non-test failure, a missing or empty report, or a reported file that
+is no longer an eligible test in the merge refuses the retry. There is no fallback to whole shards, smoke, reach
+or nightly tests. GitHub's list proves this is still the latest run; direct reads identify the active second attempt
+and its failed first attempt. Only artifacts from before the retry began are eligible as first-attempt evidence.
 
-Add the following wiring to the normal planner workflow; keep the existing schedules, PR triggers and test steps:
+Use the existing planner workflow and normal pull request triggers. In `jobs.plan`, expose two outputs alongside
+its plan, matrix and jobs. Remove the old `retry_run` dispatch input and its mapping to `ci-plan` when adopting.
 
 ```yaml
-# Under on:
-workflow_dispatch:
-  inputs:
-    retry_run:
-      description: Failed PR run ID (leave empty for a full run)
-      type: string
-      required: false
-
-# In jobs.plan, in addition to the normal plan/matrix/jobs outputs:
 outputs:
   checkout: ${{ steps.p.outputs.checkout }}
   retry: ${{ steps.p.outputs.retry }}
-# At the ci-plan step:
-with:
-  retry-run: ${{ inputs.retry_run }}
 ```
 
-In every planned test job, use these checkout steps before setup or tests. Keep any ordinary fetch-depth settings.
+In every eligible test job, use these checkout steps before setup or tests. Keep any ordinary fetch-depth settings.
 The local checkout path needs Git with `merge-tree --write-tree` and `contents: read` in the planner, test and aggregate jobs.
 
 ```yaml
@@ -188,38 +180,35 @@ The local checkout path needs Git with `merge-tree --write-tree` and `contents: 
     retry: ${{ needs.plan.outputs.retry }}
 ```
 
-In the aggregate job, keep the complete `needs` list and normal `ci-required` inputs:
+In the aggregate job, keep the full `needs` list, host job name and normal `ci-required` inputs. Use only read permissions.
+The planner also needs read access to actions, checks, contents and pull requests.
 
 ```yaml
-name: ${{ inputs.retry_run && 'PR CI retry' || 'CI required' }}
+name: CI required
 if: always() && !cancelled()
-permissions: { actions: read, checks: write, contents: read, pull-requests: read }
+permissions: { actions: read, checks: read, contents: read, pull-requests: read }
 # At the ci-required step, alongside plan and needs:
 with:
   retry: ${{ needs.plan.outputs.retry }}
 ```
 
-Use the existing test-only job permissions and don't pass secrets or use privileged self-hosted runners for PR
-code. Do not write default-branch caches or collect/publish footprints during retries: where these steps use
-`workflow_dispatch` for full runs, add `!inputs.retry_run` to that condition. Keep any run concurrency logic from
-letting the retry cancel normal PR or default-branch CI.
+Use the existing test-only job permissions and don't pass secrets or use privileged self-hosted runners for PR code.
+Keep default-branch caches, footprint collection and nightly work separate from the PR attempt. The shared actions
+keep later plans and reports under attempt-specific names; give any additional caller artifacts unique attempt names
+or skip them for retries. Do not overwrite the original `ci-plan` or `failed-tests-<job>-<group>` artifacts.
+GitHub reruns the original workflow definition. An older PR that lacks the receipt or checkout wiring cannot use this
+path just because the default-branch caller was updated. A caller that honors the checkout output but lacks the local
+checkout step will fail checkout on a stale merge, rather than fall back to the old event SHA.
 
-The tested merge must have the current default tip and the unchanged PR head as its two parents. When GitHub's
-clean test merge still names an older ancestor of the default tip, the planner fetches the exact live base and PR
-head into an isolated repository and computes a clean merge with Git. The selected jobs' retry checkout action
-reproduces and verifies the planned commit and tree before checking them out. Update the caller with both checkout
-steps above to enable this path. An older caller still receives the exact synthetic checkout SHA, not the base or
-stale merge, so its ordinary checkout fails rather than testing the wrong tree. No synthetic commit is pushed.
+The tested merge must have the live default tip and unchanged PR head as its two parents. A cached PR base SHA is
+not a veto: the planner pins the branch tip independently. When the test merge still names an older ancestor, the
+planner fetches both exact refs and computes the clean merge in an isolated Git repository. The test job reproduces
+that commit and tree before checkout. No branch or synthetic commit is pushed.
 
-The aggregate rechecks the live inputs after the tests pass. It verifies the local merge independently if needed;
-if GitHub has refreshed by then, its current test merge must have the tree that was tested. Only the separate
-aggregate job has `checks: write`, and it never checks out or executes the PR. It uses the repository's
-Actions token to publish a **check run**, not a commit status, named `CI required` on the tested PR head from the
-same GitHub Actions app as the original required check. The dispatch's own job is named `PR CI retry` so it
-cannot change the default branch's `CI required` result. No check configuration or branch ref changes are needed.
-A moving head or base, an unknown merge, missing Git evidence or a conflict leaves the failed required check in
-place. If GitHub is still computing mergeability, dispatch again once it reports a clean merge. This does not
-replace the separate Delivery check or the normal test run after conflict resolution changes the head.
+After the tests pass, the aggregate verifies the current attempt, base, head and tested tree again. A moved head or
+base, unknown merge, missing Git evidence or conflict blocks the gate. The native job result is the only result named
+`CI required` for this attempt; the retry writes no check run or commit status and needs no rule changes. It does not
+replace the independent Delivery check or count as a full or reached run for skipping default-branch push CI.
 
 ## Footprints and failed tests
 

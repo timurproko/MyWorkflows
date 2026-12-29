@@ -8,7 +8,7 @@ inputs:
     description: toJSON(needs) of the calling job
     required: true
   retry:
-    description: The retry receipt from ci-plan; only a retry needs checks write permission
+    description: The native pull request retry receipt from ci-plan
     required: false
     default: ""
   ignore:
