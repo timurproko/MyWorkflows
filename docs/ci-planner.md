@@ -124,7 +124,7 @@ jobs:
 ```
 
 The `job` input of `ci-record` is the job's id in `ci.json`. Name the matrix `name` so a job's runs read `<job name> 1/3`; the planner finds a previous run's failed jobs by that
-prefix. Concurrency, cancellation and the shared `plan` job id belong to the caller; the optional retry below is a native second attempt, never an automatic rerun.
+prefix. Concurrency, cancellation and the shared `plan` job id belong to the caller; the optional retry below uses the original native workflow run and never starts automatically.
 `ci-required` passes only when every planned job succeeded and every unplanned job was skipped, and fails when the
 plan is missing or a job is neither planned nor ignored. Name the aggregate `CI required`.
 
@@ -140,10 +140,16 @@ On the failed **pull request run**, choose **Re-run all jobs**, or run:
 gh run rerun <failed-run-id>
 ```
 
-This starts the second attempt of the same workflow run so its native `CI required` job owns the result.
+This starts a new attempt of the same workflow run so its native `CI required` job owns the result.
 Do not choose **Re-run failed jobs** or rerun a single job: GitHub can reuse the original plan instead of running
 `ci-plan` again. The old default-branch dispatch with a retry run ID is refused because a separate check on the
 same head did not replace the original native failure. A normal default-branch dispatch still runs full CI.
+
+If the native retry stopped before tests, use **Re-run all jobs** again on that same run after the planner problem is
+fixed. For every intervening attempt, GitHub must show a completed failure on the same run, suite and head, with one
+failed `Plan` job, one failed `CI required` job, and every other job skipped without any steps. Keep the planner job
+named `Plan` (or use the job ID `plan` as its default name) and make test jobs depend on it. If any intervening
+attempt ran tests or has incomplete job evidence, the planner refuses recovery rather than repeating those tests.
 
 The source must be the current head's latest pull-request run of this workflow. The PR must be open, ready,
 and from the same repository into its default branch. The first attempt must be a completed failure with a
@@ -153,12 +159,13 @@ In `.delivery/ci.json`, set `retry_step` to the **name of the step that calls `c
 from the exact live default tip. It keeps each failed group's native job name but runs only its verified failed
 files. A failed setup step, a cancelled job, a non-test failure, a missing or empty report, or a reported file that
 is no longer an eligible test in the merge refuses the retry. There is no fallback to whole shards, smoke, reach
-or nightly tests. GitHub's list proves this is still the latest run; direct reads identify the active second attempt
-and its failed first attempt. Only artifacts from before the retry began are eligible as first-attempt evidence.
+or nightly tests. GitHub's list proves this is still the latest run; direct reads identify the active native attempt
+and its failed first attempt. Only artifacts from before **attempt two** began are eligible as first-attempt evidence,
+even when recovering on a later attempt.
 
 On an eligible PR's failed first attempt, `ci-required` also copies the plan and available failed-file reports
 from that run's artifacts to its native job log before returning failure. If GitHub no longer serves an artifact
-on attempt two, the planner reads that exact first-attempt job's log, after verifying the GitHub Actions check and
+on the retry, the planner reads that exact first-attempt job's log, after verifying the GitHub Actions check and
 job IDs for the run, suite and head. Terminal escapes elsewhere in that log do not stop the download. The planner
 neither prints the log nor strips escapes to make evidence records parse. A conflicting artifact is not treated as
 missing. Recovered plans and reports must pass the same checks as artifacts. Missing or incomplete evidence in

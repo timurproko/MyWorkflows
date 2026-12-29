@@ -107,6 +107,23 @@ function fixture({ head: headCommit = head, base: baseCommit = base, merge: merg
     plan: () => prepareRetry(client, (base) => base === baseCommit ? raw : null) };
 }
 
+function advanceAfterInterruptedRetry(state: ReturnType<typeof fixture>, nextStart = "2026-12-29T13:49:00Z") {
+  const attempt = state.current.run_attempt;
+  const path = `actions/runs/${runId}/attempts/${attempt}`;
+  const prior = { ...state.current, status: "completed", conclusion: "failure" };
+  const jobs = ["Plan", "CI required", "Node tests", "matrix.name", "Host build and tests"].map((name, i) => ({
+    id: 162779913461 + attempt * 10 + i, run_id: runId, run_attempt: attempt, head_sha: state.run.head_sha, name, status: "completed",
+    conclusion: i < 2 ? "failure" : "skipped", steps: i < 2 ? [{ conclusion: "failure" }] : [],
+  }));
+  const listing = { total_count: jobs.length, jobs };
+  state.responses.set(path, prior);
+  state.responses.set(`${path}/jobs?per_page=100`, listing);
+  state.env.GITHUB_RUN_ATTEMPT = String(attempt + 1);
+  Object.assign(state.current, { run_attempt: attempt + 1, run_started_at: nextStart });
+  Object.assign(state.listing.workflow_runs[0], state.current);
+  return { prior, listing, jobs };
+}
+
 function checkpoint(state: ReturnType<typeof fixture>) {
   const artifacts = [...state.reports.values()];
   state.responses.set(`actions/runs/${runId}/artifacts?per_page=100&page=1`, { total_count: artifacts.length, artifacts });
@@ -249,13 +266,10 @@ describe("native retry source freshness", () => {
     await expect(state.plan()).rejects.toThrow("the source must be a completed, failed first attempt");
   });
 
-  it("refuses the old default-branch dispatch and later attempts", async () => {
+  it("refuses the old default-branch dispatch", async () => {
     const state = fixture();
     state.env.GITHUB_EVENT_NAME = "workflow_dispatch";
-    await expect(state.plan()).rejects.toThrow("re-run all jobs of the failed pull_request workflow once");
-    state.env.GITHUB_EVENT_NAME = "pull_request";
-    state.env.GITHUB_RUN_ATTEMPT = "3";
-    await expect(state.plan()).rejects.toThrow("re-run all jobs of the failed pull_request workflow once");
+    await expect(state.plan()).rejects.toThrow("re-run all jobs of the failed pull_request workflow");
   });
 
   it("refuses when the listing does not identify a latest run", async () => {
@@ -284,6 +298,73 @@ describe("native retry source freshness", () => {
     const verdict = finishRequired({ ...retry, needs: passed }, state.client);
     expect(verdict.ok).toBe(false);
     expect(verdict.problems[0]).toContain("the latest run no longer confirms an active native retry");
+  });
+});
+
+describe("native recovery after planning stopped before tests", () => {
+  it("recovers only the original failed files from the original gate log and passes the native gate on attempt three", async () => {
+    const state = fixture();
+    const records = retryEvidenceLines(checkpoint(state));
+    hideArtifacts(state);
+    state.responses.set(gateLog, gateLines(["\x1b[36;1mnode ci-required.mjs\x1b[0m", ...records]));
+    advanceAfterInterruptedRetry(state);
+    delete state.listing.workflow_runs[0].run_attempt;
+    const retry = await state.plan();
+    expect(retry.plan.matrix).toEqual({ "control-panel": { include: [
+      { job: "control-panel", group: 4, groups: 8, name: "Control-panel tests 4/8", files: [animation] },
+      { job: "control-panel", group: 5, groups: 8, name: "Control-panel tests 5/8", files: [publish] },
+    ] } });
+    expect(retry.receipt).toMatchObject({ attempt: 3, runId, suiteId, gateId, head, base, merge, tree });
+    expect(finishRequired({ ...retry, needs: passed }, state.client).ok).toBe(true);
+    expect(finishRequired({ ...retry, needs: passed, receipt: { ...retry.receipt, attempt: 2 } }, state.client).problems)
+      .toEqual(["PR CI retry refused: the tested PR snapshot is no longer current"]);
+    state.branch.commit.sha = priorBase;
+    expect(finishRequired({ ...retry, needs: passed }, state.client).problems)
+      .toEqual(["PR CI retry refused: the tested PR snapshot is no longer current"]);
+    state.pr.head.sha = priorBase;
+    expect(finishRequired({ ...retry, needs: passed }, state.client).problems)
+      .toEqual(["PR CI retry refused: the failed run is not for the current PR head"]);
+  });
+
+  it("does not accept an artifact created by attempt two before recovery started or mask it with log evidence", async () => {
+    const state = fixture();
+    state.responses.set(gateLog, gateLines(retryEvidenceLines(checkpoint(state))));
+    advanceAfterInterruptedRetry(state);
+    state.reports.get("failed-tests-control-panel-4")!.created_at = "2026-12-29T13:40:00Z";
+    await expect(state.plan()).rejects.toThrow("missing or invalid report for control-panel group 4");
+    expect(state.logRequest).not.toHaveBeenCalled();
+  });
+
+  it.each(["success", "failure", "cancelled"])("refuses recovery if a test job was %s", async (conclusion) => {
+    const state = fixture();
+    const prior = advanceAfterInterruptedRetry(state);
+    Object.assign(prior.jobs[3], { name: "Control-panel tests 4/8", conclusion, steps: [{ conclusion }] });
+    await expect(state.plan()).rejects.toThrow("attempt 2 did not stop in Plan with CI required failed and every other job skipped");
+  });
+
+  it("refuses recovery with incomplete, reused, or misattributed job evidence", async () => {
+    const state = fixture();
+    const { prior, listing, jobs } = advanceAfterInterruptedRetry(state);
+    listing.total_count++;
+    await expect(state.plan()).rejects.toThrow("attempt 2 has incomplete or inconsistent job evidence");
+    listing.total_count--;
+    jobs[3].run_attempt = 1;
+    await expect(state.plan()).rejects.toThrow("attempt 2 has incomplete or inconsistent job evidence");
+    jobs[3].run_attempt = 2;
+    prior.check_suite_id++;
+    await expect(state.plan()).rejects.toThrow("attempt 2 is not a verified completed failure of this pull_request run");
+  });
+
+  it("requires proof for every intervening attempt, not just the most recent interruption", async () => {
+    const state = fixture();
+    const second = advanceAfterInterruptedRetry(state);
+    advanceAfterInterruptedRetry(state, "2026-12-29T13:59:00Z");
+    const retry = await state.plan();
+    expect(retry.receipt.attempt).toBe(4);
+    expect(finishRequired({ ...retry, needs: passed }, state.client).ok).toBe(true);
+    second.jobs[0].conclusion = "success";
+    await expect(state.plan()).rejects.toThrow("attempt 2 did not stop in Plan");
+    expect(finishRequired({ ...retry, needs: passed }, state.client).problems[0]).toContain("attempt 2 did not stop in Plan");
   });
 });
 
@@ -415,15 +496,20 @@ async function withStaleMerge(scenario: string, use: (state: ReturnType<typeof f
 }
 
 describe("retry when GitHub caches a test merge from before main advanced", () => {
-  it("accepts a cached PR base only by verifying a checkout of the live base and unchanged head", async () => {
+  it.each([2, 3])("verifies a checkout of the live base and unchanged head despite a cached PR base on attempt %i", async (attempt) => {
     await withStaleMerge("clean", async (state, git, { workspace, published, remote, base, head, merge }) => {
-      // PR #639 reported the same stale base in the PR and in the test merge's first parent.
+      // GitHub can report the same stale base in both the PR and the test merge's first parent.
       state.pr.base.sha = state.commit.parents[0].sha;
+      if (attempt === 3) advanceAfterInterruptedRetry(state);
       const retry = await state.plan();
       expect(retry.receipt.merge).not.toBe(merge);
       git(dirname(workspace), "clone", "-q", "--depth=1", "--branch", "main", remote, workspace);
       git(workspace, "fetch", "-q", "--depth=1", "origin", "refs/pull/627/merge");
       git(workspace, "checkout", "-q", "--detach", "FETCH_HEAD");
+      if (attempt === 3) {
+        expect(() => checkoutRetry(state.env, { ...retry.receipt, attempt: 2 }, workspace, remote))
+          .toThrow("the local checkout needs a stale-merge receipt for this native pull request retry");
+      }
       checkoutRetry(state.env, retry.receipt, workspace, remote);
       expect(git(workspace, "show", "-s", "--format=%P", "HEAD")).toBe(`${base} ${head}`);
       expect(git(workspace, "rev-parse", "HEAD^{tree}")).toBe(retry.receipt.tree);
