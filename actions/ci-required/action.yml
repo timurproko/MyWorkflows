@@ -7,6 +7,10 @@ inputs:
   needs:
     description: toJSON(needs) of the calling job
     required: true
+  retry:
+    description: The retry receipt from ci-plan; only a retry needs checks write permission
+    required: false
+    default: ""
   ignore:
     description: Jobs that are not planned but must succeed (the planning job itself)
     required: false
@@ -19,4 +23,6 @@ runs:
         CI_PLAN: ${{ inputs.plan }}
         CI_NEEDS: ${{ inputs.needs }}
         CI_IGNORE: ${{ inputs.ignore }}
+        CI_RETRY_RECEIPT: ${{ inputs.retry }}
+        GH_TOKEN: ${{ inputs.retry != '' && github.token || '' }}
       run: node "$GITHUB_ACTION_PATH/../../scripts/ci-required.mjs" --plan "$CI_PLAN" --needs "$CI_NEEDS" --ignore "$CI_IGNORE"

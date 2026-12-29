@@ -9,13 +9,17 @@ inputs:
     description: "Path of a JSON file mapping a test file to seconds; replaces the config's durations"
     required: false
     default: ""
+  retry-run:
+    description: Failed pull_request workflow run ID to retry from a default-branch dispatch; empty keeps normal planning
+    required: false
+    default: ""
   token:
     description: Token that reads Actions runs and artifacts of the calling repository
     required: false
     default: ${{ github.token }}
 outputs:
   mode:
-    description: full, light, hold, fix, reached or skip
+    description: full, light, hold, fix, reached, retry or skip
     value: ${{ steps.plan.outputs.mode }}
   plan:
     description: "JSON { mode, jobs: { id: { state } } } for ci-required"
@@ -26,6 +30,12 @@ outputs:
   matrix:
     description: "JSON { id: { include: [{ job, group, groups, name, files }] } }; read a job's matrix with fromJSON(...).id"
     value: ${{ steps.plan.outputs.matrix }}
+  checkout:
+    description: Exact test merge commit to check out for a retry; empty otherwise
+    value: ${{ steps.plan.outputs.checkout }}
+  retry:
+    description: Retry snapshot to pass unchanged to ci-required; empty otherwise
+    value: ${{ steps.plan.outputs.retry }}
 runs:
   using: composite
   steps:
@@ -35,6 +45,7 @@ runs:
         GH_TOKEN: ${{ inputs.token }}
         CI_CONFIG: ${{ inputs.config }}
         CI_DURATIONS: ${{ inputs.durations }}
+        CI_RETRY_RUN: ${{ inputs.retry-run }}
       run: node "$GITHUB_ACTION_PATH/../../scripts/ci-plan.mjs" --config "$CI_CONFIG" ${CI_DURATIONS:+--durations "$CI_DURATIONS"}
     # The default-branch push reads this to learn whether a pull request's green run was a full one.
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
