@@ -78,9 +78,9 @@ try {
   }
   // The pre-command guard must never start another process, and a push prints only its own refusal. Every other
   // ordinary CLI start probes read-only.
-  if (command !== "guard" && command !== "pre-push") {
+  if (command !== "guard") {
     const { globalOpenspecWarning } = await import("../scripts/openspec-version.mjs");
-    const warning = await globalOpenspecWarning();
+    const warning = command === "pre-push" ? null : await globalOpenspecWarning();
     if (warning) console.error(warning);
   }
   if (command === "check-body") {

@@ -63,7 +63,9 @@ it.each([
     const reader = { repository, prefix, readMergedRules: createRulesMergeReader({ repository, remoteUrl: pathToFileURL(published).href }),
       pages: async (route: string) => {
         if (route === "/pulls/5/files") return files;
-        if (route === "/pulls/5/commits") return [{ sha: head, commit: { message: "Catalog the project build guidance" } }];
+        if (route === "/pulls/5/commits") return [{ sha: head, commit: { message: "Catalog the project build guidance",
+          author: { name: "Maintainer", email: "1+maintainer@users.noreply.github.com", date: new Date().toISOString() },
+          committer: { name: "GitHub", email: "noreply@github.com", date: new Date().toISOString() } } }];
         throw new Error(`Unexpected pagination: ${route}`);
       },
       get: async (route: string) => {
