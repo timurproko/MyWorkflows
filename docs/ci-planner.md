@@ -218,13 +218,21 @@ path just because the default-branch caller was updated. A run whose first attem
 still needs its original artifacts. A caller that honors the checkout output but lacks the local
 checkout step will fail checkout on a stale merge, rather than fall back to the old event SHA.
 
-The tested merge must have the live default tip and unchanged PR head as its two parents. A cached PR base SHA is
-not a veto: the planner pins the branch tip independently. When the test merge still names an older ancestor, the
-planner fetches both exact refs and computes the clean merge in an isolated Git repository. The test job reproduces
-that commit and tree before checkout. No branch or synthetic commit is pushed.
+The tested merge has the default tip the planner read and the unchanged PR head as its two parents. A cached PR base
+SHA is not a veto: the planner pins the branch tip independently. When the test merge still names an older ancestor,
+the planner fetches the branch and the PR head and computes the clean merge in an isolated Git repository. The test
+job reproduces that commit and tree before checkout, also after the default branch has moved on, as long as the
+planned tip is still in its history. No branch or synthetic commit is pushed. Right after the default branch moves,
+GitHub reports no mergeability verdict while it recomputes one; the planner asks again for up to 30 seconds and
+refuses only if GitHub still has none or reports a conflict.
 
-After the tests pass, the aggregate verifies the current attempt, base, head and tested tree again. A moved head or
-base, unknown merge, missing Git evidence or conflict blocks the gate. The native job result is the only result named
+After the tests pass, the aggregate verifies the current attempt, head and tested tree again. A pull request may merge
+without updating to its default branch when they do not conflict, so a default branch that moved on after the plan
+does not block the gate: the aggregate then fetches the branch and the PR head into an isolated Git repository and
+requires the planned tip to still be in the branch's history and the unchanged head to merge with the branch's current
+tip without conflicts. While GitHub recomputes mergeability after the move it may report no verdict; a conflict it
+does report also blocks the gate. A moved head, a conflict, a rewritten default branch, an unknown merge or missing Git
+evidence blocks the gate. The native job result is the only result named
 `CI required` for this attempt; the retry writes no check run or commit status and needs no rule changes. It does not
 replace the independent Delivery check or count as a full or reached run for skipping default-branch push CI.
 
