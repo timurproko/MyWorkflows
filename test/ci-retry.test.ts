@@ -101,7 +101,10 @@ function fixture({ head: headCommit = head, base: baseCommit = base, merge: merg
     if (args.length !== 2 || args[0] !== "api" || !responses.has(path)) throw new Error(`Unexpected API request: ${args.join(" ")}`);
     if (path === gateLog) throw new Error("Job logs must not use gh api");
     return JSON.stringify(responses.get(path));
-  }, remote ? (target, use) => withRetryMerge(env, target, use, remote) : undefined, logRequest);
+  }, (target, use) => {
+    if (!remote) throw new Error("This fixture has no Git remote for a local merge");
+    return withRetryMerge(env, target, use, remote);
+  }, logRequest);
   client.loadArtifact = (run, name, file) => run === runId ? artifacts.get(`${name}/${file}`) ?? null : null;
   return { client, env, branch, pr, commit, jobs, artifacts, reports, responses, logRequest, listing, run, current,
     plan: () => prepareRetry(client, (base) => base === baseCommit ? raw : null) };
@@ -318,9 +321,6 @@ describe("native recovery after planning stopped before tests", () => {
     expect(finishRequired({ ...retry, needs: passed }, state.client).ok).toBe(true);
     expect(finishRequired({ ...retry, needs: passed, receipt: { ...retry.receipt, attempt: 2 } }, state.client).problems)
       .toEqual(["PR CI retry refused: the tested PR snapshot is no longer current"]);
-    state.branch.commit.sha = priorBase;
-    expect(finishRequired({ ...retry, needs: passed }, state.client).problems)
-      .toEqual(["PR CI retry refused: the tested PR snapshot is no longer current"]);
     state.pr.head.sha = priorBase;
     expect(finishRequired({ ...retry, needs: passed }, state.client).problems)
       .toEqual(["PR CI retry refused: the failed run is not for the current PR head"]);
@@ -429,14 +429,9 @@ describe("retry on the current PR test merge", () => {
     });
   });
 
-  it("fails the gate after the live base or head moves", async () => {
+  it("fails the gate after the head moves", async () => {
     const state = fixture();
     const retry = await state.plan();
-    state.branch.commit.sha = priorBase;
-    expect(finishRequired({ ...retry, needs: passed }, state.client)).toEqual({ ok: false,
-      problems: ["PR CI retry refused: the tested PR snapshot is no longer current"],
-    });
-    state.branch.commit.sha = base;
     state.pr.head.sha = priorBase;
     expect(finishRequired({ ...retry, needs: passed }, state.client)).toEqual({ ok: false,
       problems: ["PR CI retry refused: the failed run is not for the current PR head"],
@@ -444,8 +439,9 @@ describe("retry on the current PR test merge", () => {
   });
 });
 
-async function withStaleMerge(scenario: string, use: (state: ReturnType<typeof fixture>, git: (repo: string, ...args: string[]) => string,
-  refs: { workspace: string; published: string; remote: string; base: string; head: string; merge: string }) => Promise<void>) {
+async function withGitMerge(scenario: string, use: (state: ReturnType<typeof fixture>, git: (repo: string, ...args: string[]) => string,
+  refs: { workspace: string; published: string; remote: string; base: string; head: string; merge: string;
+    advance: (file: string, text: string) => string }) => Promise<void>) {
   const root = mkdtempSync(join(tmpdir(), "ci-stale-retry-test-"));
   const published = join(root, "published.git");
   const workspace = join(root, "worker");
@@ -489,15 +485,26 @@ async function withStaleMerge(scenario: string, use: (state: ReturnType<typeof f
     else if (scenario === "deleted failure") git(root, "rm", "--", publish);
     else write(smoke, "export const deliveryCheck = 'passed';");
     const base = commit("Update default-branch control-panel checks");
+    // "fresh": GitHub has already remade its test merge on the live base, so the plan uses it as is.
+    const fresh = scenario === "fresh" ? git(root, "merge-tree", "--write-tree", "--no-messages", base, head) : null;
+    const test = fresh ? { merge: git(root, "commit-tree", fresh, "-p", base, "-p", head, "-m", "Current test merge"), mergeBase: base, tree: fresh }
+      : { merge, mergeBase, tree };
     git(root, "init", "-q", "--bare", published);
-    git(root, "push", remote, "refs/heads/main", `${scenario === "changed pull ref" ? oldBase : head}:refs/pull/627/head`, `${merge}:refs/pull/627/merge`);
-    await use(fixture({ head, base, merge, mergeBase, tree, remote }), git, { workspace, published, remote, base, head, merge });
+    git(root, "push", remote, "refs/heads/main", `${scenario === "changed pull ref" ? oldBase : head}:refs/pull/627/head`,
+      `${test.merge}:refs/pull/627/merge`);
+    const advance = (file: string, text: string) => {
+      write(file, text);
+      const moved = commit("Merge another pull request into the default branch");
+      git(root, "push", "-q", remote, "refs/heads/main");
+      return moved;
+    };
+    await use(fixture({ head, base, ...test, remote }), git, { workspace, published, remote, base, head, merge: test.merge, advance });
   } finally { rmSync(root, { force: true, recursive: true }); }
 }
 
 describe("retry when GitHub caches a test merge from before main advanced", () => {
   it.each([2, 3])("verifies a checkout of the live base and unchanged head despite a cached PR base on attempt %i", async (attempt) => {
-    await withStaleMerge("clean", async (state, git, { workspace, published, remote, base, head, merge }) => {
+    await withGitMerge("clean", async (state, git, { workspace, published, remote, base, head, merge }) => {
       // GitHub can report the same stale base in both the PR and the test merge's first parent.
       state.pr.base.sha = state.commit.parents[0].sha;
       if (attempt === 3) advanceAfterInterruptedRetry(state);
@@ -525,16 +532,16 @@ describe("retry when GitHub caches a test merge from before main advanced", () =
   it.each([
     ["conflict", "the current base and unchanged PR head conflict"],
     ["deleted failure", "not an eligible test in the merge"],
-    ["changed pull ref", "the base or PR head changed during Git fetch"],
+    ["changed pull ref", "the PR head changed during Git fetch"],
     ["unrelated base", "the stale test merge base is not an ancestor of the current base"],
   ])("fails closed before testing: %s", async (scenario, reason) => {
-    await withStaleMerge(scenario, async (state) => {
+    await withGitMerge(scenario, async (state) => {
       await expect(state.plan()).rejects.toThrow(reason);
     });
   });
 
   it("accepts refreshed GitHub metadata only when it names the tree the retry tested", async () => {
-    await withStaleMerge("clean", async (state, git, { workspace, base, head }) => {
+    await withGitMerge("clean", async (state, git, { workspace, base, head }) => {
       const root = dirname(workspace);
       const retry = await state.plan();
       const observe = (merge: string) => {
@@ -548,6 +555,113 @@ describe("retry when GitHub caches a test merge from before main advanced", () =
       git(root, "merge", "--no-ff", "-qm", "Refreshed test merge", head);
       observe(git(root, "rev-parse", "HEAD"));
       expect(finishRequired({ ...retry, needs: passed }, state.client).ok).toBe(true);
+    });
+  });
+});
+
+const checkOutRetryWorkspace = (git: (repo: string, ...args: string[]) => string, workspace: string, remote: string) => {
+  git(dirname(workspace), "clone", "-q", "--depth=1", "--branch", "main", remote, workspace);
+  git(workspace, "fetch", "-q", "--depth=1", "origin", "refs/pull/627/merge");
+  git(workspace, "checkout", "-q", "--detach", "FETCH_HEAD");
+};
+const movedOn = ({ merge, base, head, tip }: Record<"merge" | "base" | "head" | "tip", string>) => `PR #627: failed files from the first`
+  + ` attempt of run ${runId} passed on merge ${merge} (base ${base}, unchanged head ${head}); the default branch has since moved to ${tip},`
+  + " which merges with the unchanged head without conflicts.";
+
+// Source: xrbuild PR #706. Two native retries stopped at checkout with "the base or PR head changed during Git fetch" and
+// one passed its failed file but failed CI required with "the tested PR snapshot is no longer current", each time because
+// another pull request merged into main after the retry was planned. A pull request may merge without updating to main
+// when it has no conflicts, so the retry must too.
+describe("retry after the default branch moves on", () => {
+  it("checks out the planned merge after main moved and passes the gate while GitHub recomputes mergeability", async () => {
+    await withGitMerge("clean", async (state, git, { workspace, remote, base, head, advance }) => {
+      const retry = await state.plan();
+      expect(retry.receipt).toMatchObject({ base, head, staleBase: expect.any(String) });
+      const moved = advance(publish, "export const releaseChannel = 'stable';");
+      checkOutRetryWorkspace(git, workspace, remote);
+      checkoutRetry(state.env, retry.receipt, workspace, remote);
+      expect(git(workspace, "show", "-s", "--format=%P", "HEAD")).toBe(`${base} ${head}`);
+      expect(git(workspace, "rev-parse", "HEAD^{tree}")).toBe(retry.receipt.tree);
+      expect(readFileSync(join(workspace, publish), "utf8").trim()).toBe("export const releaseChannel = 'preview';");
+      state.branch.commit.sha = moved;
+      state.pr.mergeable = null;
+      expect(finishRequired({ ...retry, needs: passed }, state.client)).toEqual({ ok: true, problems: [],
+        retry: movedOn({ merge: retry.receipt.merge, base, head, tip: moved }) });
+    });
+  });
+
+  it("passes the gate on GitHub's own test merge after main moved", async () => {
+    await withGitMerge("fresh", async (state, _git, { base, head, merge, advance }) => {
+      const retry = await state.plan();
+      expect(retry.receipt.merge).toBe(merge);
+      expect(retry.receipt).not.toHaveProperty("staleBase");
+      const moved = advance(publish, "export const releaseChannel = 'stable';");
+      state.branch.commit.sha = moved;
+      state.pr.mergeable = null;
+      expect(finishRequired({ ...retry, needs: passed }, state.client)).toEqual({ ok: true, problems: [],
+        retry: movedOn({ merge, base, head, tip: moved }) });
+    });
+  });
+
+  it("plans against the tip it read when main moves during the plan's Git fetch", async () => {
+    await withGitMerge("clean", async (state, _git, { base, head, advance }) => {
+      advance(publish, "export const releaseChannel = 'stable';");
+      const { receipt } = await state.plan();
+      expect(receipt).toMatchObject({ base, head });
+    });
+  });
+
+  it("checks the newer tip when main moves during the gate's own Git check", async () => {
+    await withGitMerge("clean", async (state, _git, { base, head, advance }) => {
+      const retry = await state.plan();
+      const moved = advance(publish, "export const releaseChannel = 'stable';");
+      let reads = 0;
+      state.responses.set("branches/main", { get commit() { return { sha: reads++ ? moved : base }; } });
+      expect(finishRequired({ ...retry, needs: passed }, state.client)).toEqual({ ok: true, problems: [],
+        retry: movedOn({ merge: retry.receipt.merge, base, head, tip: moved }) });
+    });
+  });
+
+  it("refuses the gate when the moved main conflicts with the unchanged head", async () => {
+    await withGitMerge("fresh", async (state, _git, { advance }) => {
+      const retry = await state.plan();
+      state.branch.commit.sha = advance(animation, "export const animationPreference = 'full';");
+      state.pr.mergeable = null;
+      expect(finishRequired({ ...retry, needs: passed }, state.client)).toEqual({ ok: false,
+        problems: ["PR CI retry refused: the moved default branch and unchanged PR head conflict"] });
+    });
+  });
+
+  it("refuses the gate when GitHub reports a conflict with the moved main", async () => {
+    const state = fixture();
+    const retry = await state.plan();
+    state.branch.commit.sha = priorBase;
+    state.pr.mergeable = false;
+    expect(finishRequired({ ...retry, needs: passed }, state.client)).toEqual({ ok: false,
+      problems: ["PR CI retry refused: the moved default branch and unchanged PR head conflict"] });
+  });
+
+  it("refuses the checkout when the head changed after main moved", async () => {
+    await withGitMerge("clean", async (state, git, { workspace, remote, head, advance }) => {
+      const retry = await state.plan();
+      advance(publish, "export const releaseChannel = 'stable';");
+      const root = dirname(workspace);
+      const pushed = git(root, "commit-tree", `${head}^{tree}`, "-p", head, "-m", "Address review feedback");
+      git(root, "push", "-q", remote, `+${pushed}:refs/pull/627/head`);
+      checkOutRetryWorkspace(git, workspace, remote);
+      expect(() => checkoutRetry(state.env, retry.receipt, workspace, remote)).toThrow("the PR head changed during Git fetch");
+    });
+  });
+
+  it("refuses the gate when the planned base is no longer on the rewritten main", async () => {
+    await withGitMerge("clean", async (state, git, { workspace, remote, base }) => {
+      const retry = await state.plan();
+      const root = dirname(workspace);
+      const rewritten = git(root, "commit-tree", `${base}^{tree}`, "-p", `${base}~1`, "-m", "Rewrite the default branch");
+      git(root, "push", "-q", "--force", remote, `${rewritten}:refs/heads/main`);
+      state.branch.commit.sha = rewritten;
+      expect(finishRequired({ ...retry, needs: passed }, state.client)).toEqual({ ok: false,
+        problems: ["PR CI retry refused: the planned base is no longer on the default branch"] });
     });
   });
 });

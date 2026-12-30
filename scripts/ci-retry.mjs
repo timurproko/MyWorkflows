@@ -106,7 +106,7 @@ function firstRetryStart(read, source, current) {
   return cutoff;
 }
 
-function snapshot({ env, repo, read }) {
+function pullSnapshot({ env, repo, read }) {
   const attempt = Number(env.GITHUB_RUN_ATTEMPT);
   need(env.GITHUB_EVENT_NAME === "pull_request" && id(env.GITHUB_RUN_ATTEMPT) && attempt >= 2 && id(env.GITHUB_RUN_ID),
     "re-run all jobs of the failed pull_request workflow");
@@ -128,17 +128,23 @@ function snapshot({ env, repo, read }) {
   // The PR base field and the rerun's event SHA may both predate the live default tip.
   const base = read(`branches/${encodeURIComponent(branch)}`).commit?.sha;
   need(sha(base), "GitHub did not identify the live default-branch tip");
-  need(pr.mergeable === true && sha(pr.merge_commit_sha), "GitHub has not confirmed a clean merge; wait for mergeability or resolve the conflict");
-  const merge = pr.merge_commit_sha;
+  return { number, runId: run.id, suiteId: run.check_suite_id, attempt, artifactBefore, branch, base, head,
+    github: { mergeable: pr.mergeable, merge: pr.merge_commit_sha } };
+}
+
+function githubMerge({ read }, { github, ...observed }) {
+  need(github.mergeable === true && sha(github.merge), "GitHub has not confirmed a clean merge; wait for mergeability or resolve the conflict");
+  const { merge } = github;
   const commit = read(`commits/${merge}`);
   const mergeBase = commit.parents?.[0]?.sha;
-  need(commit.sha === merge && commit.parents?.length === 2 && sha(mergeBase) && commit.parents[1]?.sha === head,
+  need(commit.sha === merge && commit.parents?.length === 2 && sha(mergeBase) && commit.parents[1]?.sha === observed.head,
     "the GitHub test merge does not identify a base and the unchanged PR head as its two parents");
   const tree = commit.commit?.tree?.sha;
   need(sha(tree), "GitHub did not identify the test merge tree");
-  return { number, runId: run.id, suiteId: run.check_suite_id, attempt, artifactBefore,
-    branch, base, head, merge, tree, ...(mergeBase !== base ? { staleBase: mergeBase } : {}) };
+  return { ...observed, merge, tree, ...(mergeBase !== observed.base ? { staleBase: mergeBase } : {}) };
 }
+
+const snapshot = (client) => githubMerge(client, pullSnapshot(client));
 
 function resolveMerge(client, target, inventory = false) {
   if (target.staleBase) {
@@ -251,22 +257,57 @@ export async function prepareRetry(client, loadConfig) {
   return { plan: { mode: "retry", reason, jobs, matrix }, receipt };
 }
 
-export function verifyRetry(client, receipt) {
-  const observed = snapshot(client);
-  const identity = ["number", "runId", "suiteId", "branch", "base", "head"];
-  const sameInputs = (target) => target.attempt === retryReceiptAttempt(receipt)
-    && identity.every((key) => target[key] === receipt?.[key]);
-  need(sameInputs(observed) && id(receipt.gateId) && sha(receipt.merge) && sha(receipt.tree), "the tested PR snapshot is no longer current");
+// Same base: the tested merge must still be the PR's test merge. Returns a newer snapshot if the base moved meanwhile.
+function verifySameBase(client, receipt, observed, sameInputs) {
   const sameTest = (target) => target.tree === receipt.tree && (target.merge === receipt.merge
     || (sha(receipt.staleBase) && !target.staleBase));
-  const { target: current } = resolveMerge(client, observed);
-  need(sameTest(current), "the tested PR snapshot is no longer current");
-  sourceCheck(client, receipt);
-  if (observed.staleBase) {
-    // The local fetch and merge may take time. If GitHub refreshed meanwhile, accept only the same tree.
-    const latest = snapshot(client);
-    need(sameInputs(latest) && (latest.staleBase ? latest.merge === observed.merge && latest.staleBase === observed.staleBase : sameTest(latest)),
-      "the tested PR snapshot is no longer current");
+  const current = githubMerge(client, observed);
+  const { target } = resolveMerge(client, current);
+  need(sameTest(target), "the tested PR snapshot is no longer current");
+  if (!current.staleBase) return null;
+  // The local fetch and merge may take time. If GitHub refreshed meanwhile, accept only the same tree.
+  const later = pullSnapshot(client);
+  need(sameInputs(later), "the tested PR snapshot is no longer current");
+  if (later.base !== receipt.base) return later;
+  const latest = githubMerge(client, later);
+  need(latest.staleBase ? latest.merge === current.merge && latest.staleBase === current.staleBase : sameTest(latest),
+    "the tested PR snapshot is no longer current");
+  return null;
+}
+
+// A pull request may merge without updating to its default branch when they do not conflict. So the tested merge
+// stays valid after the branch moves on, while the planned base is in its history and the unchanged head merges
+// with its new tip.
+function verifyMovedBase(client, receipt, observed) {
+  // Just after the branch moves, GitHub may name no verdict or its older merge; a conflict it does name stands.
+  need(observed.github.mergeable !== false, "the moved default branch and unchanged PR head conflict");
+  const { branch, number, base, head, merge, tree, staleBase } = receipt;
+  const planned = "the tested merge is not the planned base and unchanged PR head";
+  if (!staleBase) {
+    const commit = client.read(`commits/${merge}`);
+    need(commit.sha === merge && commit.parents?.length === 2 && commit.parents[0]?.sha === base
+      && commit.parents[1]?.sha === head && commit.commit?.tree?.sha === tree, planned);
   }
-  return `PR #${current.number}: failed files from the first attempt of run ${current.runId} passed on merge ${receipt.merge} (base ${current.base}, unchanged head ${current.head}).`;
+  return client.mergeRetry({ branch, number, base, head, ...(staleBase ? { staleBase } : {}) }, (local) => {
+    if (staleBase) need(local.merge === merge && local.tree === tree, planned);
+    need(local.contains(observed.base), "Git did not fetch the default-branch tip GitHub reported");
+    need(sha(local.mergeWithTip()), "Git did not identify the moved default branch's merge tree");
+    return local.tip;
+  });
+}
+
+export function verifyRetry(client, receipt) {
+  const identity = ["number", "runId", "suiteId", "branch", "head"];
+  const sameInputs = (target) => target.attempt === retryReceiptAttempt(receipt)
+    && identity.every((key) => target[key] === receipt?.[key]);
+  const observed = pullSnapshot(client);
+  need(sameInputs(observed) && id(receipt.gateId) && [receipt.base, receipt.merge, receipt.tree].every(sha),
+    "the tested PR snapshot is no longer current");
+  sourceCheck(client, receipt);
+  const moved = observed.base === receipt.base ? verifySameBase(client, receipt, observed, sameInputs) : observed;
+  const passed = `PR #${receipt.number}: failed files from the first attempt of run ${receipt.runId} passed on merge ${receipt.merge}`
+    + ` (base ${receipt.base}, unchanged head ${receipt.head})`;
+  if (!moved) return `${passed}.`;
+  const tip = verifyMovedBase(client, receipt, moved);
+  return `${passed}; the default branch has since moved to ${tip}, which merges with the unchanged head without conflicts.`;
 }
