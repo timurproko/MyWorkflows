@@ -6,8 +6,11 @@
 // because something has to exist before the download does; everything else lives in the shared repository.
 //
 // Invariant: it never fails its caller. Offline or without access, installing dependencies and pushing still work.
+// The one exception is `pre-push <remote>`, for a repository that keeps its own Git hooks folder: its pre-push hook
+// runs `node scripts/workflow-bootstrap.mjs pre-push "$1" || exit 1`, which also runs the shared pre-push check on
+// the push git describes and fails the push that check refuses, or when the check is not on this machine.
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -32,14 +35,33 @@ const command = join(root, "bin", "delivery.mjs");
 // Rationale: output goes to stderr so a caller that reads this process's stdout (a hook, a script) is not disturbed.
 // Hooks export their caller's Git identity. Neither clone nor even an older delivery CLI may inherit it.
 const options = { env: managedGitEnvironment(), stdio: ["ignore", 2, 2], windowsHide: true, timeout: 120_000 };
+const [mode, remote = "origin"] = process.argv.slice(2);
+// Rationale: CI runners get the workflow from the reusable workflow, not from a machine copy; there the pull
+// request's Delivery check reads the same rule.
+const ci = Boolean(process.env.CI);
+let push = null;
+// Read before anything else runs: git describes the push on standard input, which a child must not consume.
+if (mode === "pre-push" && !ci) {
+  try { push = readFileSync(0, "utf8"); } catch { push = ""; }
+}
 
 try {
-  // Rationale: CI runners get the workflow from the reusable workflow, not from a machine copy.
-  if (!process.env.CI && !process.env.WORKFLOW_BOOTSTRAP_SKIP) {
+  if (!ci && !process.env.WORKFLOW_BOOTSTRAP_SKIP) {
     if (!existsSync(join(root, ".git"))) spawnSync("git", ["clone", "--quiet", SOURCE_URL, root], options);
     if (existsSync(command)) spawnSync(process.execPath, [command, "bootstrap"], options);
     else console.error(`shared workflow not available: could not download ${SOURCE_URL} to ${root}`);
   }
 } catch (error) {
   console.error(`shared workflow bootstrap skipped: ${error.message}`);
+}
+
+if (push !== null) {
+  // The check reads the repository being pushed from, so it keeps the hook's own environment.
+  const check = existsSync(command)
+    ? spawnSync(process.execPath, [command, "pre-push", remote], { input: push, stdio: ["pipe", 2, 2], windowsHide: true, timeout: 120_000 })
+    : null;
+  if (!check) console.error("Push refused: the shared commit address check is not on this machine; run delivery install.");
+  // 1 is the check's own refusal, already explained. Anything else (an older copy, a time-out) explained nothing.
+  else if (check.status !== 0 && check.status !== 1) console.error("Push refused: the shared commit address check did not finish; run delivery update and push again.");
+  process.exitCode = check?.status === 0 ? 0 : 1;
 }

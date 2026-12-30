@@ -78,6 +78,13 @@ Repositories that opt in test only what a pull request reaches and everything at
 See [docs/ci-planner.md](docs/ci-planner.md), including the opt-in failed-file retry against the current default
 branch without updating the pull request branch.
 
+## Commit addresses
+
+Commits name people only by GitHub no-reply addresses, as author, committer and in trailers. A clone's pre-push
+hook (`delivery pre-push`) and the required `Delivery check` refuse new commits that break this, naming commits
+and fields but never the address. The bootstrap gives every clone that runs it the hook, and every caller of the
+shared workflow gets the pull-request check. See [docs/commit-addresses.md](docs/commit-addresses.md).
+
 ## Adopting it in a repository
 
 1. Install the delivery bot (GitHub App) on the repository. Store its App id as the Actions variable `DELIVERY_BOT_APP_ID` and its private key as the secret `DELIVERY_BOT_PRIVATE_KEY`; every repository uses these two names.
@@ -94,7 +101,10 @@ branch without updating the pull request branch.
 5. Copy `templates/workflow-bootstrap.mjs` to `scripts/workflow-bootstrap.mjs` and run it from the package manager's
    `prepare` script (`node scripts/workflow-bootstrap.mjs`), and from a Git `pre-push` hook if the repository has
    hooks. Any agent that installs dependencies or pushes then gets the shared workflow on a machine that lacks it,
-   and a current copy on one that has it. It does nothing on CI runners and never fails the command that runs it.
+   and a current copy on one that has it. It does nothing on CI runners and never fails the command that runs it,
+   except in pre-push mode: a repository with its own hooks folder runs `node scripts/workflow-bootstrap.mjs pre-push "$1" || exit 1`
+   from its pre-push hook, which also refuses a push the [commit address check](docs/commit-addresses.md) refuses.
+   In a clone that uses Git's own hooks folder, the bootstrap writes that pre-push hook itself.
 
 The target branch is the repository's default branch. Only repositories that need different protection add the
 optional override described below.
@@ -183,7 +193,8 @@ A task's checkout comes only from `delivery start`, except one an agent host cre
 | `delivery openspec <arguments>` | Run OpenSpec at the version this repository pins |
 | `delivery instructions` | Diagnose managed instructions and candidate repository rules; `--apply` writes only `AGENTS.md` and `CLAUDE.md` |
 | `delivery repo-rules --json` | Discover accepted [repository policy and skills](docs/delivery-repo-rules.md) from the current origin default head |
-| `delivery bootstrap` | What a repository's bootstrap file runs: download if missing, update hourly, relink only what is absent; silent when nothing changes and never fails |
+| `delivery bootstrap` | What a repository's bootstrap file runs: download if missing, update hourly, relink only what is absent, and write the clone's pre-push hook when it has none; silent when nothing changes and never fails |
+| `delivery pre-push [<remote>]` | What a pre-push hook runs: refuse a push whose new commits name someone by an address that is not a GitHub no-reply address ([details](docs/commit-addresses.md)) |
 | `delivery protect --repo <owner/name>` | Compare live protection with defaults or the repository's override; `--apply` installs missing protection, and existing changes also need `--allow-rule-changes` |
 
 ## The OpenSpec version

@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { disableClaudeAttribution, install, installOpenspecSkills, linkCommand } from "./install.mjs";
 import { ensureManagedCopy, managedRoot, refreshManagedCopy, SOURCE_URL } from "./managed-copy.mjs";
+import { installPrePushHook } from "./pre-push-hook.mjs";
 import { misplacedReport, registerClaudeGuard } from "./worktree-guard.mjs";
 
 const SKILL = "change-delivery";
@@ -26,6 +27,8 @@ export async function bootstrap({
   onPath = commandOnPath,
   generate,
   misplaced = misplacedReport,
+  repository = process.cwd(),
+  hook = installPrePushHook,
 } = {}) {
   const root = managedRoot(home);
   const lines = [];
@@ -59,6 +62,8 @@ export async function bootstrap({
   await step("command link", async () => (await onPath(COMMAND) ? null : link(root)));
   // Said on every run until it is put right: a worktree made by hand in the repository this runs in.
   await step("worktree report", async () => (await misplaced()).join("\n"));
+  // The clone this runs in refuses a push whose new commits carry a personal address (docs/commit-addresses.md).
+  await step("pre-push hook", () => hook({ cwd: repository, root }));
   await step("worktree guard", async () => {
     const line = await registerClaudeGuard({ home });
     return line.includes("already registered") ? null : line;

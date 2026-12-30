@@ -29,7 +29,7 @@ function run(pull: Record<string, unknown>, overrides: Record<string, unknown> =
     get: serve(() => ({ number: 5, state: "open", draft: false, body: "", head: { sha: head }, ...pull }), paths) };
   return checkDelivery({ reader, number: 5, expectedHead: head,
     inspectMarkers: async () => null,
-    inspectUnassociated: async () => ({ blocked: false }), validateFinalized: async () => ({}), inspectAttribution: async () => null, inspectInstructions: async () => null, ...overrides });
+    inspectUnassociated: async () => ({ blocked: false }), validateFinalized: async () => ({}), inspectAttribution: async () => null, inspectAddresses: async () => null, inspectInstructions: async () => null, ...overrides });
 }
 
 describe("delivery check", () => {
@@ -96,6 +96,14 @@ describe("delivery check", () => {
     await expect(run({ body: fence(link) }, { inspectAttribution }))
       .resolves.toEqual({ outcome: "fail", reason: "agent-attribution", detail: "abc1234 co-authored by Copilot" });
     await expect(run({ draft: true }, { inspectAttribution })).resolves.toEqual({ outcome: "wait", reason: "draft" });
+  });
+
+  // Intent: a clone without the pre-push hook is still caught before merge (docs/commit-addresses.md).
+  it("refuses a ready pull request whose commits carry a personal address, before any pass", async () => {
+    const inspectAddresses = async () => "bbbbbbbbbbbb author";
+    await expect(run({ body: fence(link) }, { inspectAddresses }))
+      .resolves.toEqual({ outcome: "fail", reason: "commit-address", detail: "bbbbbbbbbbbb author" });
+    await expect(run({ draft: true }, { inspectAddresses })).resolves.toEqual({ outcome: "wait", reason: "draft" });
   });
 
   it("fails malformed metadata and event drift", async () => {

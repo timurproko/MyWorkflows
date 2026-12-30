@@ -38,6 +38,10 @@ const USAGE = `Usage: delivery <command>
                                             named by path, by its folder under .worktrees/, or by its branch.
                                             --force also discards its uncommitted, untracked and ignored
                                             files, never commits that are not merged
+  pre-push [<remote> [<url>]]               What a Git pre-push hook runs: refuse, with exit code 1, a push whose
+                                            new commits name someone by an address that is not a GitHub no-reply
+                                            address. Reads the push git describes on standard input; names
+                                            commits and fields, never an address
   guard [<command>...]                      Refuse, with exit code 2, a shell command that creates a worktree
                                             with Git; an agent's pre-command hook runs it, with the command
                                             as arguments or as the hook's JSON on standard input
@@ -72,10 +76,11 @@ try {
     const note = await refreshManagedCopy();
     if (note) console.error(note);
   }
-  // The pre-command guard must never start another process. Every ordinary CLI start probes read-only.
+  // The pre-command guard must never start another process, and a push prints only its own refusal. Every other
+  // ordinary CLI start probes read-only.
   if (command !== "guard") {
     const { globalOpenspecWarning } = await import("../scripts/openspec-version.mjs");
-    const warning = await globalOpenspecWarning();
+    const warning = command === "pre-push" ? null : await globalOpenspecWarning();
     if (warning) console.error(warning);
   }
   if (command === "check-body") {
@@ -138,6 +143,14 @@ try {
     const refused = guard({ args, input });
     // Exit code 2 is what a pre-command hook reads as "do not run this"; the text goes to the agent.
     if (refused) { console.error(refused); process.exitCode = 2; }
+  } else if (command === "pre-push") {
+    const { positionals } = parseArgs({ args, allowPositionals: true, options: {} });
+    if (positionals.length > 2 || process.stdin.isTTY) throw new Error("run it from a Git pre-push hook, which passes the remote and describes the push on standard input");
+    const { readFileSync } = await import("node:fs");
+    const { prePush } = await import("../scripts/commit-addresses.mjs");
+    const result = prePush({ remote: positionals[0] ?? "origin", input: readFileSync(0, "utf8") });
+    if (result.message) console.error(result.message);
+    process.exitCode = result.exitCode;
   } else if (command === "pool") {
     const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { json: { type: "boolean" }, "keep-idle": { type: "string" } } });
     const { formatPool, poolState, writeCleanupIdleSlots, writePoolSetting } = await import("../scripts/worktree-pool.mjs");

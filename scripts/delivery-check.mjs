@@ -3,6 +3,7 @@ import { appendFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { inspectAgentAttribution } from "./agent-attribution.mjs";
+import { inspectCommitAddresses } from "./commit-addresses.mjs";
 import { inspectRepositoryInstructions } from "./repository-instructions.mjs";
 import { inspectLiveMarkers } from "./live-marker-check.mjs";
 import { inspectUnassociatedPull } from "./openspec-association-policy.mjs";
@@ -22,7 +23,8 @@ import { createRulesMergeReader, rulesAutoMergeFailure } from "./repository-rule
  */
 export async function checkDelivery({ reader, number, expectedHead, autoMergeEnabledEvent = false,
   inspectUnassociated = inspectUnassociatedPull, readRecord = readFinalization, validateFinalized = validateVersion3Candidate,
-  inspectAttribution = inspectAgentAttribution, inspectInstructions = inspectRepositoryInstructions, inspectMarkers = inspectLiveMarkers }) {
+  inspectAttribution = inspectAgentAttribution, inspectAddresses = inspectCommitAddresses, inspectInstructions = inspectRepositoryInstructions,
+  inspectMarkers = inspectLiveMarkers }) {
   if (!Number.isSafeInteger(number) || number < 1 || !SHA.test(expectedHead ?? "")) return fail("event-identity");
   const pull = await reader.get(`${reader.prefix}/pulls/${number}`);
   // Invariant: a decision certifies only the head this event named; a newer push receives its own run.
@@ -77,6 +79,10 @@ export async function checkDelivery({ reader, number, expectedHead, autoMergeEna
     // Invariant: attribution is refused before anything else can pass, because a merge makes it permanent.
     const attribution = await inspectAttribution(reader, pull);
     if (attribution) return fail("agent-attribution", attribution);
+    // A clone without the pre-push hook is caught here; a squash merge would copy a branch author's address into a
+    // Co-authored-by trailer on the default branch.
+    const addresses = await inspectAddresses(reader, pull);
+    if (addresses) return fail("commit-address", addresses);
     const instructions = await inspectInstructions(reader, pull, { onRulesTouched });
     if (instructions) return fail("repository-instructions", instructions);
     const batch = await inspectBatch(pull);
@@ -147,6 +153,7 @@ const EXPLANATION = {
   "repository-rules-merge-pending": "A stable prospective merge could not be verified within the retry window. No policy or head was certified.",
   "repository-instructions": "Keep AGENTS.md identical to the shared template and CLAUDE.md as only @AGENTS.md. Use .delivery/repo.json for declared policies and cataloged project skills, not new or extended native instruction files.",
   "agent-attribution": "A commit, the title or the body names an AI agent as author or co-author. Rewrite those commits under the maintainer identity without the trailer (git rebase, then git push --force-with-lease), so the squash merge cannot copy the agent into the contributors.",
+  "commit-address": "A commit authored since the commit address rule began names someone by an address that is not a GitHub no-reply address, as author, committer or in a trailer such as Co-authored-by or Signed-off-by. The named commits and fields say where; the address itself is never shown.",
   "archive-deadline": "The check stopped at its own time limit, before the job limit, because its GitHub reads had not finished. It certifies nothing. The progress lines in the step log show how many reads it made and of which kind: rerun the failed job, and if it stops again, they name the slow reads.",
 };
 

@@ -6,6 +6,7 @@ import { delimiter, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { bootstrap, commandOnPath } from "../scripts/bootstrap.mjs";
 import { managedRoot } from "../scripts/managed-copy.mjs";
+import { prePushHook } from "../scripts/pre-push-hook.mjs";
 
 const roots: string[] = [];
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
@@ -27,10 +28,10 @@ async function upstream() {
 
 describe("bootstrap", () => {
   it("sets a machine up once, then stays silent and cheap until the copy is an hour old", async () => {
-    const { origin, home } = await upstream();
+    const { root, origin, home } = await upstream();
     const linked: string[] = [];
     let present = false;
-    const options = { home, url: origin, link: async (root: string) => { linked.push(root); present = true; return "linked the delivery command"; }, onPath: async () => present, misplaced: async () => [] };
+    const options = { home, url: origin, link: async (root: string) => { linked.push(root); present = true; return "linked the delivery command"; }, onPath: async () => present, misplaced: async () => [], repository: root };
 
     const first = await bootstrap(options);
     expect(first[0]).toContain("downloaded");
@@ -56,8 +57,8 @@ describe("bootstrap", () => {
   });
 
   it("restores a removed skill link without downloading again", async () => {
-    const { origin, home } = await upstream();
-    const options = { home, url: origin, link: async () => "linked the delivery command", onPath: async () => true, misplaced: async () => [] };
+    const { root, origin, home } = await upstream();
+    const options = { home, url: origin, link: async () => "linked the delivery command", onPath: async () => true, misplaced: async () => [], repository: root };
     await bootstrap(options);
     await writeFile(join(managedRoot(home), ".git", "FETCH_HEAD"), "");
     await rm(join(home, ".agents", "skills", "change-delivery"), { recursive: true, force: true });
@@ -75,10 +76,22 @@ describe("bootstrap", () => {
   });
 
   it("keeps going when linking the command fails", async () => {
-    const { origin, home } = await upstream();
-    const lines = await bootstrap({ home, url: origin, link: async () => { throw new Error("npm is missing"); }, onPath: async () => false });
+    const { root, origin, home } = await upstream();
+    const lines = await bootstrap({ home, url: origin, link: async () => { throw new Error("npm is missing"); }, onPath: async () => false, repository: root });
     expect(lines).toContain("shared workflow: command link failed: npm is missing");
     expect(lines.at(-1)).toContain("turned Claude Code attribution off");
+  });
+
+  // Intent: every repository that runs the bootstrap gets the shared commit address check (docs/commit-addresses.md).
+  it("gives the clone it runs in the shared pre-push hook, once", async () => {
+    const { root, origin, home } = await upstream();
+    const clone = join(root, "clone");
+    git(root, "init", "--quiet", clone);
+    const options = { home, url: origin, link: async () => "linked the delivery command", onPath: async () => true, misplaced: async () => [], repository: clone };
+    expect(await bootstrap(options)).toContainEqual(expect.stringMatching(/^installed the shared pre-push hook .*\/\.git\/hooks\/pre-push$/));
+    expect(await readFile(join(clone, ".git", "hooks", "pre-push"), "utf8")).toBe(prePushHook(managedRoot(home)));
+    await writeFile(join(managedRoot(home), ".git", "FETCH_HEAD"), "");
+    expect(await bootstrap(options)).toEqual([]);
   });
 
   it("finds a command on the PATH by its platform file names", async () => {

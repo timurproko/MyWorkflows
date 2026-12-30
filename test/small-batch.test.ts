@@ -49,7 +49,8 @@ function fixture({ opted = true, body = accumulating, draft = true, updated = fa
     }), pages: vi.fn(async () => files), ancestor: vi.fn(async () => { if (behind) throw Object.assign(new Error(), { archiveCode: "commit-ancestry" }); }) };
   const publisher = { repository, actor: "delivery[bot]", ready: vi.fn() };
   const reconcile = () => reconcileFinalization({ reader, publisher, number: 5, toolRoot: "unused" });
-  const check = () => checkDelivery({ reader, number: 5, expectedHead: head, inspectMarkers: async () => null, inspectAttribution: async () => null });
+  const check = () => checkDelivery({ reader, number: 5, expectedHead: head, inspectMarkers: async () => null, inspectAttribution: async () => null,
+    inspectAddresses: async () => null });
   return { pull, routes, reader, publisher, reconcile, check };
 }
 
