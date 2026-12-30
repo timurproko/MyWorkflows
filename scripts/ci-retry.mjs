@@ -61,7 +61,8 @@ export function retryClient(env, gh = (args) => execFileSync("gh", args, {
   const read = (path) => JSON.parse(gh(["api", `repos/${repo}/${path}`]));
   const loadArtifact = (runId, name, file) => retryArtifactDocument(gh, repo, runId, name, file);
   const readLog = (jobId) => readJobLog(env, jobId, request);
-  return { env, repo, read, mergeRetry, loadArtifact, readLog };
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  return { env, repo, read, mergeRetry, loadArtifact, readLog, wait };
 }
 
 function sameRun(candidate, source) {
@@ -133,6 +134,7 @@ function pullSnapshot({ env, repo, read }) {
 }
 
 function githubMerge({ read }, { github, ...observed }) {
+  need(github.mergeable !== null, "GitHub has not computed mergeability yet; re-run all jobs again once it has");
   need(github.mergeable === true && sha(github.merge), "GitHub has not confirmed a clean merge; wait for mergeability or resolve the conflict");
   const { merge } = github;
   const commit = read(`commits/${merge}`);
@@ -144,7 +146,18 @@ function githubMerge({ read }, { github, ...observed }) {
   return { ...observed, merge, tree, ...(mergeBase !== observed.base ? { staleBase: mergeBase } : {}) };
 }
 
-const snapshot = (client) => githubMerge(client, pullSnapshot(client));
+// After the default branch moves GitHub answers mergeable: null while a background job recomputes the verdict, and
+// documents asking again. A busy default branch is exactly when retries happen, so the plan waits a bounded time.
+const mergeabilityWaits = [2_000, 4_000, 8_000, 16_000];
+
+async function snapshot(client) {
+  for (const delay of mergeabilityWaits) {
+    const observed = pullSnapshot(client);
+    if (observed.github.mergeable !== null) return githubMerge(client, observed);
+    await client.wait(delay);
+  }
+  return githubMerge(client, pullSnapshot(client));
+}
 
 function resolveMerge(client, target, inventory = false) {
   if (target.staleBase) {
@@ -210,7 +223,7 @@ function sourceCheck({ read }, receipt) {
 }
 
 export async function prepareRetry(client, loadConfig) {
-  const observed = snapshot(client);
+  const observed = await snapshot(client);
   const config = normalizeConfig(loadConfig(observed.base));
   const source = client.read(`actions/runs/${observed.runId}/attempts/1/jobs?per_page=100`);
   const required = sourceGate(source);

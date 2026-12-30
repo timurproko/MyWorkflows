@@ -222,7 +222,9 @@ The tested merge has the default tip the planner read and the unchanged PR head 
 SHA is not a veto: the planner pins the branch tip independently. When the test merge still names an older ancestor,
 the planner fetches the branch and the PR head and computes the clean merge in an isolated Git repository. The test
 job reproduces that commit and tree before checkout, also after the default branch has moved on, as long as the
-planned tip is still in its history. No branch or synthetic commit is pushed.
+planned tip is still in its history. No branch or synthetic commit is pushed. Right after the default branch moves,
+GitHub reports no mergeability verdict while it recomputes one; the planner asks again for up to 30 seconds and
+refuses only if GitHub still has none or reports a conflict.
 
 After the tests pass, the aggregate verifies the current attempt, head and tested tree again. A pull request may merge
 without updating to its default branch when they do not conflict, so a default branch that moved on after the plan

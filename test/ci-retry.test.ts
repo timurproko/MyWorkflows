@@ -622,6 +622,22 @@ describe("retry after the default branch moves on", () => {
     });
   });
 
+  // GitHub answers mergeable: null while its background job recomputes the verdict after main moves, and documents asking again.
+  it("plans once GitHub's pending mergeability verdict arrives, and refuses after a bounded wait without one", async () => {
+    const state = fixture();
+    state.pr.mergeable = null;
+    const waits: number[] = [];
+    state.client.wait = async (ms: number) => { waits.push(ms); state.pr.mergeable = true; };
+    expect((await state.plan()).plan.mode).toBe("retry");
+    expect(waits).toHaveLength(1);
+    state.pr.mergeable = null;
+    waits.length = 0;
+    state.client.wait = async (ms: number) => { waits.push(ms); };
+    await expect(state.plan()).rejects.toThrow("GitHub has not computed mergeability yet");
+    expect(waits.length).toBeGreaterThan(1);
+    expect(waits.reduce((total, ms) => total + ms, 0)).toBeLessThanOrEqual(30_000);
+  });
+
   it("refuses the gate when the moved main conflicts with the unchanged head", async () => {
     await withGitMerge("fresh", async (state, _git, { advance }) => {
       const retry = await state.plan();
