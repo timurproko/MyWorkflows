@@ -35,6 +35,7 @@ const repairs: [string, string][] = [
   ["snapshot-changed", "Rerun delivery after the PR body, draft state and target stabilize; no snapshot was certified."],
   ["awaiting-finalization", "Read the finalizer refusal, repair the named artifacts or open outcomes, and rerun trusted finalization for this head."],
   ["agent-attribution", "Rewrite attributed commits under the maintainer identity without agent trailers and push with --force-with-lease."],
+  ["commit-address", "Set your GitHub no-reply address as user.email, rewrite the named commits and trailers with it and push with --force-with-lease."],
   ["live-marker-committed", "Remove reserved live markers from publication and introduced commits; history repair needs the person's explicit permission. Never publish live source as a workaround."],
   ["live-marker-evidence", "Restore complete immutable tree and introduced-commit evidence, then rerun delivery; unknown marker evidence cannot pass."],
   ["repository-instructions repository-rules", "Run delivery instructions to diagnose the candidate. Keep managed instructions unchanged and use only the declared .delivery/repo.json schema and catalog."],

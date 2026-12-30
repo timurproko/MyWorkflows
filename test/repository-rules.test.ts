@@ -19,7 +19,7 @@ const entry = (path: string, sha: string, type = "tree", mode = type === "tree" 
 const pull = { state: "open", draft: true, number: 5, head: { sha: head }, base: { ref: "trunk", sha: target, repo: { full_name: repository } }, body: "" };
 const apiRef = (ref: string, sha: string) => ({ ref: `refs/${ref}`, object: { sha, type: "commit" } });
 const prRoute = `${prefix}/pulls/5`, mergeRoute = `${prefix}/git/ref/pull/5/merge`;
-const checkDependencies = { inspectMarkers: async () => null, inspectAttribution: async () => null,
+const checkDependencies = { inspectMarkers: async () => null, inspectAttribution: async () => null, inspectAddresses: async () => null,
   inspectUnassociated: async () => ({ blocked: false }) };
 const tree = (sha: string, ...entries: ReturnType<typeof entry>[]) => ({ sha, tree: entries, truncated: false });
 function remote(text: string | object, files = [{ filename: ".delivery/repo.json" }]) {
@@ -253,7 +253,7 @@ describe("repository policy schema and snapshots", () => {
   it("rejects unknown policy in draft and ready PRs and never reads an untouched layer in either path", async () => {
     const { reader, routes } = remote({ version: 1, merge: "anything" });
     const check = () => checkDelivery({ reader, number: 5, expectedHead: head, inspectMarkers: async () => null,
-      inspectAttribution: async () => null, inspectUnassociated: async () => ({ blocked: false }) });
+      inspectAttribution: async () => null, inspectAddresses: async () => null, inspectUnassociated: async () => ({ blocked: false }) });
     await expect(check()).resolves.toMatchObject({ outcome: "fail", reason: "repository-instructions", detail: expect.stringContaining("unknown key") });
     routes[`${prefix}/pulls/5`] = { ...pull, draft: false };
     await expect(check()).resolves.toMatchObject({ outcome: "fail", reason: "repository-instructions" });

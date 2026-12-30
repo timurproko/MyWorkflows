@@ -446,8 +446,15 @@ stop; a new attempt needs a new request.
   no "Generated with" line, in commits, PR titles or PR bodies. A squash merge copies every branch author into
   the merged commit, so one agent-authored commit puts the agent in the repository's contributors permanently.
   The `Delivery check` fails with `agent-attribution` when it finds one: rewrite those commits under the
-  maintainer's identity without the trailer and push with `--force-with-lease`. This is the one case where
-  rewriting pushed history is allowed, and never after the bot's finalization commit without pulling it first.
+  maintainer's identity without the trailer and push with `--force-with-lease`. This and a refused commit address
+  (below) are the only cases where rewriting pushed history is allowed, and never after the bot's finalization
+  commit without pulling it first.
+- Commits name people only by GitHub no-reply addresses (`<id>+<login>@users.noreply.github.com`): as author,
+  committer and in every trailer. Never put a personal or work address in a commit, its message or its files, and
+  never print one in a report, log or comment. The pre-push hook (`delivery pre-push`) and the `Delivery check`
+  (`commit-address`) refuse new commits that break this, naming commits and fields only: set the no-reply address
+  as `user.email`, rewrite the named commits of your branch and push with `--force-with-lease`. Commits from before
+  the rule began, and the default branch's history, stay as they are. See [the rule](../../docs/commit-addresses.md).
 - A command for the maintainer to run is exactly one Git Bash line in one fenced block, starting with
   `cd <absolute path> && ...`, with forward-slash paths.
 - Protect uncommitted and unpublished work, other tasks' worktrees and the primary checkout. Respect locks
