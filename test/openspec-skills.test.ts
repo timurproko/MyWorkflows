@@ -113,8 +113,10 @@ describe("OpenSpec skills", () => {
       }
     }
     const linked = await readFile(join(home, ".agents", "skills", "openspec-propose", "SKILL.md"), "utf8");
-    expect(linked).toContain("recovery: agent");
     expect(linked).toContain("`delivery openspec list --json`");
+    // From OpenSpec 2.5.0 the recovery rule moved out of SKILL.md into the reference the skill reads on demand.
+    const recovery = await readFile(join(home, ".agents", "skills", "openspec-propose", "references", "project-recovery.md"), "utf8");
+    expect(recovery).toContain("recovery: agent");
     expect(linked).not.toContain("version 2.0.0");
   }, 35_000);
 
