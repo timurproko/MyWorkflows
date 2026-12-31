@@ -399,10 +399,11 @@ describe("trend judge and several workflows", () => {
 // a1's Full regression of Dec 27 2026: GitHub cancelled the macOS 15 lane before any step, since no hosted runner
 // acquired it, and the gate that needs every lane failed. Runner recovery reruns such a run until max_attempt; after
 // that the triage proposes the fix, which must name the lane and leave out the gate a1's ignore_jobs names (task brief:
-// jobs cancelled before any step, and ignore_jobs in the triage's own job filter). The jobs are a1's own reading.
+// jobs cancelled before any step, and ignore_jobs in the triage's own job filter). The jobs and logs are a1's own readings.
 describe("a run whose lane never started", () => {
-  const { jobs } = JSON.parse(readFileSync("test/fixtures/nightly-triage/a1-unstarted-lane.json", "utf8"));
+  const { jobs, gateLog } = JSON.parse(readFileSync("test/fixtures/nightly-triage/a1-unstarted-lane.json", "utf8"));
   const RUN = 52047012601;
+  const GATE_JOB = 160934395843;
   const MACOS = "Full regression / Complete non-physical regression (macos-15, node 24)";
   let repo: string;
   beforeAll(() => { repo = mkdtempSync(join(tmpdir(), "triage-lane-")); });
@@ -417,7 +418,10 @@ describe("a run whose lane never started", () => {
       ignoreJobs: "Complete regression required",
       clients: { repository: client, workflow: client, actions: client },
       // GitHub keeps no log for a job that never started: reading the lane's answered HTTP 404 (BlobNotFound).
-      readJobLog: async (id: number) => { throw new Error(`job ${id} log: HTTP 404`); },
+      readJobLog: async (id: number) => {
+        if (id === GATE_JOB) return gateLog;
+        throw new Error(`job ${id} log: HTTP 404`);
+      },
       failedTests: () => [], download: () => {}, git: (...g: string[]) => (g[0] === "rev-parse" ? SHA : ""), log: () => {},
     });
     expect(plan).toBe("open");
