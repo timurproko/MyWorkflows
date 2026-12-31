@@ -112,9 +112,11 @@ function pullSnapshot({ env, repo, read }) {
   need(env.GITHUB_EVENT_NAME === "pull_request" && id(env.GITHUB_RUN_ATTEMPT) && attempt >= 2 && id(env.GITHUB_RUN_ID),
     "re-run all jobs of the failed pull_request workflow");
   const run = read(`actions/runs/${env.GITHUB_RUN_ID}/attempts/1`);
+  // A cancelled first attempt holds no complete list of failed tests, so every rerun of it plans the first run again.
+  const cancelled = run.conclusion === "cancelled";
   need(String(run.id) === env.GITHUB_RUN_ID && id(run.workflow_id) && id(run.check_suite_id) && run.event === "pull_request"
-    && run.status === "completed" && run.conclusion === "failure" && run.run_attempt === 1,
-  "the source must be a completed, failed first attempt of this pull_request run");
+    && run.status === "completed" && (run.conclusion === "failure" || cancelled) && run.run_attempt === 1,
+  "the source must be a completed first attempt of this pull_request run that failed or was cancelled");
   need(run.pull_requests?.length === 1 && id(run.pull_requests[0].number), "the source does not identify exactly one pull request");
   const number = run.pull_requests[0].number;
   const pr = read(`pulls/${number}`);
@@ -125,12 +127,13 @@ function pullSnapshot({ env, repo, read }) {
   const head = pr.head.sha;
   need(sha(head) && head === run.head_sha, "the failed run is not for the current PR head");
   const current = verifyLatestAttempt(read, run, attempt);
-  const artifactBefore = firstRetryStart(read, run, current);
+  // Only a failed first attempt's evidence is read, so only its later attempts must prove they ran no tests.
+  const artifactBefore = cancelled ? undefined : firstRetryStart(read, run, current);
   // The PR base field and the rerun's event SHA may both predate the live default tip.
   const base = read(`branches/${encodeURIComponent(branch)}`).commit?.sha;
   need(sha(base), "GitHub did not identify the live default-branch tip");
   return { number, runId: run.id, suiteId: run.check_suite_id, attempt, artifactBefore, branch, base, head,
-    github: { mergeable: pr.mergeable, merge: pr.merge_commit_sha } };
+    ...(cancelled ? { cancelled } : {}), github: { mergeable: pr.mergeable, merge: pr.merge_commit_sha } };
 }
 
 function githubMerge({ read }, { github, ...observed }) {
@@ -222,8 +225,13 @@ function sourceCheck({ read }, receipt) {
     && job.name === gate && job.status === "completed" && job.conclusion === "failure", `the failed ${gate} check is not a native first-attempt job`);
 }
 
+// Returns null when the first attempt was cancelled: the caller then plans the pull request's first run again.
 export async function prepareRetry(client, loadConfig) {
   const observed = await snapshot(client);
+  if (observed.cancelled) {
+    console.log(`CI plan: the first attempt of run ${observed.runId} was cancelled, so attempt ${observed.attempt} plans the pull request's first run again`);
+    return null;
+  }
   const config = normalizeConfig(loadConfig(observed.base));
   const source = client.read(`actions/runs/${observed.runId}/attempts/1/jobs?per_page=100`);
   const required = sourceGate(source);

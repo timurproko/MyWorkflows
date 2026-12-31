@@ -220,8 +220,9 @@ async function main() {
   if (process.env.GITHUB_EVENT_NAME === "pull_request" && Number(process.env.GITHUB_RUN_ATTEMPT) > 1
     && Object.values(config.jobs).some((job) => job.retryStep)) {
     const client = retryClient(process.env);
-    ({ plan, receipt } = await prepareRetry(client, (base) => retryConfig(client, configPath, base)));
-  } else {
+    ({ plan, receipt } = await prepareRetry(client, (base) => retryConfig(client, configPath, base)) ?? {});
+  }
+  if (!plan) {
     const ctx = gather({ env: process.env, config, cwd: process.cwd() });
     plan = planCi(raw, ctx);
     reads = ctx.reads;

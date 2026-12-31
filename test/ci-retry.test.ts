@@ -263,10 +263,10 @@ describe("native retry source freshness", () => {
     expect((await state.plan()).plan.mode).toBe("retry");
   });
 
-  it("refuses a second attempt when the first one was not a completed failure", async () => {
+  it("refuses a second attempt when the first one neither failed nor was cancelled", async () => {
     const state = fixture();
     state.run.conclusion = "success";
-    await expect(state.plan()).rejects.toThrow("the source must be a completed, failed first attempt");
+    await expect(state.plan()).rejects.toThrow("the source must be a completed first attempt of this pull_request run that failed or was cancelled");
   });
 
   it("refuses the old default-branch dispatch", async () => {
@@ -365,6 +365,101 @@ describe("native recovery after planning stopped before tests", () => {
     second.jobs[0].conclusion = "success";
     await expect(state.plan()).rejects.toThrow("attempt 2 did not stop in Plan");
     expect(finishRequired({ ...retry, needs: passed }, state.client).problems[0]).toContain("attempt 2 did not stop in Plan");
+  });
+});
+
+// Source: five pull request runs whose first attempt was cancelled, before any job ran or after some jobs passed.
+// Re-run all jobs then stopped in Plan, so each pull request had to be closed and reopened to get a new run.
+const cancelledFirstAttempts = {
+  "before any job ran": {
+    artifacts: [] as string[],
+    jobs: ["Plan", "Node tests", "matrix.name", "Host build and tests", "CI required", "Merge the full run's footprints"]
+      .map((name) => ({ name, status: "completed", conclusion: "cancelled", steps: [] })),
+  },
+  "after some jobs passed": {
+    artifacts: ["ci-plan"],
+    jobs: [
+      { name: "Plan", status: "completed", conclusion: "success", steps: [{ name: "Run timurproko/MyWorkflows/actions/ci-plan@main", conclusion: "success" }] },
+      { name: "Node tests", status: "completed", conclusion: "success", steps: [{ name: "Run timurproko/MyWorkflows/actions/ci-record@main", conclusion: "success" }] },
+      ...Array.from({ length: 8 }, (_, i) => ({ name: `Control-panel tests ${i + 1}/8`, status: "completed", conclusion: "cancelled", steps: [] })),
+      { name: "Host build and tests", status: "completed", conclusion: "skipped", steps: [] },
+      { name: "Merge the full run's footprints", status: "completed", conclusion: "cancelled", steps: [] },
+      { name: "CI required", status: "completed", conclusion: "cancelled", steps: [] },
+    ],
+  },
+};
+
+function cancelFirstAttempt(state: ReturnType<typeof fixture>, shape: keyof typeof cancelledFirstAttempts) {
+  const { jobs, artifacts } = cancelledFirstAttempts[shape];
+  state.run.conclusion = "cancelled";
+  state.responses.set(`actions/runs/${runId}/attempts/1/jobs?per_page=100`, { total_count: jobs.length, jobs });
+  for (const name of state.reports.keys()) {
+    if (!artifacts.includes(name)) state.responses.set(`actions/runs/${runId}/artifacts?name=${name}&per_page=2`, { total_count: 0, artifacts: [] });
+  }
+  const reads: string[] = [];
+  const read = state.client.read;
+  state.client.read = (path: string) => { reads.push(path); return read(path); };
+  return reads;
+}
+
+describe("native rerun after a cancelled first attempt", () => {
+  it.each(Object.keys(cancelledFirstAttempts) as (keyof typeof cancelledFirstAttempts)[])(
+    "leaves the plan to the first-run planner when the first attempt was cancelled %s, reading none of its jobs or evidence", async (shape) => {
+      const state = fixture();
+      const reads = cancelFirstAttempt(state, shape);
+      const output = vi.spyOn(console, "log").mockImplementation(() => {});
+      try {
+        expect(await state.plan()).toBeNull();
+        expect(output.mock.calls).toEqual([[`CI plan: the first attempt of run ${runId} was cancelled, so attempt 2 plans the pull request's first run again`]]);
+      } finally { output.mockRestore(); }
+      expect(reads.filter((path) => /\/jobs|\/artifacts|^check-runs\//.test(path))).toEqual([]);
+      expect(state.logRequest).not.toHaveBeenCalled();
+    });
+
+  it("lets CI required pass on the first-run plan, which carries no retry receipt", async () => {
+    const state = fixture();
+    cancelFirstAttempt(state, "after some jobs passed");
+    expect(await state.plan()).toBeNull();
+    // The plan the first run of this pull request gets; the gate's action passes ci-plan's empty retry output on as is.
+    const plan = { mode: "reached", jobs: { "control-panel": { state: "run" }, node: { state: "run" }, native: { state: "skip" } }, retryJobs: ["control-panel"] };
+    const needs = { ...passed, node: { result: "success" } };
+    expect(finishRequired({ plan, needs, receipt: "" }, state.client)).toEqual({ ok: true, problems: [] });
+  });
+
+  it("keeps refusing a changed head, a conflict with the default branch and a run that is not this pull request's latest", async () => {
+    const state = fixture();
+    cancelFirstAttempt(state, "before any job ran");
+    state.pr.head.sha = priorBase;
+    await expect(state.plan()).rejects.toThrow("the failed run is not for the current PR head");
+    state.pr.head.sha = head;
+    state.pr.mergeable = false;
+    await expect(state.plan()).rejects.toThrow("has not confirmed a clean merge");
+    state.pr.mergeable = true;
+    state.run.pull_requests = [];
+    await expect(state.plan()).rejects.toThrow("the source does not identify exactly one pull request");
+    state.run.pull_requests = [{ number: state.pr.number }];
+    Object.assign(state.listing.workflow_runs[0], { id: 52553867948, status: "queued", conclusion: null, run_attempt: 1 });
+    await expect(state.plan()).rejects.toThrow("a newer run replaced the source run");
+  });
+
+  it("plans the first run again on a third attempt after the second was cancelled too", async () => {
+    const state = fixture();
+    cancelFirstAttempt(state, "before any job ran");
+    state.responses.set(`actions/runs/${runId}/attempts/2`, { ...state.current, status: "completed", conclusion: "cancelled" });
+    state.env.GITHUB_RUN_ATTEMPT = "3";
+    Object.assign(state.current, { run_attempt: 3, run_started_at: "2026-12-29T13:49:00Z" });
+    Object.assign(state.listing.workflow_runs[0], state.current);
+    expect(await state.plan()).toBeNull();
+  });
+
+  it("still refuses a third attempt after a failed first attempt's file retry was cancelled", async () => {
+    const state = fixture();
+    const { prior, jobs } = advanceAfterInterruptedRetry(state);
+    prior.conclusion = "cancelled";
+    Object.assign(jobs[0], { conclusion: "success", steps: [{ conclusion: "success" }] });
+    Object.assign(jobs[1], { conclusion: "cancelled", steps: [] });
+    Object.assign(jobs[3], { name: "Control-panel tests 4/8", conclusion: "cancelled", steps: [{ conclusion: "cancelled" }] });
+    await expect(state.plan()).rejects.toThrow("attempt 2 is not a verified completed failure of this pull_request run");
   });
 });
 
