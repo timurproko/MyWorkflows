@@ -30,7 +30,9 @@ on:
         type: number
         default: 3
       ignore_jobs:
-        description: Downstream gates, one pattern per line (* matches any text), that fail only because a job they need never ran
+        description: >-
+          Downstream gates, one pattern per line (* matches any text), that fail only because a job they need never ran.
+          Runner recovery does not count them and the triage leaves them out of the failed jobs it lists
         type: string
         default: CI required
       trend_command:
@@ -153,5 +155,6 @@ jobs:
           TREND_COMMAND: ${{ inputs.trend_command }}
           TREND_ARTIFACTS: ${{ inputs.trend_artifacts }}
           TREND_RUNS: ${{ inputs.trend_runs }}
+          IGNORE_JOBS: ${{ inputs.ignore_jobs }}
         shell: bash
         run: node tools/scripts/nightly-triage.mjs --repo work --run "$RUN_ID" --author "$AUTHOR"
