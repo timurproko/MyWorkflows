@@ -1,0 +1,25 @@
+name: OpenSpec finalization
+description: Say whether the OpenSpec change a pull request links is finalized at the event's head, by the Delivery check's rule.
+inputs:
+  token:
+    description: Token that reads the calling repository's contents (contents read)
+    required: false
+    default: ${{ github.token }}
+outputs:
+  linked:
+    description: "true when the pull request description's Automation block links an OpenSpec change, else false"
+    value: ${{ steps.state.outputs.linked }}
+  change:
+    description: The linked change's name; empty when nothing is linked
+    value: ${{ steps.state.outputs.change }}
+  finalized:
+    description: "true when the event head's tree holds the linked change's dated archive folder, else false; a tree holding both that folder and the active one fails the step"
+    value: ${{ steps.state.outputs.finalized }}
+runs:
+  using: composite
+  steps:
+    - id: state
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+      run: node "$GITHUB_ACTION_PATH/../../scripts/openspec-finalization-state.mjs"
