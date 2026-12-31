@@ -238,7 +238,7 @@ async function main() {
     appendFileSync(process.env.GITHUB_OUTPUT, [
       `mode=${plan.mode}`,
       `plan=${JSON.stringify({ mode: plan.mode, jobs: Object.fromEntries(Object.entries(states).map(([id, state]) => [id, { state }])),
-        ...(retryJobs.length ? { retryJobs } : {}) })}`,
+        ...(retryJobs.length ? { retryJobs } : {}), ...(plan.flaked ? { flaked: plan.flaked } : {}) })}`,
       `jobs=${JSON.stringify(states)}`,
       `matrix=${JSON.stringify(plan.matrix)}`,
       `checkout=${receipt?.merge ?? ""}`,

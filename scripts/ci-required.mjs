@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // The one aggregate check a repository requires: it passes only when the plan says what ran and the jobs agree.
 //   node ci-required.mjs --plan '<plan json>' --needs '<toJSON(needs)>' [--ignore plan]
-import { appendFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readError } from "./ci-artifacts.mjs";
 import { captureRetryEvidence, retryEvidenceLines } from "./ci-retry-evidence.mjs";
@@ -54,6 +55,25 @@ export function finishRequired({ plan, needs, ignore, receipt }, client) {
   }
 }
 
+/**
+ * The document the flaky-test triage reads: the tests the first attempt failed, in a retry that then passed, with the
+ * repository, run and pull request. Null when nothing named a test or file, so no artifact is uploaded.
+ */
+export function flakyDocument({ plan, receipt, env }) {
+  const { flaked } = typeof plan === "string" ? JSON.parse(plan) : plan;
+  const tests = (flaked ?? []).flatMap(({ job, group, files, tests: named }) => {
+    const covered = new Set(named.map((t) => t.file));
+    // A report written before reports named tests still records the file that flaked.
+    return [...named.map(({ file, name }) => ({ job, group, file, name })),
+      ...files.filter((file) => !covered.has(file)).map((file) => ({ job, group, file, name: null }))];
+  });
+  if (!tests.length) return null;
+  const { number, head } = typeof receipt === "string" ? JSON.parse(receipt) : receipt;
+  const server = env.GITHUB_SERVER_URL ?? "https://github.com";
+  return { version: 1, repository: env.GITHUB_REPOSITORY, runId: Number(env.GITHUB_RUN_ID), attempt: Number(env.GITHUB_RUN_ATTEMPT),
+    pullRequest: number, head, runUrl: `${server}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`, tests };
+}
+
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const argv = process.argv.slice(2);
   const arg = (name) => { const i = argv.indexOf(`--${name}`); return i >= 0 ? argv[i + 1] : undefined; };
@@ -76,4 +96,11 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   console.log(text.replace(/\r/g, "\\r").replace(/\n/g, "\n  "));
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${text}\n`);
   process.exitCode = ok ? 0 : 1;
+  if (ok && retry && process.env.CI_FLAKY_OUT) {
+    const document = flakyDocument({ plan, receipt: process.env.CI_RETRY_RECEIPT, env: process.env });
+    if (document) {
+      mkdirSync(dirname(process.env.CI_FLAKY_OUT), { recursive: true });
+      writeFileSync(process.env.CI_FLAKY_OUT, `${JSON.stringify(document, null, 2)}\n`);
+    }
+  }
 }

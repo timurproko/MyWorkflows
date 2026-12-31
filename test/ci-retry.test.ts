@@ -150,11 +150,18 @@ function hideArtifacts(state: ReturnType<typeof fixture>) {
 describe("first-attempt evidence after GitHub stops serving artifacts", () => {
   it("recovers the original plan and the two failed groups from the failed native gate log", async () => {
     const state = fixture();
+    state.artifacts.set("failed-tests-control-panel-4/failed-tests.json",
+      { version: 1, job: "control-panel", group: "4", files: [animation], tests: [{ file: animation, name: "fades in" }] });
     const evidence = checkpoint(state);
     expect(evidence).not.toBeNull();
     state.responses.set(gateLog, gateLines([...retryEvidenceLines(evidence), "CI required failed:"]));
     hideArtifacts(state);
     const { plan, receipt } = await state.plan();
+    // Source: the flaky-test triage needs the failed tests' names after the artifacts are gone; a retry that passes passes these.
+    expect(plan.flaked).toEqual([
+      { job: "control-panel", group: 4, files: [animation], tests: [{ file: animation, name: "fades in" }] },
+      { job: "control-panel", group: 5, files: [publish], tests: [] },
+    ]);
     expect(plan.jobs["control-panel"].files).toEqual([animation, publish]);
     expect(plan.matrix["control-panel"].include.map(({ group }) => group)).toEqual([4, 5]);
     expect(receipt.gateId).toBe(gateId);

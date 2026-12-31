@@ -5,7 +5,8 @@ name: Nightly triage
 # (actions/runner-recovery), up to max_attempt; the new attempt's completion triggers the caller again. Any other failure,
 # and a finding of the optional trend judge on a green run, opens or comments on one draft PR `fix/nightly-<date>`
 # labelled `nightly-failure`; a green run of a workflow whose failure that PR records is noted on it. It never merges,
-# marks ready or arms auto-merge. See docs/ci-planner.md.
+# marks ready or arms auto-merge. The same job then gathers the tests that passed only on a pull request's retry and opens
+# or updates one draft PR `fix(ci): flaky tests <date>` labelled `flaky-tests`. See docs/ci-planner.md.
 on:
   workflow_call:
     inputs:
@@ -158,3 +159,13 @@ jobs:
           IGNORE_JOBS: ${{ inputs.ignore_jobs }}
         shell: bash
         run: node tools/scripts/nightly-triage.mjs --repo work --run "$RUN_ID" --author "$AUTHOR"
+      # Also after a failed nightly step: the flaky-test list does not depend on this run's outcome. A rerun the same day
+      # changes nothing, because an open PR that already lists the same tests is left alone.
+      - name: Open or update the flaky-test pull request
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_WORKFLOW_TOKEN: ${{ github.token }}
+          AUTHOR: ${{ steps.author.outputs.value }}
+        shell: bash
+        run: node tools/scripts/flaky-triage.mjs --repo work --author "$AUTHOR"

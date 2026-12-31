@@ -5,6 +5,10 @@ const maxChunks = 1024;
 const id = (v) => Number.isSafeInteger(v) && v > 0;
 const entries = (value) => value && typeof value === "object" && !Array.isArray(value) ? Object.entries(value) : [];
 
+// The failed tests a report names, or none for a report written before reports named them.
+export const namedTests = (report) => (Array.isArray(report?.tests) ? report.tests : [])
+  .filter((t) => typeof t?.file === "string" && typeof t.name === "string").map(({ file, name }) => ({ file, name }));
+
 // null means the artifact is unavailable; undefined means GitHub showed contradictory provenance.
 export function readRetryArtifact({ read, loadArtifact }, runId, name, file, before = Infinity) {
   const path = `actions/runs/${runId}/artifacts?name=${encodeURIComponent(name)}&per_page=2`;
@@ -60,7 +64,7 @@ export function captureRetryEvidence(client, plan, needs, ignore) {
       if (report?.version !== 1 || report.job !== match[1] || String(report.group) !== match[2]
         || !Array.isArray(report.files) || report.files.some((file) => typeof file !== "string") || !report.files.length) continue;
       const { version, job, group, files } = report;
-      reports.push([name, { version, job, group, files }]);
+      reports.push([name, { version, job, group, files, tests: namedTests(report) }]);
     }
     if (page * 100 >= total_count) break;
   }

@@ -24,5 +24,14 @@ runs:
         CI_NEEDS: ${{ inputs.needs }}
         CI_IGNORE: ${{ inputs.ignore }}
         CI_RETRY_RECEIPT: ${{ inputs.retry }}
+        CI_FLAKY_OUT: ${{ runner.temp }}/flaky-from-retry/flaky-from-retry.json
         GH_TOKEN: ${{ github.token }}
       run: node "$GITHUB_ACTION_PATH/../../scripts/ci-required.mjs" --plan "$CI_PLAN" --needs "$CI_NEEDS" --ignore "$CI_IGNORE"
+    # A green retry means the tests its first attempt failed passed on the second try. The nightly triage reads these
+    # artifacts by their name prefix; an attempt that wrote no file uploads nothing.
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: flaky-from-retry-${{ github.run_id }}
+        path: ${{ runner.temp }}/flaky-from-retry/flaky-from-retry.json
+        retention-days: 14
+        if-no-files-found: ignore
