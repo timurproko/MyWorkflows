@@ -59,7 +59,7 @@ describe("gather", () => {
       "::warning title=CI plan::listing the scheduled and dispatched runs failed (HTTP 403: Resource not accessible by integration); planning without it",
     ]);
     expect(ctx.previous).toBeNull();
-    expect(readsSummary(ctx.reads)).toBe("GitHub reads: previous failed run none, footprint map from run none, tested-tree pull request none.");
+    expect(readsSummary(ctx.reads)).toBe("GitHub reads: previous failed run none, footprint map from run none, merged pull request none.");
   });
 
   it("reads the previous failed run, its jobs, reports and plan, and the map of the newest night whose footprints job passed", () => {
@@ -108,7 +108,7 @@ describe("gather", () => {
       changedSince: ["src/b.js"],
     });
     expect(ctx.footprints).toEqual({ version: 1, tests: { "test/a.test.js": ["src/a.js"] } });
-    expect(readsSummary(ctx.reads)).toBe("GitHub reads: previous failed run 91, footprint map from run 55, tested-tree pull request none.");
+    expect(readsSummary(ctx.reads)).toBe("GitHub reads: previous failed run 91, footprint map from run 55, merged pull request none.");
   });
 
   // Pull requests should test only what they reach from their first run, so a map from a dispatched full run counts as
@@ -158,7 +158,7 @@ describe("gather", () => {
         schedule: [],
         workflow_dispatch: [{ id: 51755825720, status: "in_progress", conclusion: null, created_at: "2026-12-25T08:32:10Z", map: true }],
       });
-      expect(readsSummary(ctx.reads)).toBe("GitHub reads: previous failed run none, footprint map from run 51755825720, tested-tree pull request none.");
+      expect(readsSummary(ctx.reads)).toBe("GitHub reads: previous failed run none, footprint map from run 51755825720, merged pull request none.");
     });
 
     it("keeps using the latest available map while a newer full run has only other artifacts", () => {
@@ -211,11 +211,11 @@ describe("gather", () => {
       const [finished, cancelled] = ["failure", "cancelled"].map((conclusion) => read(github(runs(conclusion))));
       expect(finished.previous).toMatchObject({ runId: 91, plan: { mode: "reached" } });
       expect(finished.previous).toEqual(cancelled.previous);
-      expect(readsSummary(finished.reads)).toBe("GitHub reads: previous failed run 91, footprint map from run none, tested-tree pull request none.");
+      expect(readsSummary(finished.reads)).toBe("GitHub reads: previous failed run 91, footprint map from run none, merged pull request none.");
     });
   });
 
-  describe("the default-branch push's tested-tree read", () => {
+  describe("the default-branch push's merged pull request read", () => {
     const pushEnv = () => {
       const event = join(repo, ".push-event.json");
       writeFileSync(event, JSON.stringify({ before: base, after: head, repository: { default_branch: "main" } }));
@@ -261,35 +261,138 @@ describe("gather", () => {
 
     it("names the merged pull request and its reached run when the tree is the same and fix and light runs also exist", () => {
       const ctx = read(github());
-      expect(ctx.push).toEqual({ testedMode: "reached" });
+      expect(ctx.push).toEqual({ testedMode: "reached", greenMode: "reached" });
       expect(ctx.reads.testedPullRequest).toBe(7);
     });
 
     it("prefers a green full run", () => {
-      expect(read(github({ modes: { 11: "reached", 12: "full" } })).push).toEqual({ testedMode: "full" });
+      expect(read(github({ modes: { 11: "reached", 12: "full" } })).push).toEqual({ testedMode: "full", greenMode: "full" });
     });
 
     // A native retry verifies only the failed files; it must not credit the original failed full plan to a default push.
+    // It still finishes testing the change, so the push runs its always jobs instead of the tests again.
     it("does not skip default-branch CI based on a successful focused retry of a failed full run", () => {
       const ctx = read(github({ modes: { 11: "full" }, retry: { id: 11, mode: "retry" } }));
-      expect(ctx.push).toEqual({ testedMode: null });
-      expect(ctx.reads.testedPullRequest).toBeNull();
+      expect(ctx.push).toEqual({ testedMode: null, greenMode: "retry" });
+      expect(planCi(raw, ctx).mode).toBe("checks");
     });
 
-    it("finds nothing tested when only fix, light or hold runs were green", () => {
-      expect(read(github({ modes: { 11: "fix", 12: "light", 13: "hold" } })).push).toEqual({ testedMode: null });
+    it("credits a green fix round with testing the change but not the tree", () => {
+      expect(read(github({ modes: { 11: "fix", 12: "light", 13: "hold" } })).push).toEqual({ testedMode: null, greenMode: "fix" });
     });
 
-    it("finds nothing when the pull request head has a different tree", () => {
+    it("credits the change but not the tree when the pull request head has a different tree", () => {
       const ctx = read(github({ trees: { [head]: "tree-1", "pr-head": "tree-2" } }));
-      expect(ctx.push).toEqual({ testedMode: null });
+      expect(ctx.push).toEqual({ testedMode: null, greenMode: "reached" });
+      expect(ctx.reads.testedPullRequest).toBe(7);
+    });
+
+    it("finds nothing when only light or hold runs were green", () => {
+      const ctx = read(github({ modes: { 12: "light", 13: "hold" } }));
+      expect(ctx.push).toEqual({ testedMode: null, greenMode: null });
       expect(ctx.reads.testedPullRequest).toBeNull();
     });
 
     it("finds nothing when no merged pull request names the commit", () => {
       const other = { number: 9, merge_commit_sha: "someone-else", merged_at: "2026-12-23T10:00:00Z", head: { sha: "pr-head" } };
       const unmerged = { number: 7, merge_commit_sha: head, merged_at: null, head: { sha: "pr-head" } };
-      for (const pulls of [[], [other], [unmerged]]) expect(read(github({ pulls })).push).toEqual({ testedMode: null });
+      for (const pulls of [[], [other], [unmerged]]) expect(read(github({ pulls })).push).toEqual({ testedMode: null, greenMode: null });
+    });
+  });
+
+  // Intent (owner's request): a merge with conflicts still runs the full suite. The repository is real, so git itself
+  // decides which merges of the default branch had conflicts to resolve.
+  describe("a pull request that merged the default branch", () => {
+    let work: string;
+    const shas: Record<string, string> = {};
+    const run = (...a: string[]) => execFileSync("git", ["-C", work, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    const save = (file: string, text: string, message: string) => {
+      writeFileSync(join(work, file), text);
+      run("add", "-A");
+      run("commit", "-q", "-m", message);
+      return run("rev-parse", "HEAD");
+    };
+
+    beforeAll(() => {
+      work = mkdtempSync(join(tmpdir(), "ci-gather-merge-"));
+      run("init", "-q", "-b", "main");
+      run("config", "user.name", "Test");
+      run("config", "user.email", "test@example.test");
+      run("config", "commit.gpgsign", "false");
+      mkdirSync(join(work, "src"));
+      mkdirSync(join(work, "test"));
+      for (const name of ["a", "b"]) {
+        writeFileSync(join(work, `src/${name}.js`), `export const ${name} = 1;\n`);
+        writeFileSync(join(work, `test/${name}.test.js`), `import assert from "node:assert/strict";\nimport { ${name} } from "../src/${name}.js";\nassert.ok(${name} > 0);\n`);
+      }
+      run("add", "-A");
+      run("commit", "-q", "-m", "feat: add planner fixture");
+      run("switch", "-q", "-c", "feature");
+      save("src/a.js", "export const a = 2;\n", "feat: raise a");
+      run("switch", "-q", "-c", "tidy", "main");
+      save("src/b.js", "export const b = 2;\n", "fix: raise b");
+      run("switch", "-q", "main");
+      shas.base = save("src/a.js", "export const a = 3;\n", "fix: raise a on the default branch");
+      run("switch", "-q", "feature");
+      // The same line changed on both sides: the merge stops on a conflict until it is resolved.
+      expect(() => run("merge", "-q", "--no-edit", "main")).toThrow();
+      writeFileSync(join(work, "src/a.js"), "export const a = 4;\n");
+      run("add", "-A");
+      run("commit", "-q", "--no-edit");
+      shas.conflict = run("rev-parse", "HEAD");
+      shas.after = save("test/a.test.js", "import assert from \"node:assert/strict\";\nimport { a } from \"../src/a.js\";\nassert.equal(a, 4);\n", "test: pin a");
+      run("switch", "-q", "tidy");
+      run("merge", "-q", "--no-edit", "main");
+      shas.clean = run("rev-parse", "HEAD");
+      // About thirty Git processes: past the 10 s hook default on Windows, as vitest.config.ts explains for tests.
+    }, 60_000);
+    afterAll(() => rmSync(work, { recursive: true, force: true }));
+
+    // Pull request 7's completed runs: none, or one green full run at the given head.
+    const github = (previousHead: string | null) => (args: string[]) => {
+      if (args[0] === "run") {
+        const [, , id, , , , pattern, , dir] = args;
+        if (pattern !== "ci-plan" || !previousHead || id !== "91") throw Object.assign(new Error("x"), { stderr: "no valid artifacts found to download" });
+        writeFileSync(join(dir, "ci-plan.json"), JSON.stringify({ version: 1, mode: "full", jobs: {} }));
+        return "";
+      }
+      const path = args[1];
+      if (path.includes("event=pull_request&status=completed")) {
+        return JSON.stringify({ workflow_runs: previousHead ? [{ id: 91, conclusion: "success", created_at: "2026-12-23T09:00:00Z", head_sha: previousHead, pull_requests: [{ number: 7 }] }] : [] });
+      }
+      if (/event=(schedule|workflow_dispatch)&/.test(path)) return JSON.stringify({ workflow_runs: [] });
+      throw new Error(`unexpected ${path}`);
+    };
+    const read = (headSha: string, previousHead: string | null = null) => {
+      run("switch", "-q", "--detach", headSha);
+      const event = join(work, ".event.json");
+      writeFileSync(event, JSON.stringify({ pull_request: { number: 7, draft: false, base: { sha: shas.base }, head: { sha: headSha } }, repository: { default_branch: "main" } }));
+      vi.spyOn(console, "log").mockImplementation(() => {});
+      const ctx = gather({ env: { ...env, GITHUB_EVENT_PATH: event }, config, cwd: work, gh: github(previousHead) });
+      expect(logged().filter((l) => l.startsWith("::warning"))).toEqual([]);
+      return ctx;
+    };
+
+    it("finds the merge that resolved a conflict and plans the full suite", () => {
+      const ctx = read(shas.conflict);
+      expect(ctx.conflictMerge).toBe(shas.conflict);
+      expect(planCi(raw, ctx)).toMatchObject({ mode: "full", jobs: { node: { full: true, files: ["test/a.test.js", "test/b.test.js"] } } });
+    });
+
+    it("finds nothing for a clean update from the default branch", () => {
+      const ctx = read(shas.clean);
+      expect(ctx.conflictMerge).toBeNull();
+      expect(planCi(raw, ctx).mode).toBe("reached");
+    });
+
+    it("runs the full suite once: a later push after the conflict merge's run is a first run again", () => {
+      expect(read(shas.after, shas.conflict).conflictMerge).toBeNull();
+      // A previous head outside the branch, as after a force push, proves nothing: every merge since the base counts.
+      expect(read(shas.after, shas.clean).conflictMerge).toBe(shas.conflict);
+    });
+
+    it("reads each test file's relative imports from the checkout", () => {
+      expect(read(shas.clean).imports).toEqual({ "test/a.test.js": ["src/a.js"], "test/b.test.js": ["src/b.js"] });
     });
   });
 });

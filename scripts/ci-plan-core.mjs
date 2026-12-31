@@ -31,6 +31,10 @@ export function matchesAny(path, globs = []) {
 
 const MODE_VALUES = { main_push: ["reached", "full"], fix_scope: ["failed-plus-reach", "failed-only"] };
 
+// The first run of a pull request: two runners and fifteen minutes of test files unless the repository says otherwise.
+// Shared: a changed file that more tests than this load or import is shared; only the tests named after it run.
+const FIRST_RUN = { max_jobs: 2, max_minutes: 15, shared: 10 };
+
 export function normalizeConfig(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("ci.json must be an object");
   const jobs = raw.jobs;
@@ -66,8 +70,13 @@ export function normalizeConfig(raw) {
       inputs: list(job.inputs, `jobs.${id}.inputs`),
       ignore: list(job.ignore, `jobs.${id}.ignore`),
       tests: job.tests === undefined ? null : list(job.tests, `jobs.${id}.tests`),
+      // The test files a whole job runs: a first run starts it only when one of them is changed or directly covers a change.
+      covers: job.covers === undefined ? null : list(job.covers, `jobs.${id}.covers`),
+      // Accepted so existing configurations parse, but no plan adds smoke files: such checks belong in an `always` job,
+      // and a full run includes every test anyway.
       smoke: list(job.smoke, `jobs.${id}.smoke`),
       light: job.light === true,
+      always: job.always === true,
       nightlyOnly: job.nightly_only === true,
       retryStep: job.retry_step,
     };
@@ -76,9 +85,27 @@ export function normalizeConfig(raw) {
     }
     // A misspelt value would silently put a long lane back on every pull request, so only a boolean is accepted.
     if (job.nightly_only !== undefined && typeof job.nightly_only !== "boolean") throw new Error(`jobs.${id}.nightly_only must be true or false`);
+    if (job.always !== undefined && typeof job.always !== "boolean") throw new Error(`jobs.${id}.always must be true or false`);
     if (normalized.jobs[id].light && normalized.jobs[id].tests) throw new Error(`jobs.${id} cannot be light and have tests`);
     if (normalized.jobs[id].light && normalized.jobs[id].nightlyOnly) throw new Error(`jobs.${id} cannot be light and nightly_only`);
+    if (normalized.jobs[id].always && normalized.jobs[id].tests) throw new Error(`jobs.${id} cannot be always and have tests: an always job runs whole`);
+    if (normalized.jobs[id].always && normalized.jobs[id].nightlyOnly) throw new Error(`jobs.${id} cannot be always and nightly_only`);
+    if (normalized.jobs[id].covers && (normalized.jobs[id].tests || normalized.jobs[id].light || normalized.jobs[id].always)) {
+      throw new Error(`jobs.${id}.covers belongs to a whole job that is neither light nor always; a test job's tests already say what it covers`);
+    }
   }
+  const first = raw.first_run ?? {};
+  if (!first || typeof first !== "object" || Array.isArray(first)) throw new Error("first_run must be an object");
+  // Every test job a pull request can run needs a runner of its own, so the default job limit is never below their count.
+  const prTestJobs = Object.values(normalized.jobs).filter((j) => j.tests && !j.nightlyOnly).length;
+  const maxJobs = first.max_jobs ?? Math.max(FIRST_RUN.max_jobs, prTestJobs);
+  const maxMinutes = first.max_minutes ?? FIRST_RUN.max_minutes;
+  const shared = first.shared ?? FIRST_RUN.shared;
+  if (!Number.isInteger(maxJobs) || maxJobs < 1) throw new Error("first_run.max_jobs must be a positive integer");
+  if (maxJobs < prTestJobs) throw new Error(`first_run.max_jobs is ${maxJobs} but ${prTestJobs} test jobs can run on a pull request: raise it or merge the jobs`);
+  if (typeof maxMinutes !== "number" || !(maxMinutes > 0)) throw new Error("first_run.max_minutes must be a positive number");
+  if (!Number.isInteger(shared) || shared < 0) throw new Error("first_run.shared must be a non-negative integer");
+  normalized.firstRun = { maxJobs, maxMinutes, shared };
   return normalized;
 }
 
@@ -103,6 +130,10 @@ export function testedModes(mainPush) {
   return mainPush === "full" ? ["full"] : ["reached", "full"];
 }
 
+// Plan modes of a merged pull request's green run that tested its change: its first run, a fix round after it, a
+// conflict merge's full run or a failed-file retry. The merge's push then repeats none of those tests.
+const GREEN_MODES = ["reached", "fix", "full", "retry"];
+
 export function chooseMode(config, ctx) {
   const { eventName } = ctx;
   if (eventName === "schedule") return { mode: "full", reason: "scheduled run tests everything" };
@@ -112,14 +143,18 @@ export function chooseMode(config, ctx) {
       return { mode: "skip", reason: `the merged pull request's green ${ctx.push.testedMode} run tested this tree` };
     }
     if (config.mainPush === "full") return { mode: "full", reason: "main_push is full" };
+    if (ctx.push?.greenMode && GREEN_MODES.includes(ctx.push.greenMode)) {
+      return { mode: "checks", reason: `the merged pull request's green ${ctx.push.greenMode} run tested its change; the merge runs the always jobs and the nightly runs everything` };
+    }
     if (!ctx.changed) return { mode: "full", reason: "the merge diff is unknown" };
-    return { mode: "reached", reason: "push to the default branch runs what the merge reaches" };
+    return { mode: "reached", reason: "push to the default branch runs its changed tests and the tests that directly cover its changed files" };
   }
   if (eventName !== "pull_request") throw new Error(`unsupported event ${eventName}`);
   if (ctx.draft) return { mode: "light", reason: "draft pull request runs the light jobs" };
   if (ctx.openspecUnarchived) return { mode: "hold", reason: "ready head has an unarchived OpenSpec change; finalization pushes a new head that gets the run" };
+  if (ctx.conflictMerge) return { mode: "full", reason: `commit ${ctx.conflictMerge.slice(0, 12)} merged the default branch with conflicts` };
   if (ctx.previous?.failed) return { mode: "fix", reason: `previous run ${ctx.previous.runId} failed` };
-  return { mode: "reached", reason: "pull request runs what its change reaches" };
+  return { mode: "reached", reason: "pull request runs its changed tests and the tests that directly cover its changed files" };
 }
 
 function touchesGlobal(config, files) {
@@ -131,36 +166,127 @@ function jobTests(job, repoFiles) {
   return repoFiles.filter((f) => matchesAny(f, job.tests) && !matchesAny(f, job.ignore));
 }
 
-// What the changed files reach in one job: { relevant, full, files }. `relevant` means some changed file belongs to
-// the job; `full` means a changed source file has no recorded footprint owner, so only the whole set is safe.
-function reach(job, tests, changed, footprints) {
-  const testSet = new Set(tests);
-  const owners = new Map();
-  if (footprints) {
-    for (const [test, sources] of Object.entries(footprints.tests)) {
-      if (!testSet.has(test)) continue;
-      for (const source of sources) {
-        if (!owners.has(source)) owners.set(source, []);
-        owners.get(source).push(test);
+// A whole job without `covers` is relevant when a changed file is among its inputs.
+function inputsReached(job, changed) {
+  return changed.some((f) => matchesAny(f, job.inputs) && !matchesAny(f, job.ignore));
+}
+
+/** A file's name up to its first dot: `update-admission.test.ts` and `update-admission.ts` both give `update-admission`. */
+export function testStem(path) {
+  return path.slice(path.lastIndexOf("/") + 1).split(".")[0];
+}
+
+const SPECIFIERS = [
+  /\bfrom\s*["']([^"'\n]+)["']/g,
+  /\bimport\s*\(\s*["']([^"'\n]+)["']\s*\)/g,
+  /\bimport\s+["']([^"'\n]+)["']/g,
+  /\brequire\s*\(\s*["']([^"'\n]+)["']\s*\)/g,
+  /\bnew\s+URL\s*\(\s*["']([^"'\n]+)["']\s*,\s*import\.meta\.url/g,
+];
+const EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs", ".jsx", ".json"];
+
+/**
+ * The repository files a test file names by a relative import, dynamic import, require or `new URL(..., import.meta.url)`.
+ * `has(path)` says whether the repository tracks a path. TypeScript's `./x.js` for `x.ts` and extensionless or folder
+ * imports resolve the way Node and TypeScript look them up. Package names are not followed.
+ */
+export function importTargets(file, text, has) {
+  const dir = file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : "";
+  const out = new Set();
+  for (const pattern of SPECIFIERS) {
+    for (const [, raw] of text.matchAll(pattern)) {
+      const spec = raw.split(/[?#]/)[0];
+      if (!spec.startsWith("./") && !spec.startsWith("../")) continue;
+      const parts = [];
+      let escaped = false;
+      for (const part of `${dir}/${spec}`.split("/")) {
+        if (!part || part === ".") continue;
+        if (part === "..") { if (!parts.length) { escaped = true; break; } parts.pop(); } else parts.push(part);
       }
+      if (escaped || !parts.length) continue;
+      const path = parts.join("/");
+      const stem = path.replace(/\.(?:js|mjs|cjs|jsx)$/, "");
+      const candidates = [path, ...EXTENSIONS.map((e) => `${stem}${e}`), ...EXTENSIONS.map((e) => `${path}${e}`), ...EXTENSIONS.map((e) => `${path}/index${e}`)];
+      const found = candidates.find((c) => c !== file && has(c));
+      if (found) out.add(found);
     }
   }
-  // A file a test is recorded loading belongs to the job even outside its input globs (a shared package, a helper elsewhere).
-  const inScope = changed.filter((f) => owners.has(f) || ((matchesAny(f, job.inputs) || matchesAny(f, job.tests ?? [])) && !matchesAny(f, job.ignore)));
-  if (!inScope.length) return { relevant: false, full: false, files: new Set() };
-  if (!job.tests) return { relevant: true, full: false, files: new Set() };
-  if (!footprints) return { relevant: true, full: true, files: new Set(tests) };
-  const files = new Set();
-  let full = false;
-  for (const f of inScope) {
-    if (testSet.has(f)) files.add(f);
-    else if (owners.has(f)) owners.get(f).forEach((t) => files.add(t));
-    else if (matchesAny(f, job.tests ?? [])) continue; // a deleted test file runs nothing
-    else full = true;
+  return [...out].sort();
+}
+
+const push = (map, key, value) => { if (!map.has(key)) map.set(key, []); map.get(key).push(value); };
+
+// Who covers a file across the repository: the tests that import it, the tests that loaded it in the last full run and
+// the test files by name. Counted over every test a pull request can run, so a file many jobs' tests use is shared even
+// when only a few of them belong to one job.
+function coverIndex(allTests, ctx) {
+  const importers = new Map();
+  for (const [t, sources] of Object.entries(ctx.imports ?? {})) for (const s of sources) push(importers, s, t);
+  const owners = new Map();
+  for (const [t, sources] of Object.entries(ctx.footprints?.tests ?? {})) for (const s of new Set(sources)) push(owners, s, t);
+  const stems = new Map();
+  for (const t of allTests) push(stems, testStem(t), t);
+  return { importers, owners, stems };
+}
+
+// Tests named after a source file, the ones whose folder is closest to it. A namesake in another top-level folder only
+// counts for a source near the top (`src/x.ts` and `test/x.test.ts`) and only when it is the one test of that name. An
+// `index` file names its folder, not a feature, so it has no namesake.
+function namesakes(file, index) {
+  const stem = testStem(file);
+  if (!stem || stem === "index") return [];
+  const found = (index.stems.get(stem) ?? []).filter((t) => t !== file);
+  const depth = (t) => {
+    const a = file.split("/"); const b = t.split("/");
+    let n = 0;
+    while (n < a.length - 1 && n < b.length - 1 && a[n] === b[n]) n++;
+    return n;
+  };
+  const best = Math.max(0, ...found.map(depth));
+  if (best === 0 && (file.split("/").length > 2 || found.length !== 1)) return [];
+  return found.filter((t) => depth(t) === best);
+}
+
+// Tiers rank what a first run keeps when the minute limit bites: a failed test always reruns (0), then the tests the pull
+// request edits or adds (1), the tests that import or are named after a changed file (2) and the few tests that loaded
+// a changed file (3).
+const TIER = { failed: 0, changed: 1, direct: 2, loaded: 3 };
+
+/**
+ * One test job's first-run selection for a diff: { tiers: Map(test -> tier), shared, uncovered, covered, relevant }.
+ * A changed file that more than `limit` tests load or import is shared (a server, a panel, a package index): only the
+ * tests named after it run, and the rest are left for the nightly. A changed file no test imports, is named after or
+ * loaded is uncovered: the nightly tests it.
+ */
+function firstRunSelection(job, tests, index, changed, limit) {
+  const testSet = new Set(tests);
+  const mine = (list) => list.filter((t) => testSet.has(t));
+  const tiers = new Map();
+  const add = (t, tier) => { if (!tiers.has(t) || tiers.get(t) > tier) tiers.set(t, tier); };
+  const shared = [];
+  const uncovered = [];
+  const covered = [];
+  let relevant = false;
+  for (const f of changed) {
+    if (testSet.has(f)) { add(f, TIER.changed); relevant = true; continue; }
+    const allLoaded = index.owners.get(f) ?? [];
+    const allImporters = index.importers.get(f) ?? [];
+    const loaded = mine(allLoaded);
+    const importers = mine(allImporters);
+    const inputs = (matchesAny(f, job.inputs) || matchesAny(f, job.tests)) && !matchesAny(f, job.ignore);
+    if (!loaded.length && !importers.length && !inputs) continue;
+    relevant = true;
+    // A deleted or ignored test file of this job runs nothing here.
+    if (matchesAny(f, job.tests)) continue;
+    const isShared = allLoaded.length > limit || allImporters.length > limit;
+    const direct = new Set([...(allImporters.length <= limit ? importers : []), ...mine(namesakes(f, index))]);
+    direct.forEach((t) => add(t, TIER.direct));
+    const few = !isShared && loaded.length > 0;
+    if (few) loaded.forEach((t) => add(t, TIER.loaded));
+    if (isShared) shared.push({ file: f, owners: [...new Set([...loaded, ...importers])] });
+    (direct.size || few ? covered : uncovered).push(f);
   }
-  // A test the footprint map has never seen has no footprint to compare, so it runs.
-  for (const t of tests) if (!(t in footprints.tests)) files.add(t);
-  return { relevant: true, full, files };
+  return { tiers, shared, uncovered, covered, relevant };
 }
 
 // How the previous run treated a job. Only a success counts as passed: a job that was skipped, cancelled or never
@@ -191,12 +317,15 @@ const median = (xs) => {
   const s = [...xs].sort((a, b) => a - b);
   return s.length ? s[Math.floor(s.length / 2)] : 30;
 };
+const costOf = (durations) => {
+  const fallback = median(Object.values(durations));
+  return (f) => durations[f] ?? fallback;
+};
 
 // Longest-processing-time-first: each file goes to the lightest group, so group durations stay within the longest
 // file of each other.
 export function balance(files, count, durations) {
-  const fallback = median(Object.values(durations));
-  const cost = (f) => durations[f] ?? fallback;
+  const cost = costOf(durations);
   const groups = Array.from({ length: count }, () => ({ files: [], seconds: 0 }));
   for (const f of [...files].sort((a, b) => cost(b) - cost(a) || a.localeCompare(b))) {
     const lightest = groups.reduce((m, g) => (g.seconds < m.seconds ? g : m));
@@ -206,9 +335,10 @@ export function balance(files, count, durations) {
   return groups.filter((g) => g.files.length).map((g) => ({ files: g.files.sort(), seconds: g.seconds }));
 }
 
-function allocateGroups(selected, budget, durations, minGroupSeconds) {
-  const fallback = median(Object.values(durations));
-  const total = (files) => files.reduce((s, f) => s + (durations[f] ?? fallback), 0);
+// `split(load)` says whether a job whose groups each carry `load` seconds is worth another group.
+function allocateGroups(selected, budget, durations, split) {
+  const cost = costOf(durations);
+  const total = (files) => files.reduce((s, f) => s + cost(f), 0);
   const ids = Object.keys(selected);
   if (ids.length > budget) {
     throw new Error(`${ids.length} test jobs are planned but max_test_jobs allows ${budget}: raise the cap or narrow the jobs`);
@@ -221,53 +351,107 @@ function allocateGroups(selected, budget, durations, minGroupSeconds) {
       const load = total(selected[id]) / counts[id];
       if (!best || load > best.load) best = { id, load };
     }
-    // Splitting a job halves its load; stop when the halves would be shorter than a group is worth starting a runner for.
-    if (!best || best.load < 2 * minGroupSeconds) break;
+    if (!best || !split(best.load)) break;
     counts[best.id]++;
   }
   return counts;
 }
 
+// Keeps the first run within its minute limit: failed tests always rerun, then each tier from the cheapest file up while
+// it fits. What does not fit is left for the nightly.
+function withinMinutes(candidates, seconds, cost) {
+  const kept = new Map();
+  const over = [];
+  let used = 0;
+  const best = new Map();
+  for (const c of candidates) {
+    const key = `${c.id}\n${c.file}`;
+    if (!best.has(key) || best.get(key).tier > c.tier) best.set(key, c);
+  }
+  const ordered = [...best.values()].sort((a, b) => a.tier - b.tier || cost(a.file) - cost(b.file) || a.file.localeCompare(b.file));
+  for (const c of ordered) {
+    if (c.tier === TIER.failed || used + cost(c.file) <= seconds) {
+      used += cost(c.file);
+      if (!kept.has(c.id)) kept.set(c.id, []);
+      kept.get(c.id).push(c.file);
+    } else over.push(c.file);
+  }
+  return { kept, over, used };
+}
+
 /**
- * ctx: { eventName, draft, openspecUnarchived, changed (files since the base, or null), repoFiles (tracked at head),
- *        footprints ({ tests: { file: [sources] } } or null), previous ({ failed, runId, jobs: [{ name, conclusion }],
- *        reports: [{ job, group, files }], plan ({ mode, jobs: { id: { state } } } or null), changedSince } or null),
- *        push ({ testedMode: plan mode of the merged pull request's green run, or null }) }
- * Returns { mode, reason, jobs: { id: { state, reason, full, files } }, matrix: { id: { include: [...] } } }.
+ * ctx: { eventName, draft, openspecUnarchived, conflictMerge (sha of a pull request commit that merged the default branch
+ *        with conflicts, or null), changed (files since the base, or null), repoFiles (tracked at head),
+ *        imports ({ testFile: [repository files it imports] } or null), footprints ({ tests: { file: [sources] } } or null),
+ *        previous ({ failed, runId, jobs: [{ name, conclusion }], reports: [{ job, group, files }],
+ *        plan ({ mode, jobs: { id: { state, full, files } } } or null), changedSince } or null),
+ *        push ({ testedMode: plan mode of the merged pull request's green run on the same tree, or null;
+ *                greenMode: plan mode of its green run on its head, or null }) }
+ * Returns { mode, reason, jobs: { id: { state, reason, full, files } }, matrix: { id: { include: [...] } }, nightly }.
  */
 export function planCi(rawConfig, ctx) {
   const config = normalizeConfig(rawConfig);
   let { mode, reason } = chooseMode(config, ctx);
-  const budgetKey = ctx.eventName === "pull_request" ? "pull_request" : "night";
-  const budget = config.maxTestJobs[budgetKey];
-  // Only these events plan a nightly_only job; a full plan from a global input or main_push does not.
+  // Only these events plan a nightly_only job; a full plan from a conflict merge or main_push does not.
   const nightly = ctx.eventName === "schedule" || ctx.eventName === "workflow_dispatch";
   const jobs = {};
-  const selected = {};
+  const candidates = [];
+  const full = {};
+  const left = { shared: new Map(), uncovered: new Set(), covered: new Set(), global: [] };
 
   const diff = mode === "fix" ? (ctx.previous.changedSince ?? ctx.changed ?? []) : (ctx.changed ?? []);
-  // A global input changing makes the run a full one, which is also what lets the default-branch push skip its tree.
-  if ((mode === "reached" || mode === "fix") && touchesGlobal(config, diff)) { mode = "full"; reason = "a global input changed"; }
+  // A pull request never runs everything because a global input changed: the nightly does. Only a push to the default
+  // branch that plans what the merge reaches treats one as reaching everything.
+  if (ctx.eventName === "push" && mode === "reached" && touchesGlobal(config, diff)) { mode = "full"; reason = "a global input changed"; }
+  if (["reached", "fix"].includes(mode)) left.global = diff.filter((f) => matchesAny(f, config.globalInputs));
+  const prJobs = Object.values(config.jobs).filter((j) => !j.nightlyOnly && (j.tests || j.covers));
+  const index = coverIndex(prJobs.flatMap((j) => jobTests({ ...j, tests: j.tests ?? j.covers }, ctx.repoFiles)), ctx);
+
+  // A whole job with `covers` runs in a first run only when a test it runs is changed or directly covers a changed file.
+  const wholeReached = (job, files) => {
+    if (!job.covers) return { run: inputsReached(job, files), why: "a changed file is among its inputs", skip: "no changed file is among its inputs" };
+    const covering = { ...job, tests: job.covers };
+    const s = firstRunSelection(covering, jobTests(covering, ctx.repoFiles), index, files, config.firstRun.shared);
+    s.uncovered.forEach((f) => left.uncovered.add(f));
+    s.covered.forEach((f) => left.covered.add(f));
+    return { run: s.tiers.size > 0, why: "a test it runs is changed or directly covers a changed file", skip: "no test it runs is changed or directly covers a changed file: left for the nightly" };
+  };
+
+  const select = (id, job, tests, files) => {
+    const s = firstRunSelection(job, tests, index, files, config.firstRun.shared);
+    for (const [file, tier] of s.tiers) candidates.push({ id, file, tier });
+    for (const { file, owners } of s.shared) {
+      const entry = left.shared.get(file) ?? { file, owners: new Set() };
+      owners.forEach((t) => entry.owners.add(t));
+      left.shared.set(file, entry);
+    }
+    s.uncovered.forEach((f) => left.uncovered.add(f));
+    // A file one job covers directly is covered, even when another job has no test for it.
+    s.covered.forEach((f) => left.covered.add(f));
+    return s;
+  };
 
   for (const [id, job] of Object.entries(config.jobs)) {
     const tests = jobTests(job, ctx.repoFiles);
-    const smoke = job.smoke.filter((f) => tests.includes(f));
     const skip = (why) => { jobs[id] = { state: "skip", reason: why, full: false, files: [] }; };
-    const run = (why, files, full = false) => {
-      jobs[id] = { state: "run", reason: why, full, files: [...new Set(files)].sort() };
-      if (job.tests) selected[id] = jobs[id].files;
+    const run = (why) => { jobs[id] = { state: "run", reason: why, full: false, files: [] }; };
+    const runAll = (why) => {
+      jobs[id] = { state: "run", reason: why, full: true, files: [...tests].sort() };
+      if (job.tests) full[id] = jobs[id].files;
     };
 
     if (mode === "skip" || mode === "hold") { skip(reason); continue; }
     if (job.nightlyOnly && !nightly) { skip("nightly_only: runs only in scheduled and dispatched runs"); continue; }
-    if (mode === "light") { job.light ? run("light job", []) : skip("draft runs light jobs only"); continue; }
-    if (mode === "full") { run(reason, tests, true); continue; }
+    if (mode === "light") { job.light ? run("light job") : skip("draft runs light jobs only"); continue; }
+    if (job.always) { run("always: runs in every plan that tests anything"); continue; }
+    if (mode === "checks") { skip("the merged pull request's run tested this job; the nightly runs it"); continue; }
+    if (mode === "full") { runAll(reason); continue; }
 
     if (mode === "reached") {
-      const r = reach(job, tests, diff, ctx.footprints);
-      if (!r.relevant) { skip("no changed file reaches this job"); continue; }
-      if (r.full) { run(ctx.footprints ? "a changed source file has no recorded footprint" : "no footprint map: running the full set", tests, true); continue; }
-      run("reached by the change", [...r.files, ...smoke]);
+      if (!job.tests) { const w = wholeReached(job, diff); w.run ? run(w.why) : skip(w.skip); continue; }
+      const s = select(id, job, tests, diff);
+      if (!s.tiers.size) { skip(s.relevant ? "no changed test and no test that directly covers a changed file: left for the nightly" : "no changed file reaches this job"); continue; }
+      jobs[id] = { state: "run", reason: "changed tests and the tests that directly cover changed files", full: false, files: [] };
       continue;
     }
 
@@ -276,41 +460,85 @@ export function planCi(rawConfig, ctx) {
     const sinceDiff = ctx.previous.changedSince ?? ctx.changed ?? [];
     const wholeDiff = ctx.changed ?? [];
     if (!job.tests) {
-      const bySince = reach(job, tests, sinceDiff, ctx.footprints).relevant;
-      const byWhole = o.unrun && reach(job, tests, wholeDiff, ctx.footprints).relevant;
-      if (o.failed) run("failed in the previous run", []);
-      else if (byWhole) run("did not finish in the previous run and the change reaches it", []);
-      else if (bySince) run("reached by the fix", []);
+      const bySince = wholeReached(job, sinceDiff).run;
+      const byWhole = o.unrun && wholeReached(job, wholeDiff).run;
+      if (o.failed) run("failed in the previous run");
+      else if (byWhole) run("did not finish in the previous run and the change reaches it");
+      else if (bySince) run("reached by the fix");
       else skip(o.unrun ? "did not finish in the previous run and the change does not reach it" : "passed before and the fix does not reach it");
       continue;
     }
-    const files = new Set(o.files);
-    let full = o.full;
-    let why = o.full ? "failed without recorded test files" : "failed tests";
-    if (o.unrun) {
-      const r = reach(job, tests, wholeDiff, ctx.footprints);
-      if (r.full || (r.relevant && touchesGlobal(config, wholeDiff))) full = true;
-      r.files.forEach((f) => files.add(f));
-      if (r.relevant && !o.failed) why = "did not finish in the previous run and the change reaches it";
-    } else if (config.fixScope === "failed-plus-reach") {
-      const r = reach(job, tests, sinceDiff, ctx.footprints);
-      if (r.full) { full = true; why = "a changed source file has no recorded footprint"; }
-      r.files.forEach((f) => files.add(f));
-      if (r.files.size && !o.failed) why = "reached by the fix";
+    const failed = new Set(o.files);
+    let why = "failed tests";
+    let fromWhole = o.unrun;
+    if (o.full) {
+      // A failed group that wrote no report reruns the job's previous selection, never the whole suite; without one the
+      // job falls back to the first-run selection of the whole pull request.
+      const prior = ctx.previous.plan?.jobs?.[id];
+      if (prior && !prior.full && Array.isArray(prior.files) && prior.files.length) {
+        prior.files.filter((f) => tests.includes(f)).forEach((f) => failed.add(f));
+        why = "failed without recorded test files: reruns its previous selection";
+      } else {
+        fromWhole = true;
+        why = "failed without recorded test files: runs the first-run selection";
+      }
     }
-    // Smoke rides along only with a job that runs anyway: a job that passed and is not reached stays skipped.
-    if (full) run(why, tests, true);
-    else if (files.size) run(why, [...files, ...smoke]);
+    failed.forEach((f) => candidates.push({ id, file: f, tier: TIER.failed }));
+    let s = { tiers: new Map() };
+    if (fromWhole) s = select(id, job, tests, wholeDiff);
+    else if (config.fixScope === "failed-plus-reach") s = select(id, job, tests, sinceDiff);
+    if (o.unrun && !o.failed && s.tiers.size) why = "did not finish in the previous run and the change reaches it";
+    else if (!o.failed && s.tiers.size) why = "reached by the fix";
+    if (failed.size || s.tiers.size) jobs[id] = { state: "run", reason: why, full: false, files: [] };
     else skip(o.unrun ? "did not finish in the previous run and the change does not reach it" : "passed before and nothing reaches it");
   }
 
-  const matrix = buildMatrix(config, jobs, selected, budget);
-  return { mode, reason, jobs, matrix };
+  const cost = costOf(config.durations);
+  const limit = config.firstRun.maxMinutes * 60;
+  const { kept, over, used } = withinMinutes(candidates.filter((c) => jobs[c.id]?.state === "run"), limit, cost);
+  const selected = { ...full };
+  for (const [id, files] of kept) {
+    jobs[id].files = [...new Set(files)].sort();
+    selected[id] = jobs[id].files;
+  }
+  for (const [id, job] of Object.entries(jobs)) {
+    if (job.state === "run" && config.jobs[id].tests && !selected[id]) {
+      jobs[id] = { ...job, state: "skip", reason: `every selected test is over the ${config.firstRun.maxMinutes}-minute first-run limit: left for the nightly` };
+    }
+  }
+
+  const firstRun = mode === "reached" || mode === "fix";
+  let matrix;
+  if (firstRun) {
+    // Few runners first: a job gets another group only while its groups would each run longer than an even share of the
+    // limit. Failed tests are never dropped, so a fix round over the limit may use the pull-request cap.
+    const target = limit / config.firstRun.maxJobs;
+    const cap = mode === "fix" ? Math.max(config.firstRun.maxJobs, config.maxTestJobs.pull_request) : config.firstRun.maxJobs;
+    matrix = buildMatrix(config, jobs, selected, cap, (load) => load > target);
+  } else {
+    const budget = config.maxTestJobs[ctx.eventName === "pull_request" ? "pull_request" : "night"];
+    matrix = buildMatrix(config, jobs, selected, budget, (load) => load >= 2 * config.minGroupSeconds);
+  }
+
+  const tested = new Set(Object.values(selected).flat());
+  const sharedLeft = [...left.shared.values()]
+    .map(({ file, owners }) => ({ file, owners: owners.size, left: [...owners].filter((t) => !tested.has(t)).length }))
+    .sort((a, b) => b.owners - a.owners || a.file.localeCompare(b.file));
+  const nightlyLeft = firstRun ? {
+    limits: { jobs: config.firstRun.maxJobs, minutes: config.firstRun.maxMinutes, shared: config.firstRun.shared },
+    selectedSeconds: Math.round(used),
+    shared: sharedLeft,
+    sharedTests: new Set([...left.shared.values()].flatMap(({ owners }) => [...owners]).filter((t) => !tested.has(t))).size,
+    uncovered: [...left.uncovered].filter((f) => !left.covered.has(f)).sort(),
+    overLimit: [...new Set(over)].sort(),
+    global: left.global,
+  } : null;
+  return { mode, reason, jobs, matrix, nightly: nightlyLeft };
 }
 
-export function buildMatrix(config, jobs, selected, budget) {
+export function buildMatrix(config, jobs, selected, budget, split = (load) => load >= 2 * config.minGroupSeconds) {
   const matrix = {};
-  const counts = Object.keys(selected).length ? allocateGroups(selected, budget, config.durations, config.minGroupSeconds) : {};
+  const counts = Object.keys(selected).length ? allocateGroups(selected, budget, config.durations, split) : {};
   for (const [id, files] of Object.entries(selected)) {
     if (!files.length) { jobs[id] = { ...jobs[id], state: "skip", reason: "no test files selected" }; continue; }
     const groups = balance(files, counts[id], config.durations);
@@ -319,11 +547,27 @@ export function buildMatrix(config, jobs, selected, budget) {
   return matrix;
 }
 
+const sample = (files, n = 5) => `${files.slice(0, n).join(", ")}${files.length > n ? `, and ${files.length - n} more` : ""}`;
+
 export function planSummary(plan) {
   const lines = [`CI plan: ${plan.mode} (${plan.reason})`, "", "| Job | State | Tests | Why |", "| --- | --- | --- | --- |"];
   for (const [id, j] of Object.entries(plan.jobs)) {
     const n = plan.matrix[id] ? plan.matrix[id].include.reduce((s, g) => s + g.files.length, 0) : 0;
     lines.push(`| ${id} | ${j.state} | ${n ? `${n}${j.full ? " (all)" : ""} in ${plan.matrix[id].include.length} groups` : "-"} | ${j.reason} |`);
+  }
+  const left = plan.nightly;
+  if (left) {
+    const groups = Object.values(plan.matrix).reduce((s, m) => s + m.include.length, 0);
+    lines.push("", `First-run limit: ${left.limits.jobs} test jobs and ${left.limits.minutes} test minutes; this plan selects ${(left.selectedSeconds / 60).toFixed(1)} minutes in ${groups} test jobs.`);
+    const items = [];
+    if (left.sharedTests) {
+      items.push(`tests that load or import a changed shared file and are not named after it (${left.sharedTests}): ${left.shared.slice(0, 3).map((s) => `${s.file}, used by ${s.owners}`).join("; ")}`);
+    }
+    if (left.uncovered.length) items.push(`changed files no first-run test directly covers (${left.uncovered.length}): ${sample(left.uncovered)}`);
+    if (left.overLimit.length) items.push(`tests over the ${left.limits.minutes}-minute limit (${left.overLimit.length}): ${sample(left.overLimit)}`);
+    if (left.global.length) items.push(`changed global inputs, which a first run does not widen to every test: ${sample(left.global, 3)}`);
+    lines.push("", items.length ? "Left for the nightly full run:" : "Left for the nightly full run: nothing this change touches.");
+    items.forEach((item) => lines.push(`- ${item}`));
   }
   return lines.join("\n");
 }

@@ -19,7 +19,7 @@ inputs:
     default: ${{ github.token }}
 outputs:
   mode:
-    description: full, light, hold, fix, reached, retry or skip
+    description: full, light, hold, fix, reached, retry, checks or skip
     value: ${{ steps.plan.outputs.mode }}
   plan:
     description: "JSON { mode, jobs: { id: { state } } } for ci-required"
