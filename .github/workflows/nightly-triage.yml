@@ -70,9 +70,11 @@ jobs:
         with:
           node-version: 24
       # The App requests the rerun because GitHub starts no workflow for an event the workflow token causes, so a rerun
-      # requested with it would never bring this triage back when the new attempt completes.
+      # requested with it would never bring this triage back when the new attempt completes. A recovery step that fails
+      # outright leaves requested unset, so the triage below still reports the failure.
       - name: Rerun a run whose failed jobs never got a hosted runner
         id: recovery
+        continue-on-error: true
         uses: ./tools/actions/runner-recovery
         with:
           run_id: ${{ inputs.run_id }}
@@ -84,7 +86,8 @@ jobs:
         env:
           REASON: ${{ steps.recovery.outputs.reason }}
         shell: bash
-        run: printf 'Runner recovery: %s\n' "$REASON" >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          printf 'Runner recovery: %s\n' "${REASON:-the step failed, so the triage went on; its log says why}" >> "$GITHUB_STEP_SUMMARY"
       - name: Resolve the App's commit identity
         if: steps.recovery.outputs.requested != 'true'
         id: author

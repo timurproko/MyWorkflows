@@ -394,7 +394,8 @@ says the token needs Actions write, and the triage opens its fix pull request as
 
 `nightly-triage.yml` passes the delivery App token and takes three inputs for it: `rerun` (default `all`),
 `max_attempt` (default `3`) and `ignore_jobs` (default `CI required`, the planner's aggregate). It writes the reason
-to the job summary and skips the fix pull request while `requested` is `true`. A repository with its own triage wires
+to the job summary and skips the fix pull request while `requested` is `true`. A recovery step that fails outright, on
+a wrong input for example, does not stop the triage. A repository with its own triage wires
 the action before the step that proposes the fix:
 
 ```yaml
