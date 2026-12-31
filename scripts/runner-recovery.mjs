@@ -41,7 +41,7 @@ export function isIgnoredJob(name, patterns) {
 }
 
 /** Validates the caller's inputs; throws on a configuration error. */
-export function recoveryOptions({ runId, rerun = "all", maxAttempt = "3", ignoreJobs = "" }) {
+export function recoveryOptions({ runId, rerun, maxAttempt, ignoreJobs }) {
   const id = String(runId ?? "").trim();
   if (!/^[1-9]\d*$/u.test(id) || !Number.isSafeInteger(Number(id))) throw new Error(`run_id must be a workflow run id, not "${id}"`);
   const mode = String(rerun ?? "").trim() || "all";

@@ -124,6 +124,14 @@ describe("a run that must be left alone", () => {
     expect(result.reason).toContain("Select PR Full regression ran no steps but carries no failure annotation");
   });
 
+  it("does not rerun a job that ran no steps when GitHub gives another failure reason", async () => {
+    // The unallocated job carrying the failure annotations GitHub wrote on the cancelled pull request run instead.
+    const otherReason = { ...allocationOnly, annotations: { ...allocationOnly.annotations, 163763255202: cancellation.annotations["152855353965"] } };
+    const { result, posts } = await recover(otherReason, { ignoreJobs: GATE });
+    expect(posts).toEqual([]);
+    expect(result.reason).toContain(`${MACOS} ran no steps but GitHub reported "Canceling since a higher priority waiting request`);
+  });
+
   it("does not rerun when the annotations cannot be read", async () => {
     const unreadable = { ...allocationOnly, annotations: {} };
     const { result, posts } = await recover(unreadable, { ignoreJobs: GATE });
