@@ -77,7 +77,9 @@ Repositories that opt in give a pull request a short first run, only its changed
 changed files and quick repository-wide checks, and test everything at night: `actions/ci-plan`,
 `actions/ci-required`, `actions/ci-record`, `actions/ci-footprints` and the reusable `nightly-triage.yml`, configured by `.delivery/ci.json`.
 See [docs/ci-planner.md](docs/ci-planner.md), including the opt-in failed-file retry against the current default
-branch without updating the pull request branch.
+branch without updating the pull request branch. `actions/runner-recovery` reruns a completed run only when GitHub
+never gave its failed jobs a hosted runner; the nightly triage calls it before it proposes a fix
+([Runner recovery](docs/ci-planner.md#runner-recovery)).
 
 ## Holding validation until finalization
 

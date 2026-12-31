@@ -207,7 +207,8 @@ describe("fix branch", () => {
 });
 
 describe("workflow token", () => {
-  const triageJob = parse(readFileSync(".github/workflows/nightly-triage.yml", "utf8")).jobs.triage;
+  const { jobs } = parse(readFileSync(".github/workflows/nightly-triage.yml", "utf8"));
+  const triageJob = jobs.triage;
 
   // The label and comments on the draft pull request use the workflow token; GitHub answered the label with HTTP 403
   // while the job asked only for actions read, contents read and issues write.
@@ -215,12 +216,22 @@ describe("workflow token", () => {
     expect(triageJob.permissions).toEqual({ actions: "read", contents: "read", issues: "write", "pull-requests": "write" });
   });
 
-  // A caller granting less than the called job asks for fails at startup, so the documented caller must grant it all.
-  it("documents a caller that grants everything the triage job asks for", () => {
+  // Runner recovery requests the rerun with the workflow token, and reads annotations of a private repository with it.
+  it("gives runner recovery the rerun and private annotation reads, and keeps them out of the triage job", () => {
+    expect(jobs.recover.permissions).toEqual({ actions: "write", checks: "read", contents: "read" });
+    expect(triageJob.needs).toBe("recover");
+  });
+
+  // A caller granting less than a called job asks for fails at startup, so the documented caller must grant it all.
+  it("documents a caller that grants everything the called jobs ask for", () => {
     const docs = readFileSync("docs/ci-planner.md", "utf8").replace(/\r\n/g, "\n");
     const section = docs.slice(docs.indexOf("\n## Nightly triage\n"));
     const caller = parse(/```yaml\n([\s\S]*?)```/.exec(section)![1]);
     expect(caller.jobs.triage.uses).toMatch(/\/nightly-triage\.yml@/);
-    expect(caller.jobs.triage.permissions).toEqual(triageJob.permissions);
+    const asked: Record<string, string> = {};
+    for (const job of Object.values(jobs)) {
+      for (const [scope, level] of Object.entries(job.permissions)) if (asked[scope] !== "write") asked[scope] = level;
+    }
+    expect(caller.jobs.triage.permissions).toEqual(asked);
   });
 });

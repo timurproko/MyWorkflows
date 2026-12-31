@@ -1,0 +1,50 @@
+name: Runner recovery
+description: Rerun a completed workflow run only when GitHub never gave its failed jobs a hosted runner.
+inputs:
+  run_id:
+    description: The completed workflow run to read
+    required: true
+  token:
+    description: >-
+      Token that reads the run and requests the rerun; it needs Actions write, and Checks read on a private repository.
+      The calling job's GITHUB_TOKEN with those permissions serves: the rerun's completion still triggers the caller's
+      workflow_run triage.
+    required: false
+    default: ${{ github.token }}
+  rerun:
+    description: all reruns every job (a gate that refuses evidence from an earlier attempt needs it); failed reruns the failed jobs and the jobs that depend on them
+    required: false
+    default: all
+  max_attempt:
+    description: The last attempt a rerun may start; 3 allows two automatic reruns of a run, 1 turns recovery off
+    required: false
+    default: "3"
+  ignore_jobs:
+    description: >-
+      Jobs to leave out of the check, one pattern per line, where * matches any text: downstream gates that fail only
+      because a job they need never ran. A pattern matches the whole job name or, for a called workflow's job, the part
+      after the last " / ".
+    required: false
+    default: ""
+outputs:
+  requested:
+    description: true when a newer attempt is on its way, requested now or already started; false when the run was left alone
+    value: ${{ steps.recover.outputs.requested }}
+  attempt:
+    description: The attempt that was requested or had already started; empty when requested is false
+    value: ${{ steps.recover.outputs.attempt }}
+  reason:
+    description: One sentence for the run summary saying what was decided and why
+    value: ${{ steps.recover.outputs.reason }}
+runs:
+  using: composite
+  steps:
+    - id: recover
+      shell: bash
+      env:
+        RECOVERY_RUN_ID: ${{ inputs.run_id }}
+        RECOVERY_RERUN: ${{ inputs.rerun }}
+        RECOVERY_MAX_ATTEMPT: ${{ inputs.max_attempt }}
+        RECOVERY_IGNORE_JOBS: ${{ inputs.ignore_jobs }}
+        GH_TOKEN: ${{ inputs.token }}
+      run: node "$GITHUB_ACTION_PATH/../../scripts/runner-recovery.mjs"

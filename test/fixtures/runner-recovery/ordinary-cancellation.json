@@ -1,0 +1,34 @@
+{
+  "source": "GitHub REST readings of timurproko/a1 run 49632000704, trimmed to the fields runner recovery reads. Dec 15 2026 Development validation cancelled by a newer run of the same pull request.",
+  "run": {"id":49632000704,"name":"Development validation","event":"pull_request","status":"completed","conclusion":"cancelled","run_attempt":1,"head_branch":"fix/nightly-regression-2026-12-15","head_sha":"87178b6cabf29dba4e6347a435a99f6637c6b487","html_url":"https://github.com/timurproko/a1/actions/runs/49632000704"},
+  "jobs": {
+    "total_count": 11,
+    "jobs": [
+      {"id":152855353965,"run_id":49632000704,"run_attempt":1,"name":"Determine validation readiness","status":"completed","conclusion":"cancelled","steps":[{"name":"Set up job","status":"completed","conclusion":"success","number":1},{"name":"Check out trusted readiness policy","status":"completed","conclusion":"success","number":2},{"name":"Run actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444","status":"completed","conclusion":"cancelled","number":3},{"name":"Classify candidate readiness","status":"completed","conclusion":"skipped","number":4},{"name":"Post Run actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444","status":"completed","conclusion":"skipped","number":7},{"name":"Post Check out trusted readiness policy","status":"completed","conclusion":"success","number":8},{"name":"Complete job","status":"completed","conclusion":"success","number":9}]},
+      {"id":152855356999,"run_id":49632000704,"run_attempt":1,"name":"Diagnose existing Windows published pair (${{ matrix.observer }})","status":"completed","conclusion":"skipped","steps":[]},
+      {"id":152855567993,"run_id":49632000704,"run_attempt":1,"name":"Select PR Full regression","status":"completed","conclusion":"cancelled","steps":[]},
+      {"id":152855568417,"run_id":49632000704,"run_attempt":1,"name":"PR Full regression","status":"completed","conclusion":"skipped","steps":[]},
+      {"id":152855568986,"run_id":49632000704,"run_attempt":1,"name":"Detect change surface","status":"completed","conclusion":"cancelled","steps":[]},
+      {"id":152855569396,"run_id":49632000704,"run_attempt":1,"name":"Changed-file documentation validation","status":"completed","conclusion":"cancelled","steps":[]},
+      {"id":152855569984,"run_id":49632000704,"run_attempt":1,"name":"Documentation governance validation","status":"completed","conclusion":"cancelled","steps":[]},
+      {"id":152855570027,"run_id":49632000704,"run_attempt":1,"name":"Internal naming validation","status":"completed","conclusion":"cancelled","steps":[]},
+      {"id":152855570155,"run_id":49632000704,"run_attempt":1,"name":"matrix.label","status":"completed","conclusion":"cancelled","steps":[]},
+      {"id":152855571018,"run_id":49632000704,"run_attempt":1,"name":"Rendering validation","status":"completed","conclusion":"cancelled","steps":[]},
+      {"id":152855571840,"run_id":49632000704,"run_attempt":1,"name":"(github.event_name == 'pull_request' || github.event_name == 'push') && 'Development validation required' || 'Development validation diagnostic'","status":"completed","conclusion":"cancelled","steps":[]}
+    ]
+  },
+  "annotations": {
+    "152855353965": [
+      {"annotation_level":"failure","title":"","message":"Canceling since a higher priority waiting request for development-validation-pull_request-1018 exists"},
+      {"annotation_level":"failure","title":"","message":"The operation was canceled."}
+    ],
+    "152855567993": [],
+    "152855568986": [],
+    "152855569396": [],
+    "152855569984": [],
+    "152855570027": [],
+    "152855570155": [],
+    "152855571018": [],
+    "152855571840": []
+  }
+}
