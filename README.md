@@ -79,6 +79,33 @@ changed files and quick repository-wide checks, and test everything at night: `a
 See [docs/ci-planner.md](docs/ci-planner.md), including the opt-in failed-file retry against the current default
 branch without updating the pull request branch.
 
+## Holding validation until finalization
+
+The delivery bot finalizes the OpenSpec change a pull request links by pushing a new head that holds the change's dated
+archive folder, so tests run on the head before it are replaced. The CI planner holds such a run (`hold` mode). A
+repository without the planner calls `actions/openspec-finalization` on its pull request event instead and defers its
+validation while the change is linked and not yet finalized:
+
+```yaml
+    permissions:
+      contents: read
+    steps:
+      - id: finalization
+        if: github.event_name == 'pull_request'
+        uses: timurproko/MyWorkflows/actions/openspec-finalization@main
+      - if: steps.finalization.outputs.linked != 'true' || steps.finalization.outputs.finalized == 'true'
+        run: npm test
+```
+
+Its outputs are `linked` (`true` when the description's Automation block links a change), `change` (its name, empty
+when nothing is linked) and `finalized` (`true` when the event head's tree holds the change's dated archive folder).
+The rule is the Delivery check's: the event's description only names the change, and the head's tree says whether it
+is finalized. An older description's `archive`, `acceptanceManifest` and `finalizedHead` entries are read as the link
+alone, and a code-only commit after finalization still counts as finalized. A malformed Automation block, a head that
+holds both the active change and its archive, or a failed GitHub read fails the step with a printable refusal code.
+The step needs no checkout: it reads the head's tree through the GitHub API with its `token` input (by default
+`github.token`, which needs `contents: read`).
+
 ## Commit addresses
 
 Commits name people only by GitHub no-reply addresses, as author, committer and in trailers. A clone's pre-push

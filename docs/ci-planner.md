@@ -123,6 +123,8 @@ Git decides a conflict merge: the planner replays each merge commit whose other 
 `git merge-tree --write-tree`. A merge since the last completed run counts; when a force push left that run's head
 outside the branch, every merge since the base counts. A conflict resolved by a rebase leaves no merge commit and is
 planned as an ordinary first run. Hold looks only at change folders the pull request itself adds or edits.
+A repository without the planner holds validation on the change its pull request links with
+[`actions/openspec-finalization`](../README.md#holding-validation-until-finalization).
 
 ## Wiring a workflow
 
