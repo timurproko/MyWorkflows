@@ -39,6 +39,7 @@ describe("skill installation", () => {
     await mkdir(join(origin, "skills", "change-delivery"), { recursive: true });
     await writeFile(join(origin, "skills", "change-delivery", "SKILL.md"), "fixture\n");
     await writeFile(join(origin, "package.json"), JSON.stringify({ dependencies: { [name]: "3.2.1" } }));
+    await writeFile(join(origin, "package-lock.json"), "{}");
     git("add", "."); git("commit", "--quiet", "-m", "fixture");
     execFileSync("git", ["clone", "--quiet", origin, managed]);
     const pkg = join(managed, "node_modules", name, "package.json");
@@ -48,9 +49,10 @@ describe("skill installation", () => {
     const order: string[] = [];
     const lines = await installEverything({ home,
       runNpm: async (command: string, args: string[], { cwd }: { cwd: string }) => {
-        expect([command, args[0], cwd]).toEqual(["npm", "ci", managed]);
+        expect([command, args[0], cwd]).toEqual(["npm", "ci", join(managed, ".openspec-staging")]);
         order.push("repair");
-        await writeFile(pkg, JSON.stringify({ name, version: "3.2.1" }));
+        await mkdir(join(cwd, "node_modules", name), { recursive: true });
+        await writeFile(join(cwd, "node_modules", name, "package.json"), JSON.stringify({ name, version: "3.2.1" }));
       },
       generate: async () => { throw new Error("skip OpenSpec skill generation in the install fixture"); },
       link: async () => {

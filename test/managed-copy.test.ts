@@ -398,7 +398,7 @@ describe("managed copy", () => {
     const installed = async () => JSON.parse(await readFile(join(root, "node_modules", name, "package.json"), "utf8")).version;
     const refresh = (run: unknown) => refreshManagedCopy({ home, root, refreshSkills: async () => [],
       installOpenspec: ({ root: at }: { root: string }) => installPinned({ root: at, run: run as never }) });
-    const expire = async () => { const old = new Date(Date.now() - 2 * 60 * 60 * 1000); await utimes(stamp, old, old); };
+    const expire = async () => { await writeFile(stamp, ""); const old = new Date(Date.now() - 2 * 60 * 60 * 1000); await utimes(stamp, old, old); };
 
     await expire();
     expect(await refresh(fake("2.4.1"))).toContain("installed pinned OpenSpec 2.4.1");
