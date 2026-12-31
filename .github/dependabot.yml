@@ -10,6 +10,11 @@ updates:
     commit-message:
       prefix: chore
     open-pull-requests-limit: 5
+    groups:
+      security:
+        applies-to: security-updates
+        patterns:
+          - "*"
   - package-ecosystem: github-actions
     labels: []
     directory: /
@@ -17,3 +22,8 @@ updates:
       interval: weekly
     commit-message:
       prefix: chore
+    groups:
+      security:
+        applies-to: security-updates
+        patterns:
+          - "*"
