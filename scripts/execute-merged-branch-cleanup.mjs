@@ -1,10 +1,7 @@
-import { classifyMergedBranchCleanup, decideMergedBranchCleanup } from "./merged-branch-cleanup.mjs";
+import { classifyMergedBranchCleanup, confirmPullRequestClosed, decideMergedBranchCleanup } from "./merged-branch-cleanup.mjs";
 
 /**
  * Execute one exact-SHA reconciliation with a caller-provided GitHub requester.
- * This is shared by the close-event workflow and documentation auto-merge's
- * synchronous fallback because GITHUB_TOKEN-authored merges do not emit another
- * workflow run.
  */
 export async function executeMergedBranchCleanup({ pull, repository, request }) {
   const eligibility = classifyMergedBranchCleanup(pull, repository);
@@ -20,7 +17,10 @@ export async function executeMergedBranchCleanup({ pull, repository, request }) 
   else if (gitRef.status === 404 || branch.status === 404) throw new Error(`inconsistent live metadata for ${eligibility.ref}`);
   else live = { kind: "present", sha: gitRef.body?.object?.sha, protected: branch.body?.protected };
 
-  const decision = decideMergedBranchCleanup(eligibility, live);
+  const refDecision = decideMergedBranchCleanup(eligibility, live);
+  if (refDecision.disposition !== "delete") return refDecision;
+  const current = await request(`/repos/${repository}/pulls/${eligibility.number}`);
+  const decision = confirmPullRequestClosed(refDecision, current.body);
   if (decision.disposition !== "delete") return decision;
 
   await request(`/repos/${repository}/git/refs/heads/${encoded}`, { method: "DELETE", expected: [204] });

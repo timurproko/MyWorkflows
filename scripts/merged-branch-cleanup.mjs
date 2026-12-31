@@ -6,7 +6,7 @@ const RESERVED_PREFIXES = ["release/", "releases/", "refs/", "tags/"];
 
 /**
  * Validate untrusted metadata of a merged or closed pull request before any branch API is called.
- * The live ref SHA and protection state are checked separately immediately
+ * The live ref SHA, protection state and pull request state are checked separately immediately
  * before deletion.
  */
 export function classifyMergedBranchCleanup(pull, repository) {
@@ -45,4 +45,16 @@ export function decideMergedBranchCleanup(eligibility, live) {
     return { ...eligibility, disposition: "refused", actualSha: live.sha, reason: "live branch advanced after merge" };
   }
   return { ...eligibility, disposition: "delete", actualSha: live.sha };
+}
+
+/**
+ * The close event's payload is a snapshot from the moment the pull request closed, and the pull request can be
+ * reopened before this job runs. Its live state, read last before the deletion, decides: only one that still reads
+ * closed, merged or not, loses its branch; an unreadable state keeps it.
+ */
+export function confirmPullRequestClosed(decision, livePull) {
+  if (decision.disposition !== "delete") return decision;
+  if (livePull?.state === "closed") return decision;
+  const reason = livePull?.state === "open" ? "pull request is open again" : "live pull request state is unknown";
+  return { ...decision, disposition: "refused", reason };
 }

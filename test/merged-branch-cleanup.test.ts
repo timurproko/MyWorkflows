@@ -10,6 +10,10 @@ import { classifyMergedBranchCleanup, decideMergedBranchCleanup } from "../scrip
 const execFileAsync = promisify(execFile);
 const headSha = "1".repeat(40);
 const advancedSha = "2".repeat(40);
+const closedUnmerged = { merged: false, merged_at: null, state: "closed" };
+const pullPath = "/repos/owner/repository/pulls/164";
+const refPath = "/repos/owner/repository/git/ref/heads/implementation%2Ftopic";
+const refsPath = "/repos/owner/repository/git/refs/heads/implementation%2Ftopic";
 
 function pull(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -61,10 +65,25 @@ describe("merged branch cleanup policy", () => {
 });
 
 describe("merged branch cleanup workflow", () => {
-  it("deletes a matching ref and verifies absence", async () => {
+  it("reads the merged pull request right before it deletes a matching ref, and verifies absence", async () => {
     const result = await runReconciler({ liveSha: headSha });
-    expect(result.methods).toEqual(["GET", "GET", "DELETE", "GET"]);
+    expect(result.requests.slice(2)).toEqual([`GET ${pullPath}`, `DELETE ${refsPath}`, `GET ${refPath}`]);
     expect(result.stdout).toContain('"disposition":"deleted"');
+  });
+
+  it("deletes the branch of a pull request that stays closed without merging", async () => {
+    const result = await runReconciler({ liveSha: headSha, event: closedUnmerged, liveState: "closed" });
+    expect(result.requests.slice(2)).toEqual([`GET ${pullPath}`, `DELETE ${refsPath}`, `GET ${refPath}`]);
+    expect(result.stdout).toContain('"disposition":"deleted"');
+  });
+
+  // Bug: a pull request closed and reopened seconds later lost its head branch to the job of its close event,
+  // whose payload still read closed.
+  it("keeps the branch of a pull request reopened before the close event's job runs", async () => {
+    const result = await runReconciler({ liveSha: headSha, event: closedUnmerged, liveState: "open" });
+    expect(result.methods).not.toContain("DELETE");
+    expect(result.stdout).toContain('"disposition":"refused"');
+    expect(result.stdout).toContain("pull request is open again");
   });
 
   it("succeeds without deletion when GitHub already removed the ref", async () => {
@@ -87,16 +106,25 @@ describe("merged branch cleanup workflow", () => {
 });
 
 async function runReconciler(options: {
+  readonly event?: Record<string, unknown>;
+  readonly liveState?: "open" | "closed";
   readonly liveSha?: string;
   readonly absent?: boolean;
   readonly deleteStatus?: number;
   readonly verificationSha?: string;
-}): Promise<{ readonly methods: string[]; readonly stdout: string }> {
+}): Promise<{ readonly methods: string[]; readonly requests: string[]; readonly stdout: string }> {
   const methods: string[] = [];
+  const requests: string[] = [];
   let deleted = false;
   const server = createServer((request, response) => {
     const method = request.method ?? "GET";
     methods.push(method);
+    requests.push(`${method} ${request.url}`);
+    if (request.url === pullPath && method === "GET") {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ number: 164, state: options.liveState ?? "closed", merged: pull(options.event).merged, head: { ref: "implementation/topic", sha: headSha } }));
+      return;
+    }
     const isBranch = request.url?.includes("/branches/");
     const isRef = request.url?.includes("/git/ref/");
     const isDelete = request.url?.includes("/git/refs/") && method === "DELETE";
@@ -135,12 +163,12 @@ async function runReconciler(options: {
   if (!address || typeof address === "string") throw new Error("test server has no port");
   const temporary = await mkdtemp(join(tmpdir(), "a1-branch-cleanup-"));
   const eventPath = join(temporary, "event.json");
-  await writeFile(eventPath, JSON.stringify({ pull_request: pull() }));
+  await writeFile(eventPath, JSON.stringify({ pull_request: pull(options.event) }));
   try {
     const result = await execFileAsync(process.execPath, ["scripts/reconcile-merged-branch.mjs"], {
       env: { ...process.env, GITHUB_TOKEN: "test", GITHUB_EVENT_PATH: eventPath, GITHUB_REPOSITORY: "owner/repository", GITHUB_API_URL: `http://127.0.0.1:${address.port}` },
     });
-    return { methods, stdout: result.stdout };
+    return { methods, requests, stdout: result.stdout };
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
     await rm(temporary, { recursive: true, force: true });
