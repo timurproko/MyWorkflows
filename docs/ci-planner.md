@@ -105,7 +105,7 @@ The `always` job on the merge's push catches the last kind when one of its quick
 | Event | Mode | What runs |
 | --- | --- | --- |
 | schedule, manual dispatch | `full` | every job, every test |
-| native rerun of an eligible failed pull-request workflow | `retry` | only the reported failed test files, from the unchanged PR head merged with the current default branch; a rerun whose first attempt was cancelled is planned like that first attempt (see [the retry](#retry-failed-files-against-the-current-default-branch)) |
+| native rerun of an eligible failed pull-request workflow | `retry` | only the reported failed test files, and the planned files of a single-group test job GitHub never gave a hosted runner, from the unchanged PR head merged with the current default branch; a rerun whose first attempt was cancelled is planned like that first attempt (see [the retry](#retry-failed-files-against-the-current-default-branch)) |
 | draft pull request | `light` | `light` jobs only |
 | ready head with an unarchived OpenSpec change | `hold` | nothing: finalization pushes a new head that gets the real run |
 | pull request with a commit, since its last completed run, that merged the default branch and had a conflict to resolve | `full` | every job except `nightly_only` ones, every test, once: the next push is planned from that run again |
@@ -208,11 +208,14 @@ Do not choose **Re-run failed jobs** or rerun a single job: GitHub can reuse the
 same head did not replace the original native failure. A normal default-branch dispatch still runs full CI.
 
 If the native retry stopped before tests, use **Re-run all jobs** again on that same run after the planner problem is
-fixed. For every intervening attempt, GitHub must show a completed failure on the same run, suite and head, with one
-failed `Plan` job, one failed `CI required` job, and every other job skipped without any steps. Keep the planner job
+fixed. For every intervening attempt, GitHub must show a completed failure or cancellation on the same run, suite and
+head; a failed one must have one failed `Plan` job, one failed `CI required` job, and every other job skipped without
+any steps. Keep the planner job
 named `Plan` (or use the job ID `plan` as its default name) and make test jobs depend on it. If any intervening
-attempt ran tests or has incomplete job evidence, the planner refuses recovery rather than repeating those tests.
-So a third attempt after a cancelled failed-file retry is refused too; push a new commit to get a new run.
+attempt ran tests to a failure or has incomplete job evidence, the planner refuses recovery rather than repeating
+those tests; push a new commit to get a new run. An intervening attempt that was cancelled before any of its jobs
+failed never finished, so it counts as no finished failure: a third attempt after a cancelled failed-file retry runs
+that same retry again. A cancelled attempt in which a job had already failed is still refused.
 
 When the first attempt was cancelled, before any job ran or after some jobs passed, it holds no complete list of failed
 tests, and the planner never reads it as one. **Re-run all jobs** then plans the pull request's normal first run again,
@@ -229,13 +232,24 @@ In `.delivery/ci.json`, set `retry_step` to the **name of the step that calls `c
 from the exact live default tip. It keeps each failed group's native job name but runs only its verified failed
 files. A failed setup step, a cancelled job, a non-test failure, a missing or empty report, or a reported file that
 is no longer an eligible test in the merge refuses the retry. There is no fallback to whole shards, smoke, reach
-or nightly tests. GitHub's list proves this is still the latest run; direct reads identify the active native attempt
+or nightly tests.
+
+A job GitHub never gave a hosted runner is the one cancelled job a retry accepts. The planner reads it as
+[runner recovery](#runner-recovery) does: cancelled with an explicit empty steps list and only GitHub's allocation
+annotation at failure level. Such a job ran nothing, so it is never read as a list of failed tests. When it is the
+only group of an eligible test job, the retry runs it again with that job's files from the original plan, beside the
+reported failed files of the other groups, and `CI required` passes when they pass. The plan lists a job's files but
+not how they were split into groups, so for a group of a job split into several groups, or a job that is not an
+eligible test job, no safe list exists: **Re-run all jobs** then plans the pull request's normal first run again, as
+for a cancelled first attempt. Every other cancelled job still refuses the retry.
+
+GitHub's list proves this is still the latest run; direct reads identify the active native attempt
 and its failed first attempt. Only artifacts from before **attempt two** began are eligible as first-attempt evidence,
 even when recovering on a later attempt.
 
 On an eligible PR's failed first attempt, `ci-required` also copies the plan and available failed-file reports
-from that run's artifacts to its native job log before returning failure. If GitHub no longer serves an artifact
-on the retry, the planner reads that exact first-attempt job's log, after verifying the GitHub Actions check and
+from that run's artifacts to its native job log before returning failure, when a planned test job failed or was
+cancelled. If GitHub no longer serves an artifact on the retry, the planner reads that exact first-attempt job's log, after verifying the GitHub Actions check and
 job IDs for the run, suite and head. Terminal escapes elsewhere in that log do not stop the download. The planner
 neither prints the log nor strips escapes to make evidence records parse. A conflicting artifact is not treated as
 missing. Recovered plans and reports must pass the same checks as artifacts. Missing or incomplete evidence in
