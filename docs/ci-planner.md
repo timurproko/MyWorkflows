@@ -324,9 +324,11 @@ lines per failed job, the merges since the last green night and a bisect of up t
 the last green night, or the file is reported as not reproduced; it runs without any token in its environment. The fix
 branch starts from the newest commit of the failing run's branch, fetched just before the push, not from the failing
 commit: GitHub refuses the delivery App's push of a new branch whose workflow files differ from the default branch's,
-and the App has no `workflows` permission. Later failures and the next green run become comments. It never merges.
+and the App has no `workflows` permission. Later failures become comments, and so does a green run of a workflow whose
+failure the pull request records ([Several workflows, one caller](#several-workflows-one-caller)). It never merges.
 Before any of that, a run whose only failures are jobs GitHub never gave a hosted runner is rerun instead, at most twice
-by default; see [Runner recovery](#runner-recovery).
+by default; see [Runner recovery](#runner-recovery). A repository can also judge a measurement over several nights;
+see [Trend judge](#trend-judge).
 
 The label and the comments go through the caller's workflow token, not the App, and GitHub refuses the label with HTTP
 403 unless that token holds `pull-requests: write`. The triage job asks for `actions: read`, `contents: read`,
@@ -341,6 +343,7 @@ on:
   workflow_dispatch:
     inputs: { run_id: { description: CI run id to triage, required: true } }
 permissions: {}
+concurrency: { group: nightly-triage }
 jobs:
   triage:
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'schedule'
@@ -349,6 +352,64 @@ jobs:
     with: { run_id: "${{ format('{0}', github.event.workflow_run.id || inputs.run_id) }}", tools_ref: main }
     secrets: { app_id: "${{ vars.DELIVERY_BOT_APP_ID }}", app_private_key: "${{ secrets.DELIVERY_BOT_PRIVATE_KEY }}" }
 ```
+
+The caller's concurrency group lets one triage finish before the next starts. Two at once would each find no open
+pull request and open two. GitHub keeps one run waiting per group, so a third run queued while one runs and one waits
+cancels the waiting one. Keep the group on the caller's workflow: the shared jobs set none, and a job that shares its
+own workflow's group is cancelled.
+
+### Trend judge
+
+Some measurements say little from one night: a startup time on a hosted runner can overrun its budget once and be fine
+the next night. A repository judges such a measurement across nights with three optional inputs:
+
+| Input | Default | Meaning |
+| --- | --- | --- |
+| `trend_command` | empty (off) | The judge, run through `sh` from the repository checkout with the trend folder's path appended as its last argument. Exit 0 means no finding; exit 1 is a finding whose Markdown is its standard output. |
+| `trend_artifacts` | empty | Name pattern of the artifacts the folder holds for each run, as `gh run download -p` reads it (`*` matches any text). Required with `trend_command`. |
+| `trend_runs` | `3` | How many runs the folder holds, this run included. |
+
+On every green or failed run, before it proposes anything, the triage downloads the matching artifacts of this run and
+of the `trend_runs` minus one newest completed runs of the same workflow on the same branch created before it, into one
+folder:
+
+```text
+<trend folder>/
+  index.json                   {"version":1,"runs":[{"id":52673523687,"number":139,"head_sha":"21ee04d...","url":"https://github.com/...","folder":"52673523687"}, ...]}
+  52673523687/<artifact name>/...
+  52452789798/<artifact name>/...
+```
+
+`index.json` lists the runs newest first, this run first. Each run has a folder named by its id with one folder per
+matching artifact, as `gh run download` writes them; a run that uploaded no matching artifact has an empty folder. The
+judge runs with no token in its environment, as the bisect does, and its standard error goes to the triage log. It may
+install what it needs first in the same command, such as `npm ci && node scripts/trend.mjs`, since the path is appended
+to the end of the command line.
+
+- A finding on a green run opens the nightly pull request, or comments on the open one, the same way a failure does.
+- A finding on a failed run joins the failure summary under `### Trend`.
+- While a finding persists, no green note is posted.
+- A broken judge must not read as a clean trend. Exit 1 with nothing on standard output, which is also how a Node
+  script's uncaught error ends, is a finding that points to the triage log. Any other end, another exit code, a signal
+  or a run past 10 minutes, is a finding that says the judge gave no verdict.
+
+```yaml
+    with:
+      run_id: ${{ format('{0}', github.event.workflow_run.id || inputs.run_id) }}
+      trend_command: node scripts/release/startup-budget-trend.mjs
+      trend_artifacts: full-regression-*-package
+      trend_runs: 3
+```
+
+### Several workflows, one caller
+
+A caller may list several workflows in `workflow_run.workflows`, such as a full regression and a scheduled publication.
+Their failures go to the same open pull request, still titled `fix(ci): nightly failure <date>` on branch
+`fix/nightly-<date>`, and each failure or finding comment names its workflow. Each such comment also carries a hidden
+line, `<!-- nightly-triage: workflow <workflow id>, run <run id> -->`, which records the workflow's failure. A green run
+is noted on the open pull request, with a comment that names its workflow, only when one of those lines records that
+workflow; a green publication run posts nothing on a pull request about a failed regression run. The workflow id stays
+the same when a workflow is renamed.
 
 ## Runner recovery
 

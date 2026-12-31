@@ -1,13 +1,14 @@
 // Guards nightly triage: its summary (failing test names, 40 log lines, merges since the last green night), the
 // bounded git bisect, which must reproduce the failure at both ends and keep credentials out of the tested code, the
-// fix branch's start, which the delivery App must be able to push, and the workflow token's grant.
+// fix branch's start, which the delivery App must be able to push, the workflow token's grant, the trend judge across
+// nights and green notes when one caller triages several workflows.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import { bisectFiles, failingTestNames, failureSummary, logTail, mergesBetween, planTriage, pushScaffold, scaffold } from "../scripts/nightly-triage.mjs";
+import { bisectFiles, failingTestNames, failureSummary, logTail, mergesBetween, planTriage, pushScaffold, scaffold, triage } from "../scripts/nightly-triage.mjs";
 
 // A node:test spec log as GitHub prints it: timestamps and escape codes included.
 const specLog = [
@@ -20,10 +21,11 @@ const specLog = [
 ].join("\n");
 
 describe("triage planning", () => {
-  it("opens a draft for a failure, comments while one is open, and notes a green night", () => {
+  it("opens a draft for a failure, comments while one is open, and notes a green night where it records the workflow", () => {
     expect(planTriage({ conclusion: "failure", openPr: null })).toBe("open");
     expect(planTriage({ conclusion: "failure", openPr: { number: 3 } })).toBe("comment-failure");
-    expect(planTriage({ conclusion: "success", openPr: { number: 3 } })).toBe("comment-green");
+    expect(planTriage({ conclusion: "success", openPr: { number: 3 }, recorded: true })).toBe("comment-green");
+    expect(planTriage({ conclusion: "success", openPr: { number: 3 } })).toBe("none");
     expect(planTriage({ conclusion: "success", openPr: null })).toBe("none");
     expect(planTriage({ conclusion: "cancelled", openPr: null })).toBe("none");
   });
@@ -203,6 +205,173 @@ describe("fix branch", () => {
       "openspec/changes/fix-nightly-2026-12-23/proposal.md", "openspec/changes/fix-nightly-2026-12-23/tasks.md",
     ]);
     expect(remote("rev-parse", "fix/nightly-2026-12-23^")).toBe(newest);
+  });
+});
+
+// a1 sends its scheduled Full regression and its Nightly development publication to one caller, and judges its startup
+// time over three nights (task brief: a trend judge and per-workflow green notes in the shared triage). The runs, startup
+// evidence and failed job are a1's own readings; GitHub, the artifact download and git are stand-ins that serve them.
+describe("trend judge and several workflows", () => {
+  const a1 = JSON.parse(readFileSync("test/fixtures/nightly-triage/a1-nightly.json", "utf8"));
+  const failedRun = JSON.parse(readFileSync("test/fixtures/runner-recovery/allocation-only.json", "utf8"));
+  const runs = [...a1.fullRegressionRuns, ...a1.publicationRuns];
+  const SHA = "21ee04d4c7b5ee6a043708e10f01473f9b393040";
+  const PATTERN = "full-regression-*-windows-2025-node24-package";
+  const url = (id: number) => `https://github.com/timurproko/a1/actions/runs/${id}`;
+  const openPr = { number: 1031, title: "fix(ci): nightly failure 2026-12-31", pull_request: { url: "https://api.github.com/repos/timurproko/a1/pulls/1031" } };
+  // A judge of one key, the a1 profile's warm start: a finding when every run in the folder measured over the limit
+  // given as its first argument.
+  const judge = [
+    'import { readdirSync, readFileSync } from "node:fs";',
+    'import { join } from "node:path";',
+    "const [limit, dir] = process.argv.slice(2);",
+    'const files = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) => e.isDirectory() ? files(join(d, e.name)) : e.name.startsWith("startup-") ? [join(d, e.name)] : []);',
+    'const { runs } = JSON.parse(readFileSync(join(dir, "index.json"), "utf8"));',
+    "const rows = runs.map((run) => {",
+    "  const [file] = files(join(dir, run.folder));",
+    '  const warm = file && JSON.parse(readFileSync(file, "utf8")).measurements.find((m) => m.profileId === "a1" && m.launchKind === "warm");',
+    "  return { run, ms: warm?.elapsedMs };",
+    "});",
+    "if (!rows.every((row) => row.ms > Number(limit))) process.exit(0);",
+    'console.log(["| Run | a1 warm start |", "| --- | ---: |", ...rows.map(({ run, ms }) => `| [#${run.number}](${run.url}) | ${Math.round(ms)} ms |`)].join("\\n"));',
+    "process.exit(1);",
+  ].join("\n");
+  let root: string;
+  let repo: string;
+  beforeAll(() => {
+    root = mkdtempSync(join(tmpdir(), "triage-trend-"));
+    repo = join(root, "work");
+    mkdirSync(repo);
+    writeFileSync(join(repo, "judge.mjs"), judge);
+  });
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+  async function night({ runId, limit, pr = null, comments = [], command = `node judge.mjs ${limit}` }: { runId: number; limit?: number; pr?: object | null; comments?: object[]; command?: string }) {
+    const writes: { path: string; method: string; body: any }[] = [];
+    const downloads: [number, string][] = [];
+    const read = (p: string) => {
+      const [route, query = ""] = p.split("?");
+      const q = new URLSearchParams(query);
+      let m: RegExpExecArray | null;
+      if ((m = /^repos\/timurproko\/a1\/actions\/runs\/(\d+)$/.exec(route))) return runs.find((r) => r.id === Number(m![1]));
+      if (route === `repos/timurproko/a1/actions/runs/${failedRun.run.id}/jobs`) return failedRun.jobs;
+      if ((m = /^repos\/timurproko\/a1\/actions\/workflows\/(\d+)\/runs$/.exec(route))) {
+        return { workflow_runs: runs.filter((r) => r.workflow_id === Number(m![1]) && r.head_branch === q.get("branch") && [r.status, r.conclusion].includes(q.get("status"))) };
+      }
+      if (route === "repos/timurproko/a1/issues") return pr ? [pr] : [];
+      if (pr && route === `repos/timurproko/a1/issues/1031/comments`) return q.get("page") === "1" ? comments : [];
+      throw new Error(`unexpected read ${p}`);
+    };
+    const client = (p: string, method = "GET", body?: unknown) => {
+      if (method === "GET") return read(p);
+      writes.push({ path: p, method, body });
+      return p === "repos/timurproko/a1/pulls" ? { number: 1031 } : {};
+    };
+    const trendRoot = mkdtempSync(join(root, "trend-root-"));
+    const plan = await triage({
+      repoName: "timurproko/a1", runId: String(runId), repo, author: "a1-delivery[bot] <1+a1-delivery[bot]@users.noreply.github.com>",
+      trend: { command, artifacts: PATTERN, runs: "3" },
+      clients: { repository: client, workflow: client, actions: client },
+      readJobLog: async (id: number) => {
+        if (id !== 163769589378) throw new Error(`unexpected log ${id}`);
+        return a1.gateLog;
+      },
+      failedTests: () => [],
+      download: (id: number, pattern: string, folder: string) => {
+        downloads.push([id, pattern]);
+        const upload = a1.startup[id];
+        if (!upload) return;
+        mkdirSync(join(folder, upload.artifact, dirname(upload.file)), { recursive: true });
+        writeFileSync(join(folder, upload.artifact, upload.file), JSON.stringify(upload.evidence));
+      },
+      git: (...g: string[]) => (g[0] === "rev-parse" ? SHA : ""),
+      trendRoot, log: () => {},
+    });
+    const [trendDir] = readdirSync(trendRoot);
+    return { plan, writes, downloads, trend: join(trendRoot, trendDir) };
+  }
+
+  const recordedFailure = async () => {
+    const { writes } = await night({ runId: 52897207046, limit: 2000 });
+    return [{ id: 1, user: { login: "github-actions[bot]" }, body: writes.find((w) => w.path.endsWith("/comments"))!.body.body }];
+  };
+
+  it("gives the trend command this run and the two runs before it, newest first, with no tokens in its environment", async () => {
+    process.env.GH_TOKEN = "app-token";
+    process.env.GH_WORKFLOW_TOKEN = "actions-token";
+    try {
+      // A token visible to the command fails it, which the triage would report as a finding.
+      const result = await night({ runId: 52673523687, command: 'test -z "$GH_TOKEN$GH_WORKFLOW_TOKEN" && node judge.mjs 2000' });
+      expect(result.plan).toBe("none");
+      expect(result.writes).toEqual([]);
+      expect(result.downloads).toEqual([[52673523687, PATTERN], [52452789798, PATTERN], [52216407200, PATTERN]]);
+      expect(JSON.parse(readFileSync(join(result.trend, "index.json"), "utf8"))).toEqual({
+        version: 1,
+        runs: [
+          { id: 52673523687, number: 139, head_sha: SHA, url: url(52673523687), folder: "52673523687" },
+          { id: 52452789798, number: 138, head_sha: SHA, url: url(52452789798), folder: "52452789798" },
+          { id: 52216407200, number: 137, head_sha: SHA, url: url(52216407200), folder: "52216407200" },
+        ],
+      });
+      expect(existsSync(join(result.trend, "52452789798", a1.startup[52452789798].artifact, "validation/startup-windows-2025-node24.json"))).toBe(true);
+    } finally {
+      delete process.env.GH_TOKEN;
+      delete process.env.GH_WORKFLOW_TOKEN;
+    }
+  });
+
+  it("opens the nightly pull request for a trend finding on a green run", async () => {
+    const { plan, writes } = await night({ runId: 52673523687, limit: 750 });
+    expect(plan).toBe("open");
+    const pull = writes.find((w) => w.path === "repos/timurproko/a1/pulls")!.body;
+    expect(pull).toMatchObject({ title: "fix(ci): nightly failure 2026-12-30", head: "fix/nightly-2026-12-30", base: "develop" });
+    expect(pull.body).toContain("where its trend judge reported a finding;");
+    const comment = writes.find((w) => w.path === "repos/timurproko/a1/issues/1031/comments")!.body.body;
+    expect(comment).toContain([
+      "Nightly triage opened this repair from the trend finding below.", "",
+      `Nightly \`Full regression\` on the default branch passed at 21ee04d, but its trend judge reported a finding: ${url(52673523687)}`, "",
+      "### Trend", "",
+      "| Run | a1 warm start |", "| --- | ---: |",
+      `| [#139](${url(52673523687)}) | 1070 ms |`, `| [#138](${url(52452789798)}) | 1210 ms |`, `| [#137](${url(52216407200)}) | 871 ms |`,
+    ].join("\n"));
+  });
+
+  it("comments a trend finding on the open pull request instead of a green note", async () => {
+    const { plan, writes } = await night({ runId: 52673523687, limit: 750, pr: openPr, comments: await recordedFailure() });
+    expect(plan).toBe("comment-failure");
+    expect(writes).toHaveLength(1);
+    expect(writes[0].path).toBe("repos/timurproko/a1/issues/1031/comments");
+    expect(writes[0].body.body).toMatch(/^Nightly triage recorded a trend finding while this repair is open\./);
+    expect(writes[0].body.body).toContain(`| [#139](${url(52673523687)}) | 1070 ms |`);
+  });
+
+  it("adds a trend finding to a failed run's summary", async () => {
+    const { plan, writes } = await night({ runId: 52897207046, limit: 750 });
+    expect(plan).toBe("open");
+    const comment = writes.find((w) => w.path === "repos/timurproko/a1/issues/1031/comments")!.body.body;
+    expect(comment).toContain(`Nightly \`Full regression\` on the default branch failed at 21ee04d: ${url(52897207046)}`);
+    expect(comment).toContain("### Full regression / Complete regression required\n\nFailed step: Require every exact-run native lane");
+    expect(comment).toContain("Error: complete-regression jobs or evidence are incomplete");
+    expect(comment).toContain([
+      "### Trend", "",
+      "| Run | a1 warm start |", "| --- | ---: |",
+      `| [#140](${url(52897207046)}) | 773 ms |`, `| [#139](${url(52673523687)}) | 1070 ms |`, `| [#138](${url(52452789798)}) | 1210 ms |`,
+    ].join("\n"));
+  });
+
+  it("notes a green run of the workflow whose failure the open pull request records, naming the workflow", async () => {
+    const { plan, writes } = await night({ runId: 52673523687, limit: 2000, pr: openPr, comments: await recordedFailure() });
+    expect(plan).toBe("comment-green");
+    expect(writes).toEqual([{
+      path: "repos/timurproko/a1/issues/1031/comments", method: "POST",
+      body: { body: `Nightly \`Full regression\` on the default branch is green again at 21ee04d: ${url(52673523687)}` },
+    }]);
+  });
+
+  it("posts nothing for a green run of another workflow while the open pull request records only Full regression's failure", async () => {
+    const { plan, writes } = await night({ runId: 52917393656, limit: 2000, pr: openPr, comments: await recordedFailure() });
+    expect(plan).toBe("none");
+    expect(writes).toEqual([]);
   });
 });
 

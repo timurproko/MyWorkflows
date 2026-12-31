@@ -1,14 +1,15 @@
 #!/usr/bin/env node
-// Nightly triage: after the scheduled CI run on the default branch, a failure opens one draft PR `fix/nightly-<date>`
-// (label `nightly-failure`) holding an OpenSpec change scaffold with the failure summary, linked to it; while that PR is
-// open, later failures and the next green run become comments on it. Never merges, marks ready or arms auto-merge.
-// The summary names failing tests, 40 log lines, the merges since the last green night and a bounded git bisect of
-// the failing test files.
+// Nightly triage: after a scheduled run on the default branch, a failure or a trend finding opens one draft PR
+// `fix/nightly-<date>` (label `nightly-failure`) holding an OpenSpec change scaffold with the summary, linked to it;
+// while that PR is open, later failures and findings become comments on it, and so does a green run of a workflow whose
+// failure it records. Never merges, marks ready or arms auto-merge. The summary names failing tests, 40 log lines, the
+// merges since the last green night, a bounded git bisect of the failing test files and the trend judge's finding.
 //
 //   node nightly-triage.mjs --repo <checkout> --run <run-id> --author "<name> <email>" [--config .delivery/ci.json]
 //   (GH_TOKEN as the repo's GitHub App, GH_WORKFLOW_TOKEN with Actions read, Issues write and Pull requests write,
 //   GITHUB_REPOSITORY; the label and comments on the draft PR use the workflow token, and its label needs Pull requests
-//   write, so a caller of nightly-triage.yml must grant pull-requests: write too)
+//   write, so a caller of nightly-triage.yml must grant pull-requests: write too. TREND_COMMAND, TREND_ARTIFACTS and
+//   TREND_RUNS turn on the trend judge.)
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
@@ -22,19 +23,96 @@ export const REQUIRED_JOB = "CI required";
 export const TAIL_LINES = 40;
 export const MAX_BISECT_FILES = 5;
 export const BISECT_BUDGET_MS = 40 * 60 * 1000;
+export const TREND_RUNS = 3;
+export const TREND_BUDGET_MS = 10 * 60 * 1000;
+export const TREND_INDEX = "index.json";
 const MAX_FAILURES = 10;
 const MAX_MERGES = 30;
+// 100 is the most GitHub returns per page; ten pages bound the read of a pull request that stayed open for months.
+const MAX_COMMENT_PAGES = 10;
 
 export const TRIAGE_IMPLEMENTATION_ITEMS = Object.freeze([
   "Reproduce the failure from the recorded jobs, steps and logs, and identify the introducing change or environmental cause.",
   "Fix the cause without weakening assertions, budgets, timeouts or coverage.",
 ]);
 
-/** What to do: 'open' (new draft PR), 'comment-failure', 'comment-green' or 'none'. */
-export function planTriage({ conclusion, openPr }) {
-  if (conclusion === "success") return openPr ? "comment-green" : "none";
-  if (conclusion !== "failure") return "none";
+/**
+ * What to do: 'open' (new draft PR), 'comment-failure', 'comment-green' or 'none'. A trend finding on a green run is
+ * handled as a failure. A green run is noted only on an open PR that records a failure of the run's workflow
+ * (`recorded`), because one caller may send several workflows' runs to the same PR.
+ */
+export function planTriage({ conclusion, openPr, finding = false, recorded = false }) {
+  if (conclusion !== "success" && conclusion !== "failure") return "none";
+  if (conclusion === "success" && !finding) return openPr && recorded ? "comment-green" : "none";
   return openPr ? "comment-failure" : "open";
+}
+
+// A hidden line in each failure or finding comment names the run's workflow, so a later green run knows whether this
+// PR records that workflow's failure. The workflow id stays the same when the workflow is renamed.
+export function recordLine(run) {
+  return `<!-- nightly-triage: workflow ${run.workflow_id}, run ${run.id} -->`;
+}
+
+/** Ids of the workflows whose failure or finding the comments record. */
+export function recordedWorkflows(comments) {
+  const ids = new Set();
+  for (const comment of comments) for (const m of String(comment.body ?? "").matchAll(/<!-- nightly-triage: workflow (\d+),/g)) ids.add(Number(m[1]));
+  return ids;
+}
+
+const code = (name) => `\`${String(name).replaceAll("`", "'")}\``;
+
+/**
+ * The trend folder's runs, newest first: `run` and the `count - 1` newest runs of `earlier` created before it, as
+ * { id, number, head_sha, url } from GitHub's workflow run objects.
+ */
+export function trendRuns({ run, earlier, count }) {
+  const before = earlier
+    .filter((r) => r.id !== run.id && r.created_at < run.created_at)
+    .sort((a, b) => b.created_at.localeCompare(a.created_at))
+    .slice(0, Math.max(count - 1, 0));
+  return [run, ...before].map((r) => ({ id: r.id, number: r.run_number, head_sha: r.head_sha, url: r.html_url }));
+}
+
+/**
+ * Fills `dir` for the trend command: a folder per run named by its id, holding what `download(id, folder)` put there,
+ * and `index.json`, `{ version: 1, runs: [{ id, number, head_sha, url, folder }] }` with the runs newest first.
+ */
+export function gatherTrend({ runs, dir, download }) {
+  for (const r of runs) {
+    const folder = path.join(dir, String(r.id));
+    fs.mkdirSync(folder, { recursive: true });
+    download(r.id, folder);
+  }
+  const index = { version: 1, runs: runs.map((r) => ({ ...r, folder: String(r.id) })) };
+  fs.writeFileSync(path.join(dir, TREND_INDEX), `${JSON.stringify(index, null, 2)}\n`);
+}
+
+/**
+ * Runs the trend command from the repository root with the trend folder's path appended as its last argument, and
+ * returns the finding's Markdown or null. Exit 0 is no finding and exit 1 a finding whose text is stdout. Any other
+ * end is returned as a finding too: a judge that crashes or hangs every night must not read as a clean trend.
+ */
+export function judgeTrend({ repo, command, dir, env = cleanEnvironment(), timeoutMs = TREND_BUDGET_MS }) {
+  // "$1" is the folder: sh -c sets $0 to the next argument and $1 to the one after it.
+  const r = spawnSync("sh", ["-c", `${command} "$1"`, "trend", dir], {
+    cwd: repo, env, encoding: "utf8", timeout: timeoutMs, maxBuffer: 16 << 20, stdio: ["ignore", "pipe", "inherit"],
+  });
+  const out = (r.stdout ?? "").trim();
+  if (r.status === 0) return null;
+  // Node exits 1 on an uncaught error too, so an empty finding points to the log rather than claiming a regression.
+  if (r.status === 1) return out || "The trend command exited with 1 without printing a finding; its error output is in the triage log.";
+  const end = r.error?.code === "ETIMEDOUT" ? `was stopped after ${Math.round(timeoutMs / 60000)} minutes`
+    : r.status !== null ? `exited with ${r.status}` : r.signal ? `was ended by ${r.signal}` : `did not start: ${r.error?.message}`;
+  return [`The trend command gave no verdict: it ${end}.`, ...(out ? ["", "```text", out, "```"] : [])].join("\n");
+}
+
+function trendSettings({ command = "", artifacts = "", runs = TREND_RUNS }) {
+  if (!command.trim()) return null;
+  if (!artifacts.trim()) throw new Error("trend_artifacts is required with trend_command");
+  const count = Number(runs);
+  if (!Number.isInteger(count) || count < 1) throw new Error(`trend_runs must be a whole number of at least 1, not ${runs}`);
+  return { command: command.trim(), artifacts: artifacts.trim(), runs: count };
 }
 
 const clean = (log) => log.split(/\r?\n/).map((l) => l.replace(/^﻿?\d{4}-\d{2}-\d{2}T[\d:.]+Z\s?/, "").replace(/\x1b\[[0-9;?]*[A-Za-z]/g, ""));
@@ -65,9 +143,16 @@ export function failingTestNames(log) {
   return [...names];
 }
 
-/** Markdown summary of a failed run: jobs [{ name, steps, tail, tests }], merges [line], bisect [{ file, result }]. */
-export function failureSummary({ runUrl, sha, jobs, merges = [], bisect = [], lastGreenSha = null }) {
-  const parts = [`Nightly CI on the default branch failed at ${sha.slice(0, 7)}: ${runUrl}`, ""];
+/**
+ * Markdown summary of a failed run, or of a green run with a trend finding: jobs [{ name, steps, tail, tests }],
+ * merges [line], bisect [{ file, result }], trend (the finding's Markdown).
+ */
+export function failureSummary({ workflow = "CI", conclusion = "failure", runUrl, sha, jobs = [], merges = [], bisect = [], lastGreenSha = null, trend = null }) {
+  const green = conclusion === "success";
+  const head = green
+    ? `Nightly ${code(workflow)} on the default branch passed at ${sha.slice(0, 7)}, but its trend judge reported a finding: ${runUrl}`
+    : `Nightly ${code(workflow)} on the default branch failed at ${sha.slice(0, 7)}: ${runUrl}`;
+  const parts = [head, ""];
   for (const job of jobs) {
     parts.push(`### ${job.name}`, "", `Failed step${job.steps.length === 1 ? "" : "s"}: ${job.steps.join(", ") || "unknown"}`, "");
     if (job.tests?.length) parts.push("Failing tests:", ...job.tests.slice(0, 20).map((t) => `- ${t}`), "");
@@ -75,34 +160,48 @@ export function failureSummary({ runUrl, sha, jobs, merges = [], bisect = [], la
   }
   if (merges.length) {
     parts.push(`### Merges since the last green night${lastGreenSha ? ` (${lastGreenSha.slice(0, 7)})` : ""}`, "", ...merges.map((m) => `- ${m}`), "");
-  } else if (!lastGreenSha) {
+  } else if (!lastGreenSha && !green) {
     parts.push("### Merges since the last green night", "", "No earlier green night was found.", "");
   }
   if (bisect.length) parts.push("### Bisect", "", ...bisect.map((b) => `- \`${b.file}\`: ${b.result}`), "");
+  if (trend) parts.push("### Trend", "", trend, "");
   return parts.join("\n").trimEnd();
 }
 
 function jobList(jobs) {
-  const names = jobs.map((job) => `\`${job.name.replaceAll("`", "'")}\``);
+  const names = jobs.map((job) => code(job.name));
   if (!names.length) return "the CI aggregate";
   return `${names.slice(0, 6).join(", ")}${names.length > 6 ? ", ..." : ""}`;
 }
 
-export function failureComment({ summary, repeated = false }) {
+/** What went wrong, as a clause: the failed jobs, the trend finding, or both. */
+function cause({ conclusion = "failure", jobs, trend }) {
+  return [
+    ...(conclusion === "success" ? [] : [`${jobList(jobs)} failed`]),
+    ...(trend ? ["its trend judge reported a finding"] : []),
+  ].join(" and ");
+}
+
+/** A failure or finding comment; `record` (recordLine) marks the workflow it records. */
+export function failureComment({ summary, repeated = false, finding = false, record = "" }) {
   const intro = repeated
-    ? "Nightly triage recorded another failure while this repair is open."
-    : "Nightly triage opened this repair from the failure evidence below.";
-  return `${intro}\n\n${summary}`;
+    ? `Nightly triage recorded ${finding ? "a trend finding" : "another failure"} while this repair is open.`
+    : `Nightly triage opened this repair from the ${finding ? "trend finding" : "failure evidence"} below.`;
+  return [intro, "", summary, ...(record ? ["", record] : [])].join("\n");
+}
+
+export function greenComment({ workflow, sha, runUrl }) {
+  return `Nightly ${code(workflow)} on the default branch is green again at ${sha.slice(0, 7)}: ${runUrl}`;
 }
 
 /** The OpenSpec change scaffold for a fix: { relativePath: text }. Its open tasks keep it from being finalized. */
-export function scaffold({ change, date, runUrl, sha, jobs, summary }) {
+export function scaffold({ change, date, workflow = "CI", conclusion = "failure", runUrl, sha, jobs, trend = null, summary }) {
   const dir = `openspec/changes/${change}`;
   return {
     [`${dir}/.openspec.yaml`]: `schema: spec-driven\ncreated: ${date}\n# A fix that changes behaviour adds spec deltas and drops this line.\nskip_specs: true\n`,
     [`${dir}/proposal.md`]: [
       "## Why", "",
-      `Nightly CI failed on the default branch at \`${sha.slice(0, 7)}\` (${runUrl}). Failed: ${jobList(jobs)}. This change starts from the recorded evidence instead of the failure email.`, "",
+      `Nightly ${code(workflow)} on the default branch at \`${sha.slice(0, 7)}\` (${runUrl}): ${cause({ conclusion, jobs, trend })}. This change starts from the recorded evidence instead of the failure email.`, "",
       "## What Changes", "", ...TRIAGE_IMPLEMENTATION_ITEMS.map((i) => `- ${i}`), "",
     ].join("\n"),
     [`${dir}/design.md`]: [
@@ -123,13 +222,17 @@ export function scaffold({ change, date, runUrl, sha, jobs, summary }) {
   };
 }
 
-export function prBody({ change, date, runUrl, sha, jobs }) {
+export function prBody({ change, date, workflow = "CI", conclusion = "failure", runUrl, sha, jobs, trend = null }) {
+  const repaired = [
+    ...(conclusion === "success" ? [] : ["its failed jobs pass on the fix head"]),
+    ...(trend ? ["its trend judge reports no finding"] : []),
+  ].join(" and ");
   return [
     "## Proposal", "",
-    `Fix the ${date} nightly CI failure on the default branch at [\`${sha.slice(0, 7)}\`](${runUrl}), where ${jobList(jobs)} failed; the detailed evidence is in the triage comment and change design.`, "",
+    `Fix the ${date} nightly failure of ${code(workflow)} on the default branch at [\`${sha.slice(0, 7)}\`](${runUrl}), where ${cause({ conclusion, jobs, trend })}; the detailed evidence is in the triage comment and change design.`, "",
     "## Implementation", "", ...TRIAGE_IMPLEMENTATION_ITEMS.map((item) => `- [ ] ${item}`), "",
     "## Acceptance", "",
-    `- The ${date} nightly CI failure on the default branch is repaired, and its failed jobs pass on the fix head without weakened assertions, budgets, timeouts or coverage.`, "",
+    `- The ${date} nightly failure of ${code(workflow)} on the default branch is repaired: ${repaired}, without weakened assertions, budgets, timeouts or coverage.`, "",
     "## Automation", "", "<details>", "<summary>Used by CI to link this PR to its OpenSpec change</summary>", "",
     "```openspec-implementation", JSON.stringify({ version: 3, change }), "```", "", "</details>",
   ].join("\n");
@@ -164,7 +267,7 @@ export function mergesBetween({ repo, good, bad, git }) {
   return out ? out.split("\n") : [];
 }
 
-// The repository's test code runs in the bisect, so credentials never reach it.
+// The repository's own code runs in the bisect and the trend judge, so credentials never reach it.
 const SECRET_NAME = /TOKEN|SECRET|PASSWORD|PRIVATE_KEY|^GH_|CREDENTIAL/i;
 export function cleanEnvironment(env = process.env) {
   return Object.fromEntries(Object.entries(env).filter(([name]) => !SECRET_NAME.test(name)));
@@ -262,55 +365,102 @@ function failedTestFiles(repoName, runId, token) {
   return [...files].sort();
 }
 
-async function main(a) {
-  const repoName = process.env.GITHUB_REPOSITORY;
-  for (const k of ["repo", "run", "author"]) if (!a[k]) throw new Error(`missing --${k}`);
-  const { repository: api, workflow: workflowApi, actions: actionsApi } = apiClients({
-    repositoryToken: process.env.GH_TOKEN,
-    workflowToken: process.env.GH_WORKFLOW_TOKEN,
-  });
-  const git = (...g) => execFileSync("git", ["-C", a.repo, ...g], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+/** Downloads a run's artifacts whose names match `pattern` into `folder`, one folder per artifact as gh writes them. */
+function downloadArtifacts(repoName, token) {
+  return (runId, pattern, folder) => {
+    try {
+      execFileSync("gh", ["run", "download", String(runId), "-R", repoName, "-p", pattern, "-D", folder], { stdio: ["ignore", "ignore", "pipe"], env: { ...process.env, GH_TOKEN: token } });
+    } catch (error) {
+      // A run with no matching artifact leaves its folder empty, which the trend command reads as no evidence. Any other
+      // failed download does the same for that run, so the night's failure is still reported; the log says why.
+      const reason = String(error.stderr || error.message || error).trim();
+      if (!/no artifact matches|no valid artifacts/i.test(reason)) console.warn(`run ${runId}: artifacts not downloaded: ${reason}`);
+    }
+  };
+}
 
-  // The App credential goes only to the fetch and push, as a one-command header: never into the checkout's git config,
-  // where the repository's test code could read it during the bisect.
-  const header = `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${process.env.GH_TOKEN}`).toString("base64")}`;
-  const gitAuth = (...g) => git("-c", `http.https://github.com/.extraheader=${header}`, ...g);
+function issueComments(read, repoName, number) {
+  const comments = [];
+  for (let page = 1; page <= MAX_COMMENT_PAGES; page++) {
+    const batch = read(`repos/${repoName}/issues/${number}/comments?per_page=100&page=${page}`);
+    comments.push(...batch);
+    if (batch.length < 100) break;
+  }
+  return comments;
+}
 
-  const run = actionsApi(`repos/${repoName}/actions/runs/${a.run}`);
-  const open = workflowApi(`repos/${repoName}/issues?state=open&labels=${NIGHTLY_LABEL}&per_page=10`).filter((i) => i.pull_request);
-  const openPr = open[0] ?? null;
-  const plan = planTriage({ conclusion: run.conclusion, openPr });
-  console.log(`run ${run.id} (${run.event}, ${run.conclusion}) at ${run.head_sha.slice(0, 7)}: ${plan}`);
-  if (plan === "none") return;
-  if (plan === "comment-green") {
-    workflowApi(`repos/${repoName}/issues/${openPr.number}/comments`, "POST", { body: `Nightly CI on the default branch is green again at ${run.head_sha.slice(0, 7)}: ${run.html_url}` });
-    return;
+/**
+ * Triages one completed run. `clients` are apiClients' three; `readJobLog(jobId)` returns a job's log,
+ * `failedTests(runId)` the failing test files a run reported, `download(runId, pattern, folder)` fetches a run's
+ * matching artifacts, and `git`/`gitAuth` run in the checkout `repo`. `trend` holds the trend_* inputs. Returns the
+ * plan it carried out.
+ */
+export async function triage({
+  repoName, runId, repo, author, config = ".delivery/ci.json", trend = {}, clients, readJobLog, failedTests, download,
+  git, gitAuth = git, trendRoot = tmpdir(), log = console.log,
+}) {
+  const judge = trendSettings(trend);
+  const { repository: api, workflow: workflowApi, actions: actionsApi } = clients;
+  const run = actionsApi(`repos/${repoName}/actions/runs/${runId}`);
+  const workflow = run.name;
+  const at = `run ${run.id} (${workflow}, ${run.event}, ${run.conclusion}) at ${run.head_sha.slice(0, 7)}`;
+  if (run.conclusion !== "success" && run.conclusion !== "failure") {
+    log(`${at}: none`);
+    return "none";
   }
 
-  const jobs = actionsApi(`repos/${repoName}/actions/runs/${run.id}/jobs?per_page=100`).jobs.filter((j) => j.conclusion === "failure" && j.name !== REQUIRED_JOB);
-  const detailed = await Promise.all(jobs.map(async (j) => {
-    const log = await jobLog(repoName, j.id, process.env.GH_WORKFLOW_TOKEN);
-    return { name: j.name, steps: j.steps.filter((s) => s.conclusion === "failure").map((s) => s.name), tail: logTail(log), tests: failingTestNames(log) };
-  }));
+  let finding = null;
+  if (judge) {
+    const created = encodeURIComponent(`<${run.created_at}`);
+    const earlier = judge.runs > 1
+      ? actionsApi(`repos/${repoName}/actions/workflows/${run.workflow_id}/runs?branch=${encodeURIComponent(run.head_branch)}&status=completed&created=${created}&per_page=${Math.min(judge.runs, 100)}`).workflow_runs
+      : [];
+    const dir = mkdtempSync(path.join(trendRoot, "trend-"));
+    gatherTrend({ runs: trendRuns({ run, earlier, count: judge.runs }), dir, download: (id, folder) => download(id, judge.artifacts, folder) });
+    finding = judgeTrend({ repo, command: judge.command, dir });
+    log(`trend: ${finding ? "finding" : "no finding"}`);
+  }
 
-  const greens = actionsApi(`repos/${repoName}/actions/workflows/${run.workflow_id}/runs?event=schedule&branch=${run.head_branch}&status=success&per_page=1`).workflow_runs;
-  const lastGreenSha = greens[0]?.head_sha ?? null;
+  const openPr = workflowApi(`repos/${repoName}/issues?state=open&labels=${NIGHTLY_LABEL}&per_page=10`).filter((i) => i.pull_request)[0] ?? null;
+  const recorded = Boolean(openPr && run.conclusion === "success" && !finding
+    && recordedWorkflows(issueComments(workflowApi, repoName, openPr.number)).has(run.workflow_id));
+  const plan = planTriage({ conclusion: run.conclusion, openPr, finding: Boolean(finding), recorded });
+  log(`${at}: ${plan}`);
+  if (plan === "none") return plan;
+  if (plan === "comment-green") {
+    workflowApi(`repos/${repoName}/issues/${openPr.number}/comments`, "POST", { body: greenComment({ workflow, sha: run.head_sha, runUrl: run.html_url }) });
+    return plan;
+  }
+
+  let detailed = [];
   let merges = [];
+  let lastGreenSha = null;
   const bisect = [];
-  if (lastGreenSha) {
-    gitAuth("fetch", "--quiet", "origin", run.head_sha);
-    merges = mergesBetween({ repo: a.repo, good: lastGreenSha, bad: run.head_sha });
-    const config = fs.existsSync(path.join(a.repo, a.config ?? ".delivery/ci.json")) ? JSON.parse(readFileSync(path.join(a.repo, a.config ?? ".delivery/ci.json"), "utf8")) : {};
-    const files = failedTestFiles(repoName, run.id, process.env.GH_WORKFLOW_TOKEN);
-    if (config.bisect_command && files.length) {
-      git("checkout", "--quiet", "--detach", run.head_sha);
-      bisect.push(...bisectFiles({ repo: a.repo, good: lastGreenSha, bad: run.head_sha, files, command: config.bisect_command, setup: config.bisect_setup_command }));
+  if (run.conclusion === "failure") {
+    const jobs = actionsApi(`repos/${repoName}/actions/runs/${run.id}/jobs?per_page=100`).jobs.filter((j) => j.conclusion === "failure" && j.name !== REQUIRED_JOB);
+    detailed = await Promise.all(jobs.map(async (j) => {
+      const text = await readJobLog(j.id);
+      return { name: j.name, steps: j.steps.filter((s) => s.conclusion === "failure").map((s) => s.name), tail: logTail(text), tests: failingTestNames(text) };
+    }));
+    const greens = actionsApi(`repos/${repoName}/actions/workflows/${run.workflow_id}/runs?event=schedule&branch=${run.head_branch}&status=success&per_page=1`).workflow_runs;
+    lastGreenSha = greens[0]?.head_sha ?? null;
+    if (lastGreenSha) {
+      gitAuth("fetch", "--quiet", "origin", run.head_sha);
+      merges = mergesBetween({ repo, good: lastGreenSha, bad: run.head_sha, git });
+      const settings = fs.existsSync(path.join(repo, config)) ? JSON.parse(readFileSync(path.join(repo, config), "utf8")) : {};
+      const files = failedTests(run.id);
+      if (settings.bisect_command && files.length) {
+        git("checkout", "--quiet", "--detach", run.head_sha);
+        bisect.push(...bisectFiles({ repo, good: lastGreenSha, bad: run.head_sha, files, command: settings.bisect_command, setup: settings.bisect_setup_command }));
+      }
     }
   }
-  const summary = failureSummary({ runUrl: run.html_url, sha: run.head_sha, jobs: detailed, merges, bisect, lastGreenSha });
+  const facts = { workflow, conclusion: run.conclusion, runUrl: run.html_url, sha: run.head_sha, jobs: detailed, trend: finding };
+  const summary = failureSummary({ ...facts, merges, bisect, lastGreenSha });
+  const comment = (repeated) => failureComment({ summary, repeated, finding: run.conclusion === "success", record: recordLine(run) });
   if (plan === "comment-failure") {
-    workflowApi(`repos/${repoName}/issues/${openPr.number}/comments`, "POST", { body: failureComment({ summary, repeated: true }) });
-    return;
+    workflowApi(`repos/${repoName}/issues/${openPr.number}/comments`, "POST", { body: comment(true) });
+    return plan;
   }
 
   const date = (run.created_at ?? new Date().toISOString()).slice(0, 10);
@@ -318,16 +468,37 @@ async function main(a) {
   const branch = `fix/nightly-${date}`;
   const base = run.head_branch;
   pushScaffold({
-    repo: a.repo, git, gitAuth, base, branch, author: a.author, message: `docs(openspec): scaffold ${change}`,
-    files: scaffold({ change, date, runUrl: run.html_url, sha: run.head_sha, jobs: detailed, summary }),
+    repo, git, gitAuth, base, branch, author, message: `docs(openspec): scaffold ${change}`,
+    files: scaffold({ change, date, ...facts, summary }),
   });
   const pr = api(`repos/${repoName}/pulls`, "POST", {
-    title: `fix(ci): nightly failure ${date}`, head: branch, base, draft: true,
-    body: prBody({ change, date, runUrl: run.html_url, sha: run.head_sha, jobs: detailed }),
+    title: `fix(ci): nightly failure ${date}`, head: branch, base, draft: true, body: prBody({ change, date, ...facts }),
   });
   workflowApi(`repos/${repoName}/issues/${pr.number}/labels`, "POST", { labels: [NIGHTLY_LABEL] });
-  workflowApi(`repos/${repoName}/issues/${pr.number}/comments`, "POST", { body: failureComment({ summary }) });
-  console.log(`opened draft #${pr.number}`);
+  workflowApi(`repos/${repoName}/issues/${pr.number}/comments`, "POST", { body: comment(false) });
+  log(`opened draft #${pr.number}`);
+  return plan;
+}
+
+async function main(a) {
+  const repoName = process.env.GITHUB_REPOSITORY;
+  for (const k of ["repo", "run", "author"]) if (!a[k]) throw new Error(`missing --${k}`);
+  const workflowToken = process.env.GH_WORKFLOW_TOKEN;
+  const clients = apiClients({ repositoryToken: process.env.GH_TOKEN, workflowToken });
+  const git = (...g) => execFileSync("git", ["-C", a.repo, ...g], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+
+  // The App credential goes only to the fetch and push, as a one-command header: never into the checkout's git config,
+  // where the repository's code could read it during the bisect or the trend judge.
+  const header = `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${process.env.GH_TOKEN}`).toString("base64")}`;
+  const gitAuth = (...g) => git("-c", `http.https://github.com/.extraheader=${header}`, ...g);
+
+  await triage({
+    repoName, runId: a.run, repo: a.repo, author: a.author, config: a.config, clients, git, gitAuth,
+    trend: { command: process.env.TREND_COMMAND, artifacts: process.env.TREND_ARTIFACTS, runs: process.env.TREND_RUNS || TREND_RUNS },
+    readJobLog: (id) => jobLog(repoName, id, workflowToken),
+    failedTests: (id) => failedTestFiles(repoName, id, workflowToken),
+    download: downloadArtifacts(repoName, workflowToken),
+  });
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {

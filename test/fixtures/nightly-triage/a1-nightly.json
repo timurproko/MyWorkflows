@@ -1,0 +1,316 @@
+{
+  "source": "GitHub REST readings of timurproko/a1 on Dec 31 2026, trimmed to the fields nightly triage reads: completed scheduled runs on develop of Full regression (workflow 339223562) and Nightly development publication (workflow 369089744); the startup evidence each Full regression run uploaded in its windows-2025 node 24 package artifact, measurements trimmed to the fields a trend judge reads; and the last two steps of the log of run 52897207046's failed Complete regression required job (163769589378).",
+  "fullRegressionRuns": [
+    {
+      "id": 52897207046,
+      "name": "Full regression",
+      "head_branch": "develop",
+      "head_sha": "21ee04d4c7b5ee6a043708e10f01473f9b393040",
+      "run_number": 140,
+      "event": "schedule",
+      "status": "completed",
+      "conclusion": "failure",
+      "workflow_id": 339223562,
+      "html_url": "https://github.com/timurproko/a1/actions/runs/52897207046",
+      "created_at": "2026-12-31T03:54:07Z",
+      "run_attempt": 1
+    },
+    {
+      "id": 52673523687,
+      "name": "Full regression",
+      "head_branch": "develop",
+      "head_sha": "21ee04d4c7b5ee6a043708e10f01473f9b393040",
+      "run_number": 139,
+      "event": "schedule",
+      "status": "completed",
+      "conclusion": "success",
+      "workflow_id": 339223562,
+      "html_url": "https://github.com/timurproko/a1/actions/runs/52673523687",
+      "created_at": "2026-12-30T03:45:32Z",
+      "run_attempt": 1
+    },
+    {
+      "id": 52452789798,
+      "name": "Full regression",
+      "head_branch": "develop",
+      "head_sha": "21ee04d4c7b5ee6a043708e10f01473f9b393040",
+      "run_number": 138,
+      "event": "schedule",
+      "status": "completed",
+      "conclusion": "success",
+      "workflow_id": 339223562,
+      "html_url": "https://github.com/timurproko/a1/actions/runs/52452789798",
+      "created_at": "2026-12-29T04:58:30Z",
+      "run_attempt": 1
+    },
+    {
+      "id": 52216407200,
+      "name": "Full regression",
+      "head_branch": "develop",
+      "head_sha": "21ee04d4c7b5ee6a043708e10f01473f9b393040",
+      "run_number": 137,
+      "event": "schedule",
+      "status": "completed",
+      "conclusion": "success",
+      "workflow_id": 339223562,
+      "html_url": "https://github.com/timurproko/a1/actions/runs/52216407200",
+      "created_at": "2026-12-28T03:22:45Z",
+      "run_attempt": 1
+    },
+    {
+      "id": 52047012601,
+      "name": "Full regression",
+      "head_branch": "develop",
+      "head_sha": "21ee04d4c7b5ee6a043708e10f01473f9b393040",
+      "run_number": 136,
+      "event": "schedule",
+      "status": "completed",
+      "conclusion": "failure",
+      "workflow_id": 339223562,
+      "html_url": "https://github.com/timurproko/a1/actions/runs/52047012601",
+      "created_at": "2026-12-27T02:52:57Z",
+      "run_attempt": 1
+    },
+    {
+      "id": 51890034721,
+      "name": "Full regression",
+      "head_branch": "develop",
+      "head_sha": "21ee04d4c7b5ee6a043708e10f01473f9b393040",
+      "run_number": 135,
+      "event": "schedule",
+      "status": "completed",
+      "conclusion": "success",
+      "workflow_id": 339223562,
+      "html_url": "https://github.com/timurproko/a1/actions/runs/51890034721",
+      "created_at": "2026-12-26T03:24:22Z",
+      "run_attempt": 1
+    }
+  ],
+  "publicationRuns": [
+    {
+      "id": 52917393656,
+      "name": "Nightly development publication",
+      "head_branch": "develop",
+      "head_sha": "21ee04d4c7b5ee6a043708e10f01473f9b393040",
+      "run_number": 94,
+      "event": "schedule",
+      "status": "completed",
+      "conclusion": "success",
+      "workflow_id": 369089744,
+      "html_url": "https://github.com/timurproko/a1/actions/runs/52917393656",
+      "created_at": "2026-12-31T06:39:28Z",
+      "run_attempt": 1
+    },
+    {
+      "id": 52696809980,
+      "name": "Nightly development publication",
+      "head_branch": "develop",
+      "head_sha": "21ee04d4c7b5ee6a043708e10f01473f9b393040",
+      "run_number": 93,
+      "event": "schedule",
+      "status": "completed",
+      "conclusion": "failure",
+      "workflow_id": 369089744,
+      "html_url": "https://github.com/timurproko/a1/actions/runs/52696809980",
+      "created_at": "2026-12-30T06:42:26Z",
+      "run_attempt": 1
+    },
+    {
+      "id": 52471566690,
+      "name": "Nightly development publication",
+      "head_branch": "develop",
+      "head_sha": "21ee04d4c7b5ee6a043708e10f01473f9b393040",
+      "run_number": 92,
+      "event": "schedule",
+      "status": "completed",
+      "conclusion": "success",
+      "workflow_id": 369089744,
+      "html_url": "https://github.com/timurproko/a1/actions/runs/52471566690",
+      "created_at": "2026-12-29T07:18:05Z",
+      "run_attempt": 1
+    }
+  ],
+  "startup": {
+    "52216407200": {
+      "artifact": "full-regression-21ee04d4c7b5ee6a043708e10f01473f9b393040-52216407200-1-windows-2025-node24-package",
+      "file": "validation/startup-windows-2025-node24.json",
+      "evidence": {
+        "schema": "a1-startup-performance-evidence-v1",
+        "measurements": [
+          {
+            "profileId": "a1",
+            "launchKind": "post-update",
+            "elapsedMs": 923.359619140625,
+            "budgetMs": 2000
+          },
+          {
+            "profileId": "a1",
+            "launchKind": "restart",
+            "elapsedMs": 878.18359375,
+            "budgetMs": 2500
+          },
+          {
+            "profileId": "a1",
+            "launchKind": "warm",
+            "elapsedMs": 871.0439453125,
+            "budgetMs": 2000
+          },
+          {
+            "profileId": "pi",
+            "launchKind": "post-update",
+            "elapsedMs": 795.627197265625,
+            "budgetMs": 2000
+          },
+          {
+            "profileId": "pi",
+            "launchKind": "restart",
+            "elapsedMs": 795.510498046875,
+            "budgetMs": 2500
+          },
+          {
+            "profileId": "pi",
+            "launchKind": "warm",
+            "elapsedMs": 784.553466796875,
+            "budgetMs": 2000
+          }
+        ]
+      }
+    },
+    "52452789798": {
+      "artifact": "full-regression-21ee04d4c7b5ee6a043708e10f01473f9b393040-52452789798-1-windows-2025-node24-package",
+      "file": "validation/startup-windows-2025-node24.json",
+      "evidence": {
+        "schema": "a1-startup-performance-evidence-v1",
+        "measurements": [
+          {
+            "profileId": "a1",
+            "launchKind": "post-update",
+            "elapsedMs": 1234.505615234375,
+            "budgetMs": 2000
+          },
+          {
+            "profileId": "a1",
+            "launchKind": "restart",
+            "elapsedMs": 1252.095947265625,
+            "budgetMs": 2500
+          },
+          {
+            "profileId": "a1",
+            "launchKind": "warm",
+            "elapsedMs": 1209.59423828125,
+            "budgetMs": 2000
+          },
+          {
+            "profileId": "pi",
+            "launchKind": "post-update",
+            "elapsedMs": 1080.272216796875,
+            "budgetMs": 2000
+          },
+          {
+            "profileId": "pi",
+            "launchKind": "restart",
+            "elapsedMs": 1115.250732421875,
+            "budgetMs": 2500
+          },
+          {
+            "profileId": "pi",
+            "launchKind": "warm",
+            "elapsedMs": 1090.979248046875,
+            "budgetMs": 2000
+          }
+        ]
+      }
+    },
+    "52673523687": {
+      "artifact": "full-regression-21ee04d4c7b5ee6a043708e10f01473f9b393040-52673523687-1-windows-2025-node24-package",
+      "file": "validation/startup-windows-2025-node24.json",
+      "evidence": {
+        "schema": "a1-startup-performance-evidence-v1",
+        "measurements": [
+          {
+            "profileId": "a1",
+            "launchKind": "post-update",
+            "elapsedMs": 1123.65576171875,
+            "budgetMs": 2000
+          },
+          {
+            "profileId": "a1",
+            "launchKind": "restart",
+            "elapsedMs": 1098.612060546875,
+            "budgetMs": 2500
+          },
+          {
+            "profileId": "a1",
+            "launchKind": "warm",
+            "elapsedMs": 1069.866943359375,
+            "budgetMs": 2000
+          },
+          {
+            "profileId": "pi",
+            "launchKind": "post-update",
+            "elapsedMs": 990.167724609375,
+            "budgetMs": 2000
+          },
+          {
+            "profileId": "pi",
+            "launchKind": "restart",
+            "elapsedMs": 950.79248046875,
+            "budgetMs": 2500
+          },
+          {
+            "profileId": "pi",
+            "launchKind": "warm",
+            "elapsedMs": 959.8515625,
+            "budgetMs": 2000
+          }
+        ]
+      }
+    },
+    "52897207046": {
+      "artifact": "full-regression-21ee04d4c7b5ee6a043708e10f01473f9b393040-52897207046-1-windows-2025-node24-package",
+      "file": "validation/startup-windows-2025-node24.json",
+      "evidence": {
+        "schema": "a1-startup-performance-evidence-v1",
+        "measurements": [
+          {
+            "profileId": "a1",
+            "launchKind": "post-update",
+            "elapsedMs": 822.588134765625,
+            "budgetMs": 2000
+          },
+          {
+            "profileId": "a1",
+            "launchKind": "restart",
+            "elapsedMs": 777.2900390625,
+            "budgetMs": 2500
+          },
+          {
+            "profileId": "a1",
+            "launchKind": "warm",
+            "elapsedMs": 772.623046875,
+            "budgetMs": 2000
+          },
+          {
+            "profileId": "pi",
+            "launchKind": "post-update",
+            "elapsedMs": 728.03662109375,
+            "budgetMs": 2000
+          },
+          {
+            "profileId": "pi",
+            "launchKind": "restart",
+            "elapsedMs": 698.7900390625,
+            "budgetMs": 2500
+          },
+          {
+            "profileId": "pi",
+            "launchKind": "warm",
+            "elapsedMs": 702.0498046875,
+            "budgetMs": 2000
+          }
+        ]
+      }
+    }
+  },
+  "gateLog": "2026-12-31T04:10:28.3865501Z ##[group]Run mkdir -p .artifacts/validation/full-lanes\n2026-12-31T04:10:28.3866404Z \u001b[36;1mmkdir -p .artifacts/validation/full-lanes\u001b[0m\n2026-12-31T04:10:28.3867007Z \u001b[36;1mwhile IFS= read -r -d '' path; do\u001b[0m\n2026-12-31T04:10:28.3867645Z \u001b[36;1m  target=\".artifacts/validation/full-lanes/$(basename \"$path\")\"\u001b[0m\n2026-12-31T04:10:28.3868272Z \u001b[36;1m  test ! -e \"$target\"\u001b[0m\n2026-12-31T04:10:28.3868896Z \u001b[36;1m  cp \"$path\" \"$target\"\u001b[0m\n2026-12-31T04:10:28.3869962Z \u001b[36;1mdone < <(find .artifacts/full-regression-downloads -type f -path '*/full-lanes/*.json' -print0)\u001b[0m\n2026-12-31T04:10:28.3947824Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}\n2026-12-31T04:10:28.3948449Z env:\n2026-12-31T04:10:28.3949060Z   FULL_SOURCE: 21ee04d4c7b5ee6a043708e10f01473f9b393040\n2026-12-31T04:10:28.3949643Z   FULL_BASE: \n2026-12-31T04:10:28.3950282Z   FULL_SELECTION: \n2026-12-31T04:10:28.3951109Z   FULL_PR: 0\n2026-12-31T04:10:28.3951556Z ##[endgroup]\n2026-12-31T04:10:28.4183050Z ##[group]Run node scripts/release/full-regression-evidence.mjs --require\n2026-12-31T04:10:28.4183841Z \u001b[36;1mnode scripts/release/full-regression-evidence.mjs --require\u001b[0m\n2026-12-31T04:10:28.4212855Z shell: /usr/bin/bash -e {0}\n2026-12-31T04:10:28.4213386Z env:\n2026-12-31T04:10:28.4213914Z   FULL_SOURCE: 21ee04d4c7b5ee6a043708e10f01473f9b393040\n2026-12-31T04:10:28.4214471Z   FULL_BASE: \n2026-12-31T04:10:28.4214905Z   FULL_SELECTION: \n2026-12-31T04:10:28.4215436Z   FULL_PR: 0\n2026-12-31T04:10:28.4215886Z   FULL_JOBS_RESULT: abandoned\n2026-12-31T04:10:28.4216337Z ##[endgroup]\n2026-12-31T04:10:28.4847084Z file:///home/runner/work/a1/a1/scripts/release/full-regression-evidence.mjs:131\n2026-12-31T04:10:28.4849045Z   if (jobsResult !== \"success\" || records.length !== FULL_LANES.length) throw new Error(\"complete-regression jobs or evidence are incomplete\");\n2026-12-31T04:10:28.4850692Z                                                                               ^\n2026-12-31T04:10:28.4851383Z \n2026-12-31T04:10:28.4851850Z Error: complete-regression jobs or evidence are incomplete\n2026-12-31T04:10:28.4853116Z     at requireFullLanes (file:///home/runner/work/a1/a1/scripts/release/full-regression-evidence.mjs:131:79)\n2026-12-31T04:10:28.4854469Z     at file:///home/runner/work/a1/a1/scripts/release/full-regression-evidence.mjs:174:20\n2026-12-31T04:10:28.4855495Z     at ModuleJob.run (node:internal/modules/esm/module_job:561:25)\n2026-12-31T04:10:28.4856806Z     at async node:internal/modules/esm/loader:647:26\n2026-12-31T04:10:28.4857539Z     at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)\n2026-12-31T04:10:28.4857947Z \n2026-12-31T04:10:28.4858175Z Node.js v24.22.3\n2026-12-31T04:10:28.4886387Z ##[error]Process completed with exit code 1."
+}
