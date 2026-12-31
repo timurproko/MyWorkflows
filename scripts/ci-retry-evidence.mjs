@@ -39,7 +39,9 @@ export function captureRetryEvidence(client, plan, needs, ignore) {
   needs = JSON.parse(needs);
   if (!planModes.includes(plan?.mode) || !Array.isArray(plan.retryJobs)
     || ignore.some((key) => needs?.[key]?.result !== "success")) return null;
-  const failed = new Set(plan.retryJobs.filter((key) => plan.jobs?.[key]?.state === "run" && needs?.[key]?.result === "failure"));
+  // A job GitHub never gave a hosted runner is cancelled and leaves no report; its retry needs only the plan.
+  const failed = new Set(plan.retryJobs.filter((key) => plan.jobs?.[key]?.state === "run"
+    && ["failure", "cancelled"].includes(needs?.[key]?.result)));
   if (!failed.size) return null;
 
   const runId = Number(env.GITHUB_RUN_ID);
@@ -68,7 +70,6 @@ export function captureRetryEvidence(client, plan, needs, ignore) {
     }
     if (page * 100 >= total_count) break;
   }
-  if (!reports.length) return null;
   return { runId, attempt: 1, plan: { version: 1, mode: original.mode,
     jobs: Object.fromEntries(jobs.map(([key, { state, files }]) => [key, { state, files }])) }, reports: Object.fromEntries(reports) };
 }

@@ -359,7 +359,7 @@ describe("native recovery after planning stopped before tests", () => {
     await expect(state.plan()).rejects.toThrow("attempt 2 has incomplete or inconsistent job evidence");
     jobs[3].run_attempt = 2;
     prior.check_suite_id++;
-    await expect(state.plan()).rejects.toThrow("attempt 2 is not a verified completed failure of this pull_request run");
+    await expect(state.plan()).rejects.toThrow("attempt 2 is not a verified completed failure or cancellation of this pull_request run");
   });
 
   it("requires proof for every intervening attempt, not just the most recent interruption", async () => {
@@ -458,15 +458,133 @@ describe("native rerun after a cancelled first attempt", () => {
     Object.assign(state.listing.workflow_runs[0], state.current);
     expect(await state.plan()).toBeNull();
   });
+});
 
-  it("still refuses a third attempt after a failed first attempt's file retry was cancelled", async () => {
+// Source: a manual dispatch sharing the pull request's concurrency group cancelled a failed-files retry while its
+// shards ran, and Re-run all jobs on attempt three stopped in Plan, so the pull request needed a new commit.
+function cancelRetry(state: ReturnType<typeof fixture>) {
+  const { prior, listing, jobs } = advanceAfterInterruptedRetry(state);
+  prior.conclusion = "cancelled";
+  Object.assign(jobs[0], { conclusion: "success", steps: [{ name: "Run timurproko/MyWorkflows/actions/ci-plan@main", conclusion: "success" }] });
+  Object.assign(jobs[1], { conclusion: "cancelled", steps: [] });
+  Object.assign(jobs[3], { name: "Control-panel tests 4/8", conclusion: "success",
+    steps: [{ name: "Set up job", conclusion: "success" }, { name: testStep, conclusion: "success" }] });
+  jobs.push({ ...jobs[3], id: jobs[3].id + 5, name: "Control-panel tests 5/8", conclusion: "cancelled",
+    steps: [{ name: "Set up job", conclusion: "success" }, { name: testStep, conclusion: "cancelled" }] });
+  listing.total_count = jobs.length;
+  return jobs;
+}
+
+describe("native rerun after a cancelled failed-files retry", () => {
+  it("runs the same failed-files retry again on attempt three, and CI required passes on it", async () => {
     const state = fixture();
-    const { prior, jobs } = advanceAfterInterruptedRetry(state);
-    prior.conclusion = "cancelled";
-    Object.assign(jobs[0], { conclusion: "success", steps: [{ conclusion: "success" }] });
-    Object.assign(jobs[1], { conclusion: "cancelled", steps: [] });
-    Object.assign(jobs[3], { name: "Control-panel tests 4/8", conclusion: "cancelled", steps: [{ conclusion: "cancelled" }] });
-    await expect(state.plan()).rejects.toThrow("attempt 2 is not a verified completed failure of this pull_request run");
+    const retried = await state.plan();
+    cancelRetry(state);
+    const retry = await state.plan();
+    expect(retry.plan).toEqual(retried.plan);
+    expect(retry.receipt).toMatchObject({ attempt: 3, runId, gateId, head, base, merge, tree });
+    expect(finishRequired({ ...retry, needs: passed }, state.client)).toEqual({ ok: true, problems: [],
+      retry: `PR #627: failed files from the first attempt of run ${runId} passed on merge ${merge} (base ${base}, unchanged head ${head}).`,
+    });
+  });
+
+  it("still refuses attempt three when a test in the cancelled retry had already failed", async () => {
+    const state = fixture();
+    const jobs = cancelRetry(state);
+    Object.assign(jobs[3], { conclusion: "failure", steps: [{ name: "Set up job", conclusion: "success" }, { name: testStep, conclusion: "failure" }] });
+    await expect(state.plan()).rejects.toThrow("attempt 2 was cancelled after a job had already failed");
+  });
+});
+
+// Source: GitHub's reading of a job that never got a hosted runner, from a nightly run in one adopting repository:
+// cancelled with no steps and GitHub's allocation annotation. A pull request run with such a job ends failed because
+// CI required fails on it, and Re-run all jobs then refused the cancelled job.
+const recoveryReading = JSON.parse(readFileSync(new URL("fixtures/runner-recovery/allocation-only.json", import.meta.url), "utf8"));
+const neverAllocated = recoveryReading.jobs.jobs.find((job: { conclusion: string }) => job.conclusion === "cancelled");
+const hostTest = "packages/host/test/window-session.test.ts";
+const withHost = { ...raw, jobs: { ...raw.jobs,
+  host: { name: "macOS host tests", tests: ["packages/host/test/*.test.ts"], retry_step: "Run the group's host test files" } } };
+
+function neverGotRunner(state: ReturnType<typeof fixture>, name: string) {
+  const jobs = [...state.jobs.filter((job) => job.name !== name), { ...neverAllocated, run_id: runId, name, steps: [] }];
+  state.responses.set(`actions/runs/${runId}/attempts/1/jobs?per_page=100`, { total_count: jobs.length, jobs });
+  state.responses.set(`check-runs/${neverAllocated.id}/annotations?per_page=100&page=1`, recoveryReading.annotations[neverAllocated.id]);
+  const reads: string[] = [];
+  const read = state.client.read;
+  state.client.read = (path: string) => { reads.push(path); return read(path); };
+  return { jobs, reads };
+}
+
+function addHostJob(state: ReturnType<typeof fixture>) {
+  const plan = state.artifacts.get("ci-plan/ci-plan.json") as { jobs: Record<string, { state: string; files: string[] }> };
+  plan.jobs.host = { state: "run", files: [hostTest] };
+  (state.responses.get(`git/trees/${tree}?recursive=1`) as { tree: { mode: string; path: string }[] }).tree.push({ mode: "100644", path: hostTest });
+  return () => prepareRetry(state.client, (at: string) => at === base ? withHost : null);
+}
+
+describe("native rerun after a job never got a hosted runner", () => {
+  it("reruns that job's planned files beside the files that really failed, reading no report for it", async () => {
+    const state = fixture();
+    const plan = addHostJob(state);
+    const { reads } = neverGotRunner(state, "macOS host tests 1/1");
+    const retry = await plan();
+    expect(retry!.plan.matrix).toEqual({
+      "control-panel": { include: [
+        { job: "control-panel", group: 4, groups: 8, name: "Control-panel tests 4/8", files: [animation] },
+        { job: "control-panel", group: 5, groups: 8, name: "Control-panel tests 5/8", files: [publish] },
+      ] },
+      host: { include: [{ job: "host", group: 1, groups: 1, name: "macOS host tests 1/1", files: [hostTest] }] },
+    });
+    expect(retry!.plan.jobs.host).toMatchObject({ state: "run", files: [hostTest] });
+    // It failed no test, so a passing retry must not report its files as tests that passed only on retry.
+    expect(retry!.plan.flaked.map(({ job, group }: { job: string; group: number }) => `${job} ${group}`)).toEqual(["control-panel 4", "control-panel 5"]);
+    expect(reads).toContain(`check-runs/${neverAllocated.id}/annotations?per_page=100&page=1`);
+    expect(reads.filter((path) => path.includes("failed-tests-host"))).toEqual([]);
+    expect(finishRequired({ ...retry!, needs: { ...passed, host: { result: "success" } } }, state.client).ok).toBe(true);
+  });
+
+  it.each([
+    ["a group of a job split into several groups", "Control-panel tests 6/8"],
+    ["a job that runs no listed test files", "Node tests"],
+  ])("plans the pull request's first run when it is %s, since no safe file list exists", async (_, name) => {
+    const state = fixture();
+    const { reads } = neverGotRunner(state, name);
+    const output = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      expect(await state.plan()).toBeNull();
+      expect(output.mock.calls).toEqual([[`CI plan: a job of run ${runId} never got a hosted runner and its own test files are not known, so attempt 2 plans the pull request's first run again`]]);
+    } finally { output.mockRestore(); }
+    expect(reads.filter((path) => path.includes("failed-tests-"))).toEqual([]);
+  });
+
+  it("finds the plan in the first attempt's CI required log when that job was the only failure and artifacts are gone", async () => {
+    const state = fixture();
+    const plan = addHostJob(state);
+    for (const job of state.jobs.filter(({ name }) => /^Control-panel tests [45]\/8$/.test(name))) job.conclusion = job.steps![1].conclusion = "success";
+    neverGotRunner(state, "macOS host tests 1/1");
+    state.responses.set(`actions/runs/${runId}/artifacts?per_page=100&page=1`, { total_count: 1, artifacts: [state.reports.get("ci-plan")] });
+    const evidence = captureRetryEvidence({ ...state.client, env: { ...state.env, GITHUB_RUN_ATTEMPT: "1" } },
+      JSON.stringify({ mode: "reached", jobs: { "control-panel": { state: "run" }, node: { state: "run" }, native: { state: "skip" },
+        host: { state: "run" } }, retryJobs: ["control-panel", "host"] }),
+      JSON.stringify({ ...passed, node: { result: "success" }, host: { result: "cancelled" } }), ["plan"]);
+    hideArtifacts(state);
+    state.responses.set(gateLog, gateLines(retryEvidenceLines(evidence)));
+    expect((await plan())!.plan.matrix).toEqual({
+      host: { include: [{ job: "host", group: 1, groups: 1, name: "macOS host tests 1/1", files: [hostTest] }] },
+    });
+  });
+
+  it("still refuses a cancelled job that ran steps or lacks GitHub's allocation annotation", async () => {
+    const state = fixture();
+    const plan = addHostJob(state);
+    const { jobs } = neverGotRunner(state, "macOS host tests 1/1");
+    const host = jobs.at(-1)!;
+    host.steps = [{ name: "Set up job", conclusion: "success" }, { name: "Run the group's host test files", conclusion: "cancelled" }];
+    await expect(plan()).rejects.toThrow("macOS host tests 1/1 did not fail solely in a configured test step");
+    host.steps = [];
+    state.responses.set(`check-runs/${neverAllocated.id}/annotations?per_page=100&page=1`,
+      [{ annotation_level: "failure", title: "", message: "The operation was canceled." }]);
+    await expect(plan()).rejects.toThrow("macOS host tests 1/1 did not fail solely in a configured test step");
   });
 });
 
