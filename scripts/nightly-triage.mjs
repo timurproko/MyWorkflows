@@ -9,17 +9,17 @@
 //   (GH_TOKEN as the repo's GitHub App, GH_WORKFLOW_TOKEN with Actions read, Issues write and Pull requests write,
 //   GITHUB_REPOSITORY; the label and comments on the draft PR use the workflow token, and its label needs Pull requests
 //   write, so a caller of nightly-triage.yml must grant pull-requests: write too. TREND_COMMAND, TREND_ARTIFACTS and
-//   TREND_RUNS turn on the trend judge.)
+//   TREND_RUNS turn on the trend judge. IGNORE_JOBS, one pattern per line, names the gates left out of the failed jobs;
+//   without it every failed job is listed.)
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isIgnoredJob, jobPatterns } from "./runner-recovery.mjs";
 
 export const NIGHTLY_LABEL = "nightly-failure";
-// The job that only collects the others' results: its failure says nothing of its own.
-export const REQUIRED_JOB = "CI required";
 export const TAIL_LINES = 40;
 export const MAX_BISECT_FILES = 5;
 export const BISECT_BUDGET_MS = 40 * 60 * 1000;
@@ -131,21 +131,43 @@ export function logTail(log, lines = TAIL_LINES) {
   return [...failures, ...(failures.length ? ["..."] : []), ...tail].join("\n");
 }
 
-/** Names of the failing tests a log reports, from node:test spec (`✖ name (12ms)`) and TAP (`not ok 3 - name`) lines. */
+/**
+ * Names of the failing tests a log reports, from node:test spec (`✖ name (12ms)`), TAP (`not ok 3 - name`) and Vitest
+ * (` FAIL  file > suite > test`) lines.
+ */
 export function failingTestNames(log) {
   const names = new Set();
   for (const line of clean(log)) {
     const spec = /^\s*✖\s+(.+?)(?:\s+\(\d+(?:\.\d+)?ms\))?\s*$/.exec(line);
     const tap = /^\s*not ok \d+ - (.+?)\s*$/.exec(line);
-    const name = spec?.[1] ?? tap?.[1];
+    // Vitest prints a failed test's FAIL line once for each of its errors; the set keeps one name.
+    const vitest = /^\s*FAIL\s+(\S.*?\s>\s.+?)\s*$/.exec(line);
+    const name = spec?.[1] ?? tap?.[1] ?? vitest?.[1];
     if (name && !/^failing tests:?$/i.test(name)) names.add(name);
   }
   return [...names];
 }
 
+const NOT_STARTED = "No step ran: GitHub cancelled the job before its first step, for example because no hosted runner picked it up.";
+
 /**
- * Markdown summary of a failed run, or of a green run with a trend finding: jobs [{ name, steps, tail, tests }],
- * merges [line], bisect [{ file, result }], trend (the finding's Markdown).
+ * A job that never started: cancelled with GitHub's explicit empty steps list; an absent steps field says nothing.
+ * GitHub keeps no log for such a job and answers a read of it with HTTP 404.
+ */
+const notStarted = (job) => job.conclusion === "cancelled" && Array.isArray(job.steps) && job.steps.length === 0;
+
+/**
+ * The jobs of a run that failed or never started, apart from those `ignoreJobs` names: one pattern per line, read as
+ * runner recovery reads its ignore_jobs.
+ */
+function failedJobs(jobs, ignoreJobs = "") {
+  const ignore = jobPatterns(ignoreJobs);
+  return jobs.filter((job) => (job.conclusion === "failure" || notStarted(job)) && !isIgnoredJob(job.name, ignore));
+}
+
+/**
+ * Markdown summary of a failed run, or of a green run with a trend finding: jobs [{ name, started, steps, tail, tests }]
+ * (started false for a job that never started), merges [line], bisect [{ file, result }], trend (the finding's Markdown).
  */
 export function failureSummary({ workflow = "CI", conclusion = "failure", runUrl, sha, jobs = [], merges = [], bisect = [], lastGreenSha = null, trend = null }) {
   const green = conclusion === "success";
@@ -154,6 +176,10 @@ export function failureSummary({ workflow = "CI", conclusion = "failure", runUrl
     : `Nightly ${code(workflow)} on the default branch failed at ${sha.slice(0, 7)}: ${runUrl}`;
   const parts = [head, ""];
   for (const job of jobs) {
+    if (job.started === false) {
+      parts.push(`### ${job.name}`, "", NOT_STARTED, "");
+      continue;
+    }
     parts.push(`### ${job.name}`, "", `Failed step${job.steps.length === 1 ? "" : "s"}: ${job.steps.join(", ") || "unknown"}`, "");
     if (job.tests?.length) parts.push("Failing tests:", ...job.tests.slice(0, 20).map((t) => `- ${t}`), "");
     parts.push("```text", job.tail, "```", "");
@@ -392,12 +418,12 @@ function issueComments(read, repoName, number) {
 /**
  * Triages one completed run. `clients` are apiClients' three; `readJobLog(jobId)` returns a job's log,
  * `failedTests(runId)` the failing test files a run reported, `download(runId, pattern, folder)` fetches a run's
- * matching artifacts, and `git`/`gitAuth` run in the checkout `repo`. `trend` holds the trend_* inputs. Returns the
- * plan it carried out.
+ * matching artifacts, and `git`/`gitAuth` run in the checkout `repo`. `trend` holds the trend_* inputs and
+ * `ignoreJobs` the ignore_jobs input. Returns the plan it carried out.
  */
 export async function triage({
-  repoName, runId, repo, author, config = ".delivery/ci.json", trend = {}, clients, readJobLog, failedTests, download,
-  git, gitAuth = git, trendRoot = tmpdir(), log = console.log,
+  repoName, runId, repo, author, config = ".delivery/ci.json", trend = {}, ignoreJobs = "", clients, readJobLog, failedTests,
+  download, git, gitAuth = git, trendRoot = tmpdir(), log = console.log,
 }) {
   const judge = trendSettings(trend);
   const { repository: api, workflow: workflowApi, actions: actionsApi } = clients;
@@ -437,8 +463,9 @@ export async function triage({
   let lastGreenSha = null;
   const bisect = [];
   if (run.conclusion === "failure") {
-    const jobs = actionsApi(`repos/${repoName}/actions/runs/${run.id}/jobs?per_page=100`).jobs.filter((j) => j.conclusion === "failure" && j.name !== REQUIRED_JOB);
+    const jobs = failedJobs(actionsApi(`repos/${repoName}/actions/runs/${run.id}/jobs?per_page=100`).jobs, ignoreJobs);
     detailed = await Promise.all(jobs.map(async (j) => {
+      if (notStarted(j)) return { name: j.name, started: false, steps: [], tail: "", tests: [] };
       const text = await readJobLog(j.id);
       return { name: j.name, steps: j.steps.filter((s) => s.conclusion === "failure").map((s) => s.name), tail: logTail(text), tests: failingTestNames(text) };
     }));
@@ -495,6 +522,7 @@ async function main(a) {
   await triage({
     repoName, runId: a.run, repo: a.repo, author: a.author, config: a.config, clients, git, gitAuth,
     trend: { command: process.env.TREND_COMMAND, artifacts: process.env.TREND_ARTIFACTS, runs: process.env.TREND_RUNS || TREND_RUNS },
+    ignoreJobs: process.env.IGNORE_JOBS ?? "",
     readJobLog: (id) => jobLog(repoName, id, workflowToken),
     failedTests: (id) => failedTestFiles(repoName, id, workflowToken),
     download: downloadArtifacts(repoName, workflowToken),

@@ -1,7 +1,8 @@
 // Guards nightly triage: its summary (failing test names, 40 log lines, merges since the last green night), the
 // bounded git bisect, which must reproduce the failure at both ends and keep credentials out of the tested code, the
 // fix branch's start, which the delivery App must be able to push, the workflow token's grant, the trend judge across
-// nights and green notes when one caller triages several workflows.
+// nights, green notes when one caller triages several workflows, and the failed jobs it lists: a job that never
+// started, and not the gates ignore_jobs names.
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -38,6 +39,15 @@ describe("summary", () => {
 
   it("reads TAP failures too", () => {
     expect(failingTestNames("not ok 4 - handles empty input\nok 5 - fine")).toEqual(["handles empty input"]);
+  });
+
+  // a1 tests with Vitest (task brief: Vitest failing-test names in the shared triage). Passing tests there print
+  // `suite > test` too, and the failed test's FAIL line comes once per error.
+  it("reads Vitest failures as file > suite > test, once each, from a1's log", () => {
+    const { log } = JSON.parse(readFileSync("test/fixtures/nightly-triage/a1-vitest-failure.json", "utf8"));
+    expect(failingTestNames(log)).toEqual([
+      "test/foundation/release/release-state.test.ts > atomic release references > serializes competing state writers recovering a proven-dead gate owner",
+    ]);
   });
 
   it("keeps 40 log lines before the last error and the earlier failure line", () => {
@@ -208,16 +218,45 @@ describe("fix branch", () => {
   });
 });
 
+const a1 = JSON.parse(readFileSync("test/fixtures/nightly-triage/a1-nightly.json", "utf8"));
+const SHA = "21ee04d4c7b5ee6a043708e10f01473f9b393040";
+const url = (id: number) => `https://github.com/timurproko/a1/actions/runs/${id}`;
+type Write = { path: string; method: string; body: any };
+
+/**
+ * GitHub as a1's readings answer the triage: `runs` by id and by workflow, `jobs` listings by run id, and the open
+ * nightly pull request `pr` (#1031) with its `comments`. Writes are recorded, and the pull request the triage opens is #1031.
+ */
+function a1GitHub({ runs, jobs, pr = null, comments = [] }: { runs: any[]; jobs: Record<number, unknown>; pr?: object | null; comments?: object[] }) {
+  const writes: Write[] = [];
+  const read = (p: string) => {
+    const [route, query = ""] = p.split("?");
+    const q = new URLSearchParams(query);
+    let m: RegExpExecArray | null;
+    if ((m = /^repos\/timurproko\/a1\/actions\/runs\/(\d+)$/.exec(route))) return runs.find((r) => r.id === Number(m![1]));
+    if ((m = /^repos\/timurproko\/a1\/actions\/runs\/(\d+)\/jobs$/.exec(route)) && jobs[Number(m[1])]) return jobs[Number(m[1])];
+    if ((m = /^repos\/timurproko\/a1\/actions\/workflows\/(\d+)\/runs$/.exec(route))) {
+      return { workflow_runs: runs.filter((r) => r.workflow_id === Number(m![1]) && r.head_branch === q.get("branch") && [r.status, r.conclusion].includes(q.get("status"))) };
+    }
+    if (route === "repos/timurproko/a1/issues") return pr ? [pr] : [];
+    if (pr && route === `repos/timurproko/a1/issues/1031/comments`) return q.get("page") === "1" ? comments : [];
+    throw new Error(`unexpected read ${p}`);
+  };
+  const client = (p: string, method = "GET", body?: unknown) => {
+    if (method === "GET") return read(p);
+    writes.push({ path: p, method, body });
+    return p === "repos/timurproko/a1/pulls" ? { number: 1031 } : {};
+  };
+  return { client, writes };
+}
+
 // a1 sends its scheduled Full regression and its Nightly development publication to one caller, and judges its startup
 // time over three nights (task brief: a trend judge and per-workflow green notes in the shared triage). The runs, startup
 // evidence and failed job are a1's own readings; GitHub, the artifact download and git are stand-ins that serve them.
 describe("trend judge and several workflows", () => {
-  const a1 = JSON.parse(readFileSync("test/fixtures/nightly-triage/a1-nightly.json", "utf8"));
   const failedRun = JSON.parse(readFileSync("test/fixtures/runner-recovery/allocation-only.json", "utf8"));
   const runs = [...a1.fullRegressionRuns, ...a1.publicationRuns];
-  const SHA = "21ee04d4c7b5ee6a043708e10f01473f9b393040";
   const PATTERN = "full-regression-*-windows-2025-node24-package";
-  const url = (id: number) => `https://github.com/timurproko/a1/actions/runs/${id}`;
   const openPr = { number: 1031, title: "fix(ci): nightly failure 2026-12-31", pull_request: { url: "https://api.github.com/repos/timurproko/a1/pulls/1031" } };
   // A judge of one key, the a1 profile's warm start: a finding when every run in the folder measured over the limit
   // given as its first argument.
@@ -247,26 +286,8 @@ describe("trend judge and several workflows", () => {
   afterAll(() => rmSync(root, { recursive: true, force: true }));
 
   async function night({ runId, limit, pr = null, comments = [], command = `node judge.mjs ${limit}` }: { runId: number; limit?: number; pr?: object | null; comments?: object[]; command?: string }) {
-    const writes: { path: string; method: string; body: any }[] = [];
+    const { client, writes } = a1GitHub({ runs, jobs: { [failedRun.run.id]: failedRun.jobs }, pr, comments });
     const downloads: [number, string][] = [];
-    const read = (p: string) => {
-      const [route, query = ""] = p.split("?");
-      const q = new URLSearchParams(query);
-      let m: RegExpExecArray | null;
-      if ((m = /^repos\/timurproko\/a1\/actions\/runs\/(\d+)$/.exec(route))) return runs.find((r) => r.id === Number(m![1]));
-      if (route === `repos/timurproko/a1/actions/runs/${failedRun.run.id}/jobs`) return failedRun.jobs;
-      if ((m = /^repos\/timurproko\/a1\/actions\/workflows\/(\d+)\/runs$/.exec(route))) {
-        return { workflow_runs: runs.filter((r) => r.workflow_id === Number(m![1]) && r.head_branch === q.get("branch") && [r.status, r.conclusion].includes(q.get("status"))) };
-      }
-      if (route === "repos/timurproko/a1/issues") return pr ? [pr] : [];
-      if (pr && route === `repos/timurproko/a1/issues/1031/comments`) return q.get("page") === "1" ? comments : [];
-      throw new Error(`unexpected read ${p}`);
-    };
-    const client = (p: string, method = "GET", body?: unknown) => {
-      if (method === "GET") return read(p);
-      writes.push({ path: p, method, body });
-      return p === "repos/timurproko/a1/pulls" ? { number: 1031 } : {};
-    };
     const trendRoot = mkdtempSync(join(root, "trend-root-"));
     const plan = await triage({
       repoName: "timurproko/a1", runId: String(runId), repo, author: "a1-delivery[bot] <1+a1-delivery[bot]@users.noreply.github.com>",
@@ -372,6 +393,42 @@ describe("trend judge and several workflows", () => {
     const { plan, writes } = await night({ runId: 52917393656, limit: 2000, pr: openPr, comments: await recordedFailure() });
     expect(plan).toBe("none");
     expect(writes).toEqual([]);
+  });
+});
+
+// a1's Full regression of Dec 27 2026: GitHub cancelled the macOS 15 lane before any step, since no hosted runner
+// acquired it, and the gate that needs every lane failed. Runner recovery reruns such a run until max_attempt; after
+// that the triage proposes the fix, which must name the lane and leave out the gate a1's ignore_jobs names (task brief:
+// jobs cancelled before any step, and ignore_jobs in the triage's own job filter). The jobs are a1's own reading.
+describe("a run whose lane never started", () => {
+  const { jobs } = JSON.parse(readFileSync("test/fixtures/nightly-triage/a1-unstarted-lane.json", "utf8"));
+  const RUN = 52047012601;
+  const MACOS = "Full regression / Complete non-physical regression (macos-15, node 24)";
+  let repo: string;
+  beforeAll(() => { repo = mkdtempSync(join(tmpdir(), "triage-lane-")); });
+  afterAll(() => rmSync(repo, { recursive: true, force: true }));
+
+  it("names the lane as having run no step, reads no log for it and leaves out the gate ignore_jobs names", async () => {
+    // GitHub as it read when the run completed: the newest green night was the one before it.
+    const completed = a1.fullRegressionRuns.find((r: any) => r.id === RUN).created_at;
+    const { client, writes } = a1GitHub({ runs: a1.fullRegressionRuns.filter((r: any) => r.created_at <= completed), jobs: { [RUN]: jobs } });
+    const plan = await triage({
+      repoName: "timurproko/a1", runId: String(RUN), repo, author: "a1-delivery[bot] <1+a1-delivery[bot]@users.noreply.github.com>",
+      ignoreJobs: "Complete regression required",
+      clients: { repository: client, workflow: client, actions: client },
+      // GitHub keeps no log for a job that never started: reading the lane's answered HTTP 404 (BlobNotFound).
+      readJobLog: async (id: number) => { throw new Error(`job ${id} log: HTTP 404`); },
+      failedTests: () => [], download: () => {}, git: (...g: string[]) => (g[0] === "rev-parse" ? SHA : ""), log: () => {},
+    });
+    expect(plan).toBe("open");
+    const comment = writes.find((w) => w.path === "repos/timurproko/a1/issues/1031/comments")!.body.body;
+    expect(comment).toContain([
+      `Nightly \`Full regression\` on the default branch failed at 21ee04d: ${url(RUN)}`, "",
+      `### ${MACOS}`, "",
+      "No step ran: GitHub cancelled the job before its first step",
+    ].join("\n"));
+    expect(comment).not.toContain("Complete regression required");
+    expect(writes.find((w) => w.path === "repos/timurproko/a1/pulls")!.body.body).toContain(`where \`${MACOS}\` failed;`);
   });
 });
 

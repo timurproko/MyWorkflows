@@ -338,6 +338,14 @@ Before any of that, a run whose only failures are jobs GitHub never gave a hoste
 by default; see [Runner recovery](#runner-recovery). A repository can also judge a measurement over several nights;
 see [Trend judge](#trend-judge).
 
+The failed jobs it lists are those that failed and those GitHub cancelled before any step (an explicit empty steps
+list), apart from the `ignore_jobs` gates. A pattern there matches the whole job name or, for a called workflow's job
+(`<caller job> / <job>`), the part after the last ` / `; the default is `CI required`, the planner's aggregate. Each
+failed job shows its failed steps, the failing test names its log reports and its last 40 log lines. Test names come
+from node:test (`✖ name`), TAP (`not ok 3 - name`) and Vitest (` FAIL  <file> > <suite> > <test>`) lines. A job that
+never started has no log; it is listed as having run no step, so a lane no hosted runner picked up is named once runner
+recovery has used its attempts.
+
 The label and the comments go through the caller's workflow token, not the App, and GitHub refuses the label with HTTP
 403 unless that token holds `pull-requests: write`. The triage job asks for `actions: read`, `contents: read`,
 `issues: write` and `pull-requests: write`. The runner recovery job before it asks for `actions: write`, which the
@@ -466,10 +474,11 @@ App installation token with the **Actions** permission at **Read and write** wor
 
 `nightly-triage.yml` runs it in its own job, `Runner recovery`, with that job's workflow token, so the triage job that
 runs the repository's bisect command never holds `actions: write`. It takes three inputs for it: `rerun` (default
-`all`), `max_attempt` (default `3`) and `ignore_jobs` (default `CI required`, the planner's aggregate). The recovery
-job writes the reason to its summary, and the triage job is skipped while `requested` is `true`. A recovery step or
-job that fails outright, on a wrong input for example, does not stop the triage. A repository with its own triage wires
-the action before the step that proposes the fix:
+`all`), `max_attempt` (default `3`) and `ignore_jobs` (default `CI required`, the planner's aggregate), which the
+triage job also leaves out of the failed jobs it lists. The recovery job writes the reason to its summary, and the
+triage job is skipped while `requested` is `true`. A recovery step or job that fails outright, on a wrong input for
+example, does not stop the triage. A repository with its own triage wires the action before the step that proposes the
+fix:
 
 ```yaml
 permissions: # beside what the job's other steps need

@@ -1,0 +1,1079 @@
+{
+  "source": "GitHub REST reading of the jobs of timurproko/a1 run 52047012601 (its run reading is in a1-nightly.json), trimmed to the fields nightly triage reads. Dec 27 2026 Full regression: GitHub cancelled the macOS 15 lane before any step because no hosted runner acquired it, so the Complete regression required gate failed; no test failed.",
+  "jobs": {
+    "total_count": 16,
+    "jobs": [
+      {
+        "id": 160928907663,
+        "name": "Full regression / Full documentation review",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run npm ci --ignore-scripts",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run node scripts/governance/check-code-documentation.mjs --mode full --result .artifacts/validation/code-documentation-full.json",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 160929001112,
+        "name": "Full regression / Complete non-physical regression (ubuntu-24.04, node 24)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Check out exact regression source",
+            "conclusion": "success"
+          },
+          {
+            "name": "Set up Node",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install dependencies and build once",
+            "conclusion": "success"
+          },
+          {
+            "name": "Record verified install-time build",
+            "conclusion": "success"
+          },
+          {
+            "name": "Pack exact regression candidate once",
+            "conclusion": "success"
+          },
+          {
+            "name": "Prepare the exact package",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run complete non-physical validation",
+            "conclusion": "success"
+          },
+          {
+            "name": "Bind complete lane evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Report gate ownership and timing",
+            "conclusion": "success"
+          },
+          {
+            "name": "Upload complete regression evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Set up Node",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Check out exact regression source",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 160929001131,
+        "name": "Full regression / Complete non-physical regression (macos-15, node 24)",
+        "status": "completed",
+        "conclusion": "cancelled",
+        "steps": []
+      },
+      {
+        "id": 160929001207,
+        "name": "Full regression / Complete non-physical regression (windows-2025, node 22, package)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Preserve repository bytes during checkout",
+            "conclusion": "success"
+          },
+          {
+            "name": "Check out exact regression source",
+            "conclusion": "success"
+          },
+          {
+            "name": "Set up Node",
+            "conclusion": "success"
+          },
+          {
+            "name": "Use the pinned npm for packing",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install dependencies and build once",
+            "conclusion": "success"
+          },
+          {
+            "name": "Record verified install-time build",
+            "conclusion": "success"
+          },
+          {
+            "name": "Pack exact regression candidate once",
+            "conclusion": "success"
+          },
+          {
+            "name": "Prepare the exact package",
+            "conclusion": "success"
+          },
+          {
+            "name": "Enable Defender real-time protection for startup acceptance",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run complete non-physical validation shard",
+            "conclusion": "success"
+          },
+          {
+            "name": "Summarize first-attempt startup measurements",
+            "conclusion": "success"
+          },
+          {
+            "name": "Bind shard evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Report gate ownership and timing",
+            "conclusion": "success"
+          },
+          {
+            "name": "Upload complete regression shard evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Set up Node",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Check out exact regression source",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 160929001211,
+        "name": "Full regression / Complete non-physical regression (windows-2025, node 22, predecessor)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Preserve repository bytes during checkout",
+            "conclusion": "success"
+          },
+          {
+            "name": "Check out exact regression source",
+            "conclusion": "success"
+          },
+          {
+            "name": "Set up Node",
+            "conclusion": "success"
+          },
+          {
+            "name": "Use the pinned npm for packing",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install dependencies and build once",
+            "conclusion": "success"
+          },
+          {
+            "name": "Record verified install-time build",
+            "conclusion": "success"
+          },
+          {
+            "name": "Pack exact regression candidate once",
+            "conclusion": "success"
+          },
+          {
+            "name": "Prepare the exact package",
+            "conclusion": "success"
+          },
+          {
+            "name": "Enable Defender real-time protection for startup acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Run complete non-physical validation shard",
+            "conclusion": "success"
+          },
+          {
+            "name": "Summarize first-attempt startup measurements",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Bind shard evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Report gate ownership and timing",
+            "conclusion": "success"
+          },
+          {
+            "name": "Upload complete regression shard evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Set up Node",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Check out exact regression source",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 160929001221,
+        "name": "Full regression / Complete non-physical regression (windows-2025, node 24, core)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Preserve repository bytes during checkout",
+            "conclusion": "success"
+          },
+          {
+            "name": "Check out exact regression source",
+            "conclusion": "success"
+          },
+          {
+            "name": "Set up Node",
+            "conclusion": "success"
+          },
+          {
+            "name": "Use the pinned npm for packing",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Install dependencies and build once",
+            "conclusion": "success"
+          },
+          {
+            "name": "Record verified install-time build",
+            "conclusion": "success"
+          },
+          {
+            "name": "Pack exact regression candidate once",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Prepare the exact package",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Enable Defender real-time protection for startup acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Run complete non-physical validation shard",
+            "conclusion": "success"
+          },
+          {
+            "name": "Summarize first-attempt startup measurements",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Bind shard evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Report gate ownership and timing",
+            "conclusion": "success"
+          },
+          {
+            "name": "Upload complete regression shard evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Set up Node",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Check out exact regression source",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 160929001241,
+        "name": "Full regression / Complete non-physical regression (windows-2025, node 24, rendering)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Preserve repository bytes during checkout",
+            "conclusion": "success"
+          },
+          {
+            "name": "Check out exact regression source",
+            "conclusion": "success"
+          },
+          {
+            "name": "Set up Node",
+            "conclusion": "success"
+          },
+          {
+            "name": "Use the pinned npm for packing",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Install dependencies and build once",
+            "conclusion": "success"
+          },
+          {
+            "name": "Record verified install-time build",
+            "conclusion": "success"
+          },
+          {
+            "name": "Pack exact regression candidate once",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Prepare the exact package",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Enable Defender real-time protection for startup acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Run complete non-physical validation shard",
+            "conclusion": "success"
+          },
+          {
+            "name": "Summarize first-attempt startup measurements",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Bind shard evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Report gate ownership and timing",
+            "conclusion": "success"
+          },
+          {
+            "name": "Upload complete regression shard evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Set up Node",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Check out exact regression source",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 160929001242,
+        "name": "Full regression / Complete non-physical regression (windows-2025, node 22, core)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Preserve repository bytes during checkout",
+            "conclusion": "success"
+          },
+          {
+            "name": "Check out exact regression source",
+            "conclusion": "success"
+          },
+          {
+            "name": "Set up Node",
+            "conclusion": "success"
+          },
+          {
+            "name": "Use the pinned npm for packing",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install dependencies and build once",
+            "conclusion": "success"
+          },
+          {
+            "name": "Record verified install-time build",
+            "conclusion": "success"
+          },
+          {
+            "name": "Pack exact regression candidate once",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Prepare the exact package",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Enable Defender real-time protection for startup acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Run complete non-physical validation shard",
+            "conclusion": "success"
+          },
+          {
+            "name": "Summarize first-attempt startup measurements",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Bind shard evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Report gate ownership and timing",
+            "conclusion": "success"
+          },
+          {
+            "name": "Upload complete regression shard evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Set up Node",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Check out exact regression source",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 160929001248,
+        "name": "Full regression / Complete non-physical regression (windows-2025, node 24, package)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Preserve repository bytes during checkout",
+            "conclusion": "success"
+          },
+          {
+            "name": "Check out exact regression source",
+            "conclusion": "success"
+          },
+          {
+            "name": "Set up Node",
+            "conclusion": "success"
+          },
+          {
+            "name": "Use the pinned npm for packing",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Install dependencies and build once",
+            "conclusion": "success"
+          },
+          {
+            "name": "Record verified install-time build",
+            "conclusion": "success"
+          },
+          {
+            "name": "Pack exact regression candidate once",
+            "conclusion": "success"
+          },
+          {
+            "name": "Prepare the exact package",
+            "conclusion": "success"
+          },
+          {
+            "name": "Enable Defender real-time protection for startup acceptance",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run complete non-physical validation shard",
+            "conclusion": "success"
+          },
+          {
+            "name": "Summarize first-attempt startup measurements",
+            "conclusion": "success"
+          },
+          {
+            "name": "Bind shard evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Report gate ownership and timing",
+            "conclusion": "success"
+          },
+          {
+            "name": "Upload complete regression shard evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Set up Node",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Check out exact regression source",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 160929001265,
+        "name": "Full regression / Complete non-physical regression (windows-2025, node 24, resource)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Preserve repository bytes during checkout",
+            "conclusion": "success"
+          },
+          {
+            "name": "Check out exact regression source",
+            "conclusion": "success"
+          },
+          {
+            "name": "Set up Node",
+            "conclusion": "success"
+          },
+          {
+            "name": "Use the pinned npm for packing",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Install dependencies and build once",
+            "conclusion": "success"
+          },
+          {
+            "name": "Record verified install-time build",
+            "conclusion": "success"
+          },
+          {
+            "name": "Pack exact regression candidate once",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Prepare the exact package",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Enable Defender real-time protection for startup acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Run complete non-physical validation shard",
+            "conclusion": "success"
+          },
+          {
+            "name": "Summarize first-attempt startup measurements",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Bind shard evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Report gate ownership and timing",
+            "conclusion": "success"
+          },
+          {
+            "name": "Upload complete regression shard evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Set up Node",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Check out exact regression source",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 160929001280,
+        "name": "Full regression / Complete non-physical regression (windows-2025, node 22, resource)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Preserve repository bytes during checkout",
+            "conclusion": "success"
+          },
+          {
+            "name": "Check out exact regression source",
+            "conclusion": "success"
+          },
+          {
+            "name": "Set up Node",
+            "conclusion": "success"
+          },
+          {
+            "name": "Use the pinned npm for packing",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install dependencies and build once",
+            "conclusion": "success"
+          },
+          {
+            "name": "Record verified install-time build",
+            "conclusion": "success"
+          },
+          {
+            "name": "Pack exact regression candidate once",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Prepare the exact package",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Enable Defender real-time protection for startup acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Run complete non-physical validation shard",
+            "conclusion": "success"
+          },
+          {
+            "name": "Summarize first-attempt startup measurements",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Bind shard evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Report gate ownership and timing",
+            "conclusion": "success"
+          },
+          {
+            "name": "Upload complete regression shard evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Set up Node",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Check out exact regression source",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 160929001290,
+        "name": "Full regression / Complete non-physical regression (windows-2025, node 24, predecessor)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Preserve repository bytes during checkout",
+            "conclusion": "success"
+          },
+          {
+            "name": "Check out exact regression source",
+            "conclusion": "success"
+          },
+          {
+            "name": "Set up Node",
+            "conclusion": "success"
+          },
+          {
+            "name": "Use the pinned npm for packing",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Install dependencies and build once",
+            "conclusion": "success"
+          },
+          {
+            "name": "Record verified install-time build",
+            "conclusion": "success"
+          },
+          {
+            "name": "Pack exact regression candidate once",
+            "conclusion": "success"
+          },
+          {
+            "name": "Prepare the exact package",
+            "conclusion": "success"
+          },
+          {
+            "name": "Enable Defender real-time protection for startup acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Run complete non-physical validation shard",
+            "conclusion": "success"
+          },
+          {
+            "name": "Summarize first-attempt startup measurements",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Bind shard evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Report gate ownership and timing",
+            "conclusion": "success"
+          },
+          {
+            "name": "Upload complete regression shard evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Set up Node",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Check out exact regression source",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 160929001299,
+        "name": "Full regression / Complete non-physical regression (windows-2025, node 22, rendering)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Preserve repository bytes during checkout",
+            "conclusion": "success"
+          },
+          {
+            "name": "Check out exact regression source",
+            "conclusion": "success"
+          },
+          {
+            "name": "Set up Node",
+            "conclusion": "success"
+          },
+          {
+            "name": "Use the pinned npm for packing",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install dependencies and build once",
+            "conclusion": "success"
+          },
+          {
+            "name": "Record verified install-time build",
+            "conclusion": "success"
+          },
+          {
+            "name": "Pack exact regression candidate once",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Prepare the exact package",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Enable Defender real-time protection for startup acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Run complete non-physical validation shard",
+            "conclusion": "success"
+          },
+          {
+            "name": "Summarize first-attempt startup measurements",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Bind shard evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Report gate ownership and timing",
+            "conclusion": "success"
+          },
+          {
+            "name": "Upload complete regression shard evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Set up Node",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Check out exact regression source",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 160934231392,
+        "name": "Full regression / Complete non-physical regression (windows-2025, node 24)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run npm ci --ignore-scripts",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131",
+            "conclusion": "success"
+          },
+          {
+            "name": "Collect unique shard evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Reconstruct the Windows lane from every shard",
+            "conclusion": "success"
+          },
+          {
+            "name": "Bind complete lane evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Upload complete regression evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 160934231464,
+        "name": "Full regression / Complete non-physical regression (windows-2025, node 22)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run npm ci --ignore-scripts",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131",
+            "conclusion": "success"
+          },
+          {
+            "name": "Collect unique shard evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Reconstruct the Windows lane from every shard",
+            "conclusion": "success"
+          },
+          {
+            "name": "Bind complete lane evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Upload complete regression evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 160934395843,
+        "name": "Full regression / Complete regression required",
+        "status": "completed",
+        "conclusion": "failure",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131",
+            "conclusion": "success"
+          },
+          {
+            "name": "Collect unique lane evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Require every exact-run native lane",
+            "conclusion": "failure"
+          },
+          {
+            "name": "Run actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Post Run actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Post Run actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      }
+    ]
+  }
+}
