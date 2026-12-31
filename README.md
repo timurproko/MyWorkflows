@@ -139,6 +139,22 @@ shared workflow gets the pull-request check. See [docs/commit-addresses.md](docs
 The target branch is the repository's default branch. Only repositories that need different protection add the
 optional override described below.
 
+## Changing a shared workflow or action
+
+A change here that needs its callers to change too, such as a new permission grant, input, secret, job or schedule,
+is not finished when it merges. Every adopting repository whose caller needs the edit gets its own caller change, so
+none waits for someone to ask. The public adopters, each calling `.github/workflows/delivery.yml` from here, are
+`timurproko/xrbuild`, `timurproko/xrbuild.dev`, `timurproko/herdr-app`, `timurproko/crew` and `timurproko/a1`. Two private
+repositories also adopt it, the private xrbuild workspace and a private configuration repository; they are not named in
+this public file, so list them from the owner's account (repositories whose `.github/workflows/delivery.yml` uses this
+repository) when filing.
+
+Before the change's merge card is shown, file one follow-up per repository that needs a caller edit, and have each one
+wait on this change's merge. Each names the repository, the caller file, the exact edit (the `permissions:` line, input,
+secret, job or schedule) and this change as what it waits on. A caller pinned to a tag or commit also moves its reference
+in the same edit. A repository whose caller needs no edit gets no follow-up. A change with no caller edit, such as new
+behavior inside shared code, files none; its change story says so.
+
 ## Labels
 
 MyWorkflows defines and assigns no labels. The Build, Review, Approved and Ready labels, their sync, sweep and reference workflows, and their caller templates were removed. CI and Delivery never write labels, no repository needs a label caller, and delivery callers never subscribe to label events.
