@@ -107,7 +107,7 @@ export function scaffold({ change, date, runUrl, sha, jobs, summary }) {
     ].join("\n"),
     [`${dir}/design.md`]: [
       "# Design", "", "## Context", "",
-      "Opened by nightly triage from the completed run. The workflow reran nothing and did not edit the default branch.", "",
+      "Opened by nightly triage from the completed run's latest attempt. The workflow did not edit the default branch.", "",
       "## Decisions", "", "- To be written once the cause is known: what failed, why, and the smallest safe fix.", "",
       "## Evidence", "", summary, "",
     ].join("\n"),

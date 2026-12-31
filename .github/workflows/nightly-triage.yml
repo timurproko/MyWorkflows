@@ -1,8 +1,10 @@
 name: Nightly triage
 
 # Reusable. A caller runs it after its scheduled CI run on the default branch (workflow_run, completed) or by hand with a
-# run id. A failure opens, or comments on, one draft PR `fix/nightly-<date>` labelled `nightly-failure`; a green run is
-# noted on it. It never merges, marks ready or arms auto-merge. See docs/ci-planner.md.
+# run id. A run whose only failures are jobs GitHub never gave a hosted runner is rerun instead (actions/runner-recovery),
+# up to max_attempt; the new attempt's completion triggers the caller again. Any other failure opens, or comments on, one draft PR
+# `fix/nightly-<date>` labelled `nightly-failure`; a green run is noted on it. It never merges, marks ready or arms
+# auto-merge. See docs/ci-planner.md.
 on:
   workflow_call:
     inputs:
@@ -18,6 +20,18 @@ on:
         description: Runner label; the bisect runs the repository's bisect_command there
         type: string
         default: ubuntu-24.04
+      rerun:
+        description: When GitHub never gave the failed jobs a hosted runner, rerun all jobs or only the failed ones (all or failed)
+        type: string
+        default: all
+      max_attempt:
+        description: The last attempt runner recovery may start; 3 allows two automatic reruns of a run, 1 turns it off
+        type: number
+        default: 3
+      ignore_jobs:
+        description: Downstream gates, one pattern per line (* matches any text), that fail only because a job they need never ran
+        type: string
+        default: CI required
     secrets:
       app_id:
         required: true
@@ -52,7 +66,27 @@ jobs:
         with:
           app-id: ${{ secrets.app_id }}
           private-key: ${{ secrets.app_private_key }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      # The App requests the rerun because GitHub starts no workflow for an event the workflow token causes, so a rerun
+      # requested with it would never bring this triage back when the new attempt completes.
+      - name: Rerun a run whose failed jobs never got a hosted runner
+        id: recovery
+        uses: ./tools/actions/runner-recovery
+        with:
+          run_id: ${{ inputs.run_id }}
+          token: ${{ steps.app.outputs.token }}
+          rerun: ${{ inputs.rerun }}
+          max_attempt: ${{ inputs.max_attempt }}
+          ignore_jobs: ${{ inputs.ignore_jobs }}
+      - name: Record the runner recovery decision
+        env:
+          REASON: ${{ steps.recovery.outputs.reason }}
+        shell: bash
+        run: printf 'Runner recovery: %s\n' "$REASON" >> "$GITHUB_STEP_SUMMARY"
       - name: Resolve the App's commit identity
+        if: steps.recovery.outputs.requested != 'true'
         id: author
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
@@ -62,16 +96,15 @@ jobs:
           id=$(gh api "users/${SLUG}%5Bbot%5D" --jq .id)
           echo "value=${SLUG}[bot] <${id}+${SLUG}[bot]@users.noreply.github.com>" >> "$GITHUB_OUTPUT"
       - name: Check out a working copy as the App
+        if: steps.recovery.outputs.requested != 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: work
           fetch-depth: 0
           token: ${{ steps.app.outputs.token }}
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24
-      - env:
+      - if: steps.recovery.outputs.requested != 'true'
+        env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           GH_WORKFLOW_TOKEN: ${{ github.token }}
           AUTHOR: ${{ steps.author.outputs.value }}

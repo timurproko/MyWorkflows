@@ -4,6 +4,8 @@ A pull request's first run tests only the test files it changes and the tests th
 plus quick repository-wide checks, within a small job and minute limit. A nightly run tests everything and catches the
 rest. A repository adopts it with `.delivery/ci.json`, four composite actions kept here (`actions/ci-plan`,
 `actions/ci-required`, `actions/ci-record`, `actions/ci-footprints`) and the reusable workflow `nightly-triage.yml`.
+A fifth action, `actions/runner-recovery`, reruns a run that failed only because GitHub never gave a job a hosted
+runner.
 
 ## `.delivery/ci.json`
 
@@ -323,6 +325,8 @@ the last green night, or the file is reported as not reproduced; it runs without
 branch starts from the newest commit of the failing run's branch, fetched just before the push, not from the failing
 commit: GitHub refuses the delivery App's push of a new branch whose workflow files differ from the default branch's,
 and the App has no `workflows` permission. Later failures and the next green run become comments. It never merges.
+Before any of that, a run whose only failures are jobs GitHub never gave a hosted runner is rerun instead, at most twice
+by default; see [Runner recovery](#runner-recovery).
 
 The label and the comments go through the caller's workflow token, not the App, and GitHub refuses the label with HTTP
 403 unless that token holds `pull-requests: write`. The triage job asks for `actions: read`, `contents: read`,
@@ -343,3 +347,72 @@ jobs:
     with: { run_id: "${{ format('{0}', github.event.workflow_run.id || inputs.run_id) }}", tools_ref: main }
     secrets: { app_id: "${{ vars.DELIVERY_BOT_APP_ID }}", app_private_key: "${{ secrets.DELIVERY_BOT_PRIVATE_KEY }}" }
 ```
+
+## Runner recovery
+
+GitHub sometimes never gives a job a hosted runner: it cancels the job after about 15 minutes with no steps and the
+failure annotation `The job was not acquired by Runner of type hosted even after multiple attempts`. No test ran, but a
+gate that needs that job fails the run. `actions/runner-recovery` reads a completed run and requests a new attempt only
+in that case. The shared nightly triage calls it before it opens or comments on a fix pull request, and a repository with
+its own triage calls it the same way.
+
+It requests a rerun only when all of these hold:
+
+- The run completed as failed, cancelled or timed out, and every job of its latest attempt is completed with a conclusion
+  GitHub documents.
+- At least one job failed or was cancelled apart from the `ignore_jobs` gates, and every such job has an explicit empty
+  steps list and failure annotations that are all GitHub's allocation message. Notices beside it, such as GitHub's macOS
+  capacity notice, do not count.
+- The run's attempt is below `max_attempt`.
+
+Anything else leaves the run alone, so the triage reports it: a job that ran steps (a test failure or an ordinary
+cancellation), a job without that annotation, annotations it cannot read, or a job in a state it does not know. Before
+attempt two it waits 30 seconds and before attempt three 60 (30 seconds more for each later attempt), then reads the run
+again; when another attempt has started by then, it requests nothing and reports that attempt. A rerun keeps the run's
+event, so a caller that triages only `schedule` runs still sees the new attempt complete.
+
+| Input | Default | Meaning |
+| --- | --- | --- |
+| `run_id` | required | The completed run to read. |
+| `token` | required | Requests the rerun; it needs Actions write. Use a GitHub App installation token, such as the delivery App's (see below). |
+| `rerun` | `all` | `all` reruns every job, which a gate that refuses evidence from an earlier attempt needs. `failed` uses GitHub's **Re-run failed jobs**, which also reruns the jobs that depend on them. |
+| `max_attempt` | `3` | The last attempt a rerun may start: `3` allows two automatic reruns of a run, `1` turns recovery off. |
+| `ignore_jobs` | empty | Downstream gates that fail only because a job they need never ran, one pattern per line; `*` matches any text. A pattern matches the whole job name or, for a called workflow's job (`<caller job> / <job>`), the part after the last ` / `. |
+| `read_token` | `github.token` | Reads the run, its jobs and their annotations: Actions read, and Checks read on a private repository. |
+
+| Output | Meaning |
+| --- | --- |
+| `requested` | `true` when a newer attempt is on its way, because this call requested it or one had already started. Skip the fix pull request then: that attempt's completion triggers the triage again. |
+| `attempt` | The attempt requested or already started; empty when `requested` is `false`. |
+| `reason` | One sentence for the run summary: what was decided and why. |
+
+Which token: GitHub documents that events a workflow's `GITHUB_TOKEN` causes start no new workflow runs (apart from
+`workflow_dispatch` and `repository_dispatch`), so the completion of a rerun it requested may never reach the caller's
+`workflow_run` triage. A GitHub App installation token's events do start workflows. The App needs the **Actions**
+repository permission at **Read and write**; without it GitHub answers HTTP 403, `requested` is `false`, the reason
+says the token needs Actions write, and the triage opens its fix pull request as before.
+
+`nightly-triage.yml` passes the delivery App token and takes three inputs for it: `rerun` (default `all`),
+`max_attempt` (default `3`) and `ignore_jobs` (default `CI required`, the planner's aggregate). It writes the reason
+to the job summary and skips the fix pull request while `requested` is `true`. A repository with its own triage wires
+the action before the step that proposes the fix:
+
+```yaml
+- id: app
+  uses: actions/create-github-app-token@v3
+  with:
+    app-id: ${{ vars.DELIVERY_BOT_APP_ID }}
+    private-key: ${{ secrets.DELIVERY_BOT_PRIVATE_KEY }}
+- id: recovery
+  uses: timurproko/MyWorkflows/actions/runner-recovery@main
+  with:
+    run_id: ${{ github.event.workflow_run.id || inputs.run_id }}
+    token: ${{ steps.app.outputs.token }}
+    rerun: all
+    ignore_jobs: Complete regression required
+- name: Propose the fix
+  if: steps.recovery.outputs.requested != 'true'
+  run: ...
+```
+
+The job needs `actions: read` for the reads.
