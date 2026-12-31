@@ -131,10 +131,11 @@ A repository without the planner holds validation on the change its pull request
 ## Wiring a workflow
 
 ```yaml
-# A newer push cancels the older run of the same pull request; every other run has a group of its own.
+# A newer push cancels the older run of the same pull request. A rerun of a pull request run waits in that group
+# instead of cancelling. Every other run, a manual dispatch on the pull request's branch included, has a group of its own.
 concurrency:
   group: ci-${{ github.head_ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
 jobs:
   plan:
     runs-on: ubuntu-latest
@@ -181,8 +182,11 @@ jobs:
 
 The `job` input of `ci-record` is the job's id in `ci.json`. Name the matrix `name` so a job's runs read `<job name> 1/3`; the planner finds a previous run's failed jobs by that
 prefix. The shared `plan` job id belongs to the caller, and so does concurrency: cancel an older pull-request run when a
-newer push arrives, as above, so a busy branch holds one run's runners, not several. The optional retry below uses the
-original native workflow run and never starts automatically.
+newer push arrives, as above, so a busy branch holds one run's runners, not several. Only a first attempt cancels:
+**Re-run all jobs** on a run that a newer push replaced enters the same group, and with `cancel-in-progress` true it
+cancels the current head's run before its `Plan` can refuse the rerun. Keep a manual dispatch on the branch out of the
+pull request's group too, or it cancels the pull request's run, and the next push cancels it. The optional retry below
+uses the original native workflow run and never starts automatically.
 `ci-required` passes only when every planned job succeeded and every unplanned job was skipped, and fails when the
 plan is missing or a job is neither planned nor ignored. Name the aggregate `CI required`.
 
