@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { install, installEverything, installPinnedOpenspec } from "../scripts/install.mjs";
+import { install, installEverything, installPinnedOpenspec, openspecStatusLine } from "../scripts/install.mjs";
 
 const roots: string[] = [];
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
@@ -63,7 +63,7 @@ describe("skill installation", () => {
     expect(lines).toContain("installed pinned OpenSpec 3.2.1");
   }, 20_000);
 
-  it("repairs a stale managed validator from the lockfile and skips an already matching installation", async () => {
+  it("installs the pinned validator through staging, keeps the working install when the download fails, and skips a match", async () => {
     const root = await mkdtemp(join(tmpdir(), "delivery-dependency-"));
     roots.push(root);
     const name = "@fission-ai/openspec";
@@ -71,17 +71,37 @@ describe("skill installation", () => {
     const installed = join(root, "node_modules", name);
     await mkdir(installed, { recursive: true });
     await writeFile(join(installed, "package.json"), JSON.stringify({ name, version: "3.2.0" }));
-    const calls: unknown[] = [];
-    const run = async (command: string, args: string[], options: { cwd: string }) => {
-      calls.push([command, args, options.cwd]);
-      await writeFile(join(installed, "package.json"), JSON.stringify({ name, version: pinned }));
-    };
-    expect(await installPinnedOpenspec(root, { run })).toBeNull();
-    expect(calls).toEqual([]);
     await writeFile(join(root, "package.json"), JSON.stringify({ dependencies: { [name]: pinned } }));
+    await writeFile(join(root, "package-lock.json"), "{}");
+    const calls: unknown[] = [];
+    const download = async (command: string, args: string[], options: { cwd: string }) => {
+      calls.push([command, args, options.cwd]);
+      const target = join(options.cwd, "node_modules", name);
+      await mkdir(target, { recursive: true });
+      await writeFile(join(target, "package.json"), JSON.stringify({ name, version: pinned }));
+    };
+    const version = async () => JSON.parse(await readFile(join(installed, "package.json"), "utf8")).version;
+
+    await expect(installPinnedOpenspec(root, { run: async () => { throw new Error("offline"); } })).rejects.toThrow("offline");
+    expect(await version()).toBe("3.2.0");
     await expect(installPinnedOpenspec(root, { run: async () => {} })).rejects.toThrow("Could not install pinned OpenSpec");
-    expect(await installPinnedOpenspec(root, { run })).toBe(`installed pinned OpenSpec ${pinned}`);
-    expect(await installPinnedOpenspec(root, { run })).toBeNull();
-    expect(calls).toEqual([["npm", ["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], root]]);
+    expect(await version()).toBe("3.2.0");
+
+    expect(await installPinnedOpenspec(root, { run: download })).toBe(`installed pinned OpenSpec ${pinned}`);
+    expect(await version()).toBe(pinned);
+    expect(await installPinnedOpenspec(root, { run: download })).toBeNull();
+    expect(calls).toEqual([["npm", ["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], join(root, ".openspec-staging")]]);
+    expect(existsSync(join(root, ".openspec-staging"))).toBe(false);
+  });
+
+  it("states the installed and pinned versions for delivery status", async () => {
+    const root = await mkdtemp(join(tmpdir(), "delivery-status-"));
+    roots.push(root);
+    const name = "@fission-ai/openspec";
+    await writeFile(join(root, "package.json"), JSON.stringify({ dependencies: { [name]: "3.2.1" } }));
+    expect(await openspecStatusLine(root)).toBe("OpenSpec: installed none, pinned 3.2.1; run delivery update");
+    await mkdir(join(root, "node_modules", name), { recursive: true });
+    await writeFile(join(root, "node_modules", name, "package.json"), JSON.stringify({ name, version: "3.2.1" }));
+    expect(await openspecStatusLine(root)).toBe("OpenSpec: installed 3.2.1 (pinned 3.2.1)");
   });
 });

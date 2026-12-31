@@ -235,7 +235,8 @@ A task's checkout comes only from `delivery start`, except one an agent host cre
   way: have that hook run `delivery guard`, hand it the command, and treat exit code 2 as a refusal. An agent
   without such a hook is covered by the report only.
 | `delivery install` | Download or update the managed copy and link its skill and command |
-| `delivery update` | Refresh the managed copy and generated skill guidance now |
+| `delivery update` | Refresh the managed copy, install the pinned OpenSpec and regenerate skill guidance now |
+| `delivery status` | Show the installed and pinned OpenSpec version of the managed copy |
 | `delivery openspec <arguments>` | Run OpenSpec at the version this repository pins |
 | `delivery instructions` | Diagnose managed instructions and candidate repository rules; `--apply` writes only `AGENTS.md` and `CLAUDE.md` |
 | `delivery repo-rules --json` | Discover accepted [repository policy and skills](docs/delivery-repo-rules.md) from the current origin default head |

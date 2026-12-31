@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { disableClaudeAttribution, installEverything } from "../scripts/install.mjs";
 import { managedGitEnvironment } from "../scripts/git-environment.mjs";
-import { ensureManagedCopy, legacyRoot, managedRoot, refreshManagedCopy, SOURCE_URL } from "../scripts/managed-copy.mjs";
+import { ensureManagedCopy, installPinned, legacyRoot, managedRoot, refreshManagedCopy, SOURCE_URL } from "../scripts/managed-copy.mjs";
 import { ensureOpenspecSkills } from "../scripts/openspec-skills.mjs";
 
 const roots: string[] = [];
@@ -375,6 +375,43 @@ describe("managed copy", () => {
     expect(await refreshManagedCopy({ home, root })).toMatch(/^shared workflow updated to [0-9a-f]{7}$/);
     expect(await readFile(join(root, "skills", "change-delivery", "SKILL.md"), "utf8")).toContain("version two");
     expect(await refreshManagedCopy({ home, root, force: true })).toBe("already up to date");
+  });
+
+  it("installs the new pinned OpenSpec when the hourly refresh moves the pin, and keeps the old one when the download fails", async () => {
+    const { origin, home } = await upstream();
+    const name = "@fission-ai/openspec";
+    const pin = async (version: string) => {
+      await writeFile(join(origin, "package.json"), JSON.stringify({ dependencies: { [name]: version } }));
+      await writeFile(join(origin, "package-lock.json"), "{}");
+      git(origin, "add", "-A");
+      git(origin, "commit", "--quiet", "-m", `pin ${version}`);
+    };
+    await pin("2.4.1");
+    await ensureManagedCopy({ home, url: origin });
+    const root = managedRoot(home);
+    const stamp = join(root, ".git", "FETCH_HEAD");
+    const fake = (version: string) => async (_command: string, _args: string[], options: { cwd: string }) => {
+      const target = join(options.cwd, "node_modules", name);
+      await mkdir(target, { recursive: true });
+      await writeFile(join(target, "package.json"), JSON.stringify({ name, version }));
+    };
+    const installed = async () => JSON.parse(await readFile(join(root, "node_modules", name, "package.json"), "utf8")).version;
+    const refresh = (run: unknown) => refreshManagedCopy({ home, root, refreshSkills: async () => [],
+      installOpenspec: ({ root: at }: { root: string }) => installPinned({ root: at, run: run as never }) });
+    const expire = async () => { const old = new Date(Date.now() - 2 * 60 * 60 * 1000); await utimes(stamp, old, old); };
+
+    await expire();
+    expect(await refresh(fake("2.4.1"))).toContain("installed pinned OpenSpec 2.4.1");
+    expect(await installed()).toBe("2.4.1");
+
+    await pin("2.4.2");
+    await expire();
+    expect(await refresh(async () => { throw new Error("offline"); })).toContain("pinned OpenSpec not installed: offline; keeping 2.4.1");
+    expect(await installed()).toBe("2.4.1");
+
+    await expire();
+    expect(await refresh(fake("2.4.2"))).toContain("installed pinned OpenSpec 2.4.2");
+    expect(await installed()).toBe("2.4.2");
   });
 
   it("refreshes generated skill guidance on an explicit update even when the checkout head is unchanged", async () => {

@@ -58,7 +58,7 @@ export async function ensureManagedCopy({ home = homedir(), url = SOURCE_URL, gi
  * no access) is reported in one line and never blocks the command. Local edits in the managed copy are discarded.
  */
 export async function refreshManagedCopy({ home = homedir(), root = currentRoot(), now = Date.now(), force = false,
-  git = defaultGit, refreshSkills = refreshOpenspecSkills } = {}) {
+  git = defaultGit, refreshSkills = refreshOpenspecSkills, installOpenspec = installPinned } = {}) {
   if (!same(root, managedRoot(home))) return force ? "not the managed copy; nothing to update" : null;
   const stamp = join(root, ".git", STAMP);
   const last = (await stat(stamp).catch(() => null))?.mtimeMs ?? 0;
@@ -69,11 +69,26 @@ export async function refreshManagedCopy({ home = homedir(), root = currentRoot(
     // Rationale: a fetch that brings nothing may leave the stamp untouched, which would retry on every command.
     await utimes(stamp, new Date(now), new Date(now)).catch(() => {});
     const after = (await git(root, ["rev-parse", "HEAD"])).trim();
+    const openspecNotes = await installOpenspec({ root });
     const skillNotes = await refreshSkills({ home, root });
     const update = before === after ? (force ? "already up to date" : null) : `shared workflow updated to ${after.slice(0, 7)}`;
-    return [update, ...skillNotes].filter(Boolean).join("\n") || null;
+    return [update, ...openspecNotes, ...skillNotes].filter(Boolean).join("\n") || null;
   } catch (error) {
     return `shared workflow not updated: ${String(error.stderr ?? error.message).trim().split("\n")[0]}`;
+  }
+}
+
+/**
+ * Install the pinned OpenSpec when the installed one differs, on every refresh and not only when the head moved,
+ * so a failed earlier install is retried. A failure is one line and keeps the version already installed.
+ */
+export async function installPinned({ root, run }) {
+  const { installPinnedOpenspec, installedOpenspecVersion } = await import("./install.mjs");
+  try {
+    return [await installPinnedOpenspec(root, run ? { run } : {})].filter(Boolean);
+  } catch (error) {
+    const kept = await installedOpenspecVersion(root).catch(() => null);
+    return [`pinned OpenSpec not installed: ${String(error.stderr ?? error.message).trim().split("\n")[0]}; ${kept ? `keeping ${kept}` : "none installed"}`];
   }
 }
 
