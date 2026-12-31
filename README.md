@@ -73,7 +73,8 @@ edits after merge.
 
 ## Shared CI planner
 
-Repositories that opt in test only what a pull request reaches and everything at night: `actions/ci-plan`,
+Repositories that opt in give a pull request a short first run, only its changed tests, the tests that directly cover its
+changed files and quick repository-wide checks, and test everything at night: `actions/ci-plan`,
 `actions/ci-required`, `actions/ci-record`, `actions/ci-footprints` and the reusable `nightly-triage.yml`, configured by `.delivery/ci.json`.
 See [docs/ci-planner.md](docs/ci-planner.md), including the opt-in failed-file retry against the current default
 branch without updating the pull request branch.

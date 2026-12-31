@@ -11,7 +11,7 @@ import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { artifactDocuments, readError as reason } from "./ci-artifacts.mjs";
-import { normalizeConfig, planCi, planSummary, unarchivedChanges } from "./ci-plan-core.mjs";
+import { importTargets, matchesAny, normalizeConfig, planCi, planSummary, unarchivedChanges } from "./ci-plan-core.mjs";
 import { prepareRetry, retryClient } from "./ci-retry.mjs";
 import { retryNeed } from "./ci-retry-merge.mjs";
 
@@ -51,19 +51,23 @@ const PASSED_OVER_MODES = ["hold", "light"];
 const artifactSuffix = (run) => run.run_attempt > 1 ? `-attempt-${run.run_attempt}` : "";
 const planDocument = (gh, repo, run) => artifactDocuments(gh, repo, run.id, `ci-plan${artifactSuffix(run)}`, "ci-plan.json")?.[0] ?? null;
 
-function previousFailedRun({ gh, repo, workflow, number, currentRunId }) {
+// The pull request's latest completed run that tested it, passing over cancelled, hold and light runs, with its plan.
+function previousRun({ gh, repo, workflow, number, currentRunId }) {
   const runs = api(gh, `repos/${repo}/actions/workflows/${workflow}/runs?event=pull_request&status=completed&per_page=50`).workflow_runs
     .filter((r) => r.id !== currentRunId && r.conclusion !== "cancelled" && r.pull_requests?.some((p) => p.number === number))
     .sort((a, b) => b.created_at.localeCompare(a.created_at));
   // The run's own plan names its mode and tells a job it deliberately skipped from one that never ran. A run whose plan
   // cannot be read is not passed over: without its mode it may have been a real run.
-  let previous = null;
-  let plan = null;
   for (const run of runs) {
-    plan = attempt(`reading the plan of run ${run.id}`, null, () => planDocument(gh, repo, run));
-    if (!PASSED_OVER_MODES.includes(plan?.mode)) { previous = run; break; }
+    const plan = attempt(`reading the plan of run ${run.id}`, null, () => planDocument(gh, repo, run));
+    if (!PASSED_OVER_MODES.includes(plan?.mode)) return { run, plan };
   }
-  if (!previous || previous.conclusion !== "failure") return null;
+  return null;
+}
+
+function previousFailedRun({ gh, repo }, found) {
+  if (!found || found.run.conclusion !== "failure") return null;
+  const { run: previous, plan } = found;
   const jobs = api(gh, `repos/${repo}/actions/runs/${previous.id}/jobs?filter=latest&per_page=100`).jobs;
   // Each group's report names its job and group; a failed group that wrote none stays visible to the planner.
   const reports = attempt(`reading the failed-tests reports of run ${previous.id}`, [], () => artifactDocuments(gh, repo, previous.id,
@@ -78,13 +82,12 @@ function previousFailedRun({ gh, repo, workflow, number, currentRunId }) {
   };
 }
 
-// The merged pull request whose head has the same tree as the pushed commit, and the plan mode of its green run:
-// "full" when any green run was full, else "reached"; null when there is none.
-function testedTree({ gh, repo, workflow, sha }) {
+// The pull request merged as the pushed commit and the plan modes of its green runs on its head. `testedMode` counts
+// only when the head has the pushed commit's tree: "full" when any green run was full, else "reached". `greenMode` is
+// any green run that tested the change (a first run, fix round, conflict merge's full run or retry), whatever the tree.
+function mergedPullRequest({ gh, repo, workflow, sha }) {
   const pr = api(gh, `repos/${repo}/commits/${sha}/pulls`).find((p) => p.merge_commit_sha === sha && p.merged_at);
   if (!pr) return null;
-  const tree = (commit) => api(gh, `repos/${repo}/commits/${commit}`).commit.tree.sha;
-  if (tree(pr.head.sha) !== tree(sha)) return null;
   const runs = api(gh, `repos/${repo}/actions/workflows/${workflow}/runs?event=pull_request&head_sha=${pr.head.sha}&status=success&per_page=10`).workflow_runs;
   const modes = runs.map((r) => attempt(`reading the plan of run ${r.id}`, null, () => {
     const versioned = Number.isSafeInteger(r.run_attempt) ? r : api(gh, `repos/${repo}/actions/runs/${r.id}`);
@@ -92,8 +95,44 @@ function testedTree({ gh, repo, workflow, sha }) {
       || versioned.status !== "completed" || versioned.conclusion !== "success" || versioned.head_sha !== pr.head.sha) return null;
     return planDocument(gh, repo, versioned)?.mode;
   }));
-  const mode = modes.includes("full") ? "full" : modes.includes("reached") ? "reached" : null;
-  return mode && { pr: pr.number, mode };
+  const greenMode = ["full", "reached", "fix", "retry"].find((m) => modes.includes(m)) ?? null;
+  if (!greenMode) return null;
+  const tree = (commit) => api(gh, `repos/${repo}/commits/${commit}`).commit.tree.sha;
+  const sameTree = tree(pr.head.sha) === tree(sha);
+  const testedMode = sameTree ? (modes.includes("full") ? "full" : modes.includes("reached") ? "reached" : null) : null;
+  return { pr: pr.number, testedMode, greenMode };
+}
+
+// The first commit, among the pull request's commits since `since` (or all of them), that merged the default branch
+// and had a conflict to resolve. Git replays each such merge; a clean replay was only an update and returns nothing.
+export function conflictMergeCommit(git, { base, head, since }) {
+  const merges = git("rev-list", "--merges", "--parents", "--reverse", `${since ?? base}..${head}`);
+  for (const line of merges) {
+    const [sha, first, ...others] = line.split(" ");
+    for (const parent of others) {
+      if (!git.ok("merge-base", "--is-ancestor", parent, base)) continue;
+      // merge-tree exits 1 when the merge has conflicts and 0 when it is clean; anything else is an error to report.
+      const status = git.status("merge-tree", "--write-tree", first, parent);
+      if (status === 1) return sha;
+      if (status !== 0) throw new Error(`git merge-tree exited ${status} replaying ${sha}`);
+    }
+  }
+  return null;
+}
+
+// The repository files each test file a pull request can run imports, read from the checkout: the files of its test jobs
+// and the files its whole jobs name in `covers`.
+function testImports(config, repoFiles, cwd) {
+  const tracked = new Set(repoFiles);
+  const globs = Object.values(config.jobs).filter((j) => !j.nightlyOnly && (j.tests || j.covers)).map((j) => ({ tests: j.tests ?? j.covers, ignore: j.ignore }));
+  const imports = {};
+  for (const file of repoFiles) {
+    if (!globs.some((j) => matchesAny(file, j.tests) && !matchesAny(file, j.ignore))) continue;
+    let text;
+    try { text = readFileSync(join(cwd, file), "utf8"); } catch { continue; }
+    imports[file] = importTargets(file, text, (p) => tracked.has(p));
+  }
+  return imports;
 }
 
 export function gather({ env, config, cwd, gh = realGh }) {
@@ -103,9 +142,13 @@ export function gather({ env, config, cwd, gh = realGh }) {
   const workflow = basename((env.GITHUB_WORKFLOW_REF ?? "").split("@")[0]);
   const repoFiles = lines(sh("git", ["ls-files"], { cwd }));
   const git = (...args) => lines(sh("git", args, { cwd }));
+  git.status = (...args) => {
+    try { sh("git", args, { cwd }); return 0; } catch (error) { if (Number.isInteger(error.status)) return error.status; throw error; }
+  };
+  git.ok = (...args) => git.status(...args) === 0;
   const branch = event.repository?.default_branch ?? "main";
   const reads = { previousRun: null, footprintRun: null, testedPullRequest: null };
-  const ctx = { eventName, repoFiles, changed: null, footprints: null, previous: null, draft: false, openspecUnarchived: false, push: null, reads };
+  const ctx = { eventName, repoFiles, changed: null, footprints: null, imports: null, previous: null, draft: false, openspecUnarchived: false, conflictMerge: null, push: null, reads };
 
   if (eventName === "pull_request") {
     const pr = event.pull_request;
@@ -114,7 +157,13 @@ export function gather({ env, config, cwd, gh = realGh }) {
     // Only this pull request's own change holds it: a stray unarchived change on the default branch must not.
     ctx.openspecUnarchived = unarchivedChanges(ctx.changed, config.openspecDir, (p) => existsSync(join(cwd, p))).length > 0;
     if (!ctx.draft && !ctx.openspecUnarchived) {
-      ctx.previous = attempt("reading the previous run", null, () => previousFailedRun({ gh, repo, workflow, number: pr.number, currentRunId: Number(env.GITHUB_RUN_ID) }));
+      const found = attempt("reading the previous run", null, () => previousRun({ gh, repo, workflow, number: pr.number, currentRunId: Number(env.GITHUB_RUN_ID) }));
+      // A conflict resolution runs everything once: only merges since the last completed run count, unless a force push
+      // left that run's head outside the branch.
+      const lastHead = found?.run.head_sha;
+      const since = lastHead && git.ok("merge-base", "--is-ancestor", lastHead, pr.head.sha) ? lastHead : null;
+      ctx.conflictMerge = attempt("looking for a conflict merge of the default branch", null, () => conflictMergeCommit(git, { base: pr.base.sha, head: pr.head.sha, since }));
+      ctx.previous = attempt("reading the previous failed run", null, () => previousFailedRun({ gh, repo }, found));
       if (ctx.previous) {
         reads.previousRun = ctx.previous.runId;
         // An unreachable previous head (force push) leaves the fix diff unknown, so the pull request's own diff stands in.
@@ -124,21 +173,22 @@ export function gather({ env, config, cwd, gh = realGh }) {
   } else if (eventName === "push") {
     const { before, after } = event;
     ctx.changed = /^0+$/.test(before ?? "0") ? null : attempt("diffing the merge", null, () => git("diff", "--name-only", "--no-renames", `${before}..${after}`));
-    const tested = attempt("looking up the merged pull request's run", null, () => testedTree({ gh, repo, workflow, sha: after }));
-    ctx.push = { testedMode: tested?.mode ?? null };
-    reads.testedPullRequest = tested?.pr ?? null;
+    const merged = attempt("looking up the merged pull request's run", null, () => mergedPullRequest({ gh, repo, workflow, sha: after }));
+    ctx.push = { testedMode: merged?.testedMode ?? null, greenMode: merged?.greenMode ?? null };
+    reads.testedPullRequest = merged?.pr ?? null;
   }
   if (eventName === "pull_request" || eventName === "push") {
     const { map, runId } = fullRunFootprints(gh, repo, workflow, branch);
     ctx.footprints = map;
     reads.footprintRun = runId;
+    ctx.imports = attempt("reading the test files' imports", null, () => testImports(config, repoFiles, cwd));
   }
   return ctx;
 }
 
 export function readsSummary(reads) {
   const show = (v) => (v === null ? "none" : v);
-  return `GitHub reads: previous failed run ${show(reads.previousRun)}, footprint map from run ${show(reads.footprintRun)}, tested-tree pull request ${show(reads.testedPullRequest)}.`;
+  return `GitHub reads: previous failed run ${show(reads.previousRun)}, footprint map from run ${show(reads.footprintRun)}, merged pull request ${show(reads.testedPullRequest)}.`;
 }
 
 /** A duration map file replaces the config's inline `durations`; it must map test files to seconds. */

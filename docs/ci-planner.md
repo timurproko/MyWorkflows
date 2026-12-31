@@ -1,27 +1,30 @@
 # Shared CI planner
 
-Pull requests test what a change reaches; a nightly run tests everything. A repository adopts it with
-`.delivery/ci.json`, four composite actions kept here (`actions/ci-plan`, `actions/ci-required`,
-`actions/ci-record`, `actions/ci-footprints`) and the reusable workflow `nightly-triage.yml`.
+A pull request's first run tests only the test files it changes and the tests that directly cover its changed files,
+plus quick repository-wide checks, within a small job and minute limit. A nightly run tests everything and catches the
+rest. A repository adopts it with `.delivery/ci.json`, four composite actions kept here (`actions/ci-plan`,
+`actions/ci-required`, `actions/ci-record`, `actions/ci-footprints`) and the reusable workflow `nightly-triage.yml`.
 
 ## `.delivery/ci.json`
 
 ```json
 {
   "jobs": {
+    "checks": { "name": "Repository checks", "always": true },
     "names": { "inputs": ["packages/**", "tools/**"], "light": true },
     "control-panel": {
       "name": "Control panel tests",
       "inputs": ["packages/control-panel/**"],
       "ignore": ["**/*.md"],
-      "tests": ["packages/control-panel/test/**/*.test.ts"],
-      "smoke": ["packages/control-panel/test/delivery-gates.test.ts"]
+      "tests": ["packages/control-panel/test/**/*.test.ts"]
     },
+    "node": { "name": "Node tests", "inputs": ["packages/**"], "covers": ["packages/runtime/test/**/*.test.ts"] },
     "native": { "name": "Host build and tests", "inputs": ["native/host/**"], "nightly_only": true }
   },
   "global_inputs": [".github/**", "package.json", "pnpm-lock.yaml"],
   "durations": { "packages/control-panel/test/host-runner.test.ts": 240 },
   "max_test_jobs": { "pull_request": 4, "night": 6 },
+  "first_run": { "max_jobs": 2, "max_minutes": 15, "shared": 10 },
   "main_push": "reached",
   "fix_scope": "failed-plus-reach",
   "bisect_setup_command": "corepack enable && pnpm install --frozen-lockfile",
@@ -32,27 +35,68 @@ Pull requests test what a change reaches; a nightly run tests everything. A repo
 - A job's `inputs` are the files that make it relevant; `ignore` removes some. A job with `tests` is a test job: its
   matrix groups are test files. A job without `tests` runs whole or not at all. `light: true` marks a job that also
   runs on drafts; a light job has no tests.
+- `always: true` marks a whole job that runs in every plan that tests anything: every first run, fix round and full
+  run, and the push of a merge. Put the quick checks about the whole repository in one such job, such as types, file
+  sizes, banned names and module boundaries: no footprint reaches them, so a first run would otherwise leave them to the
+  nightly. Draft, `hold` and `skip` plans skip it unless it is also `light`. An `always` job has no `tests` and is not
+  `nightly_only`; a value other than `true` or `false` is a configuration error.
+- `covers` lists the test files a whole job runs, for a job that runs a package's own test command instead of planned
+  files. A first run starts it only when one of those tests is changed or directly covers a changed file (below); a
+  whole job without `covers` runs when a changed file is among its inputs. `covers` is only for a whole job that is
+  neither `light` nor `always`.
 - `nightly_only: true` marks a job too long for pull requests. It runs only in scheduled and manually dispatched runs.
-  Every pull-request plan skips it, including a full one after a global input changed, and so does every push to the
-  default branch. The nightly full run and its triage report what it finds. A job cannot be both `light` and
-  `nightly_only`, and a value other than `true` or `false` is a configuration error.
-- `global_inputs` changing makes the run full (the mode shows as `full`); `nightly_only` jobs still skip.
-- `smoke` lists test files that run along with any job that runs in the reached, fix and push modes; a job that is
-  skipped runs no smoke. Keep them short.
-- `durations` maps a test file to seconds; a missing file counts as the median. Groups are balanced by it. The
-  `ci-plan` action's `durations` input (or `--durations <file>`) names a JSON file of the same shape that replaces it, so a
-  measured map need not be copied into `ci.json`.
-- `min_group_seconds` (default 60): a job gets another matrix group only while its groups would each stay at least this
-  long, so a handful of reached files run in one or two groups instead of filling the cap. `0` always fills the cap.
-- `max_test_jobs` caps matrix groups across all test jobs: pull-request modes use `pull_request`, everything else
-  (schedule, dispatch, default-branch push) uses `night`. More test jobs than the cap is a configuration error.
-- `main_push`: `reached` plans the merge diff; `full` tests everything on each merge.
-- `fix_scope`: `failed-plus-reach` reruns failed tests, what the fix reaches and smoke; `failed-only` drops the reach.
+  Every pull-request plan skips it, including a full one after a conflict merge, and so does every push to the default
+  branch. The nightly full run and its triage report what it finds. A job cannot be both `light` and `nightly_only`,
+  and a value other than `true` or `false` is a configuration error.
+- `first_run` limits a pull request's first run and its fix rounds. `max_jobs` (default 2, or the number of test jobs a
+  pull request can run when that is more) caps their matrix groups; a value below that number is a configuration
+  error. `max_minutes` (default 15) caps the summed `durations` of the selected test files. `shared` (default 10): a
+  changed file that more tests than this load or import is shared (a server, a panel, a package index); only the tests
+  named after it run, and the rest wait for the nightly.
+- `global_inputs` changing makes a push to the default branch full when it would otherwise plan what the merge reaches.
+  A pull request never runs everything for one: its plan summary names the changed global inputs as left for the
+  nightly. `nightly_only` jobs still skip.
+- `smoke` is still accepted so existing files parse, but no plan adds smoke files any more: put such checks in an
+  `always` job.
+- `durations` maps a test file to seconds; a missing file counts as the median. Groups are balanced by it and the first
+  run's minute limit counts it. The `ci-plan` action's `durations` input (or `--durations <file>`) names a JSON file of
+  the same shape that replaces it, so a measured map need not be copied into `ci.json`.
+- `min_group_seconds` (default 60): in a full or push plan, a job gets another matrix group only while its groups would
+  each stay at least this long. `0` always fills the cap. A first run ignores it: a job there gets another group only
+  while its groups would each run longer than `max_minutes` divided by `max_jobs`.
+- `max_test_jobs` caps matrix groups across all test jobs in the other plans: `pull_request` for a fix round whose
+  failed tests alone need more groups than `first_run.max_jobs`, `night` for everything else (schedule, dispatch, a
+  conflict merge's full run, default-branch push). More test jobs than the cap is a configuration error.
+- `main_push`: `reached` plans the merge diff unless the merged pull request's green run tested the change; `full`
+  tests everything on each merge.
+- `fix_scope`: `failed-plus-reach` reruns failed tests and what the fix reaches; `failed-only` drops the reach.
 - `bisect_command`: nightly triage's bisect runs it per failing test file (`{file}` is replaced; exit non-zero = bad).
 - `bisect_setup_command` (optional, default none): runs through `sh` from the repository root before `bisect_command` at
   every commit the bisect tests, such as `pnpm install` and a native build. A commit where it fails is skipped, not
   judged bad. Use `runs_on` on `nightly-triage.yml` for a Windows runner; `sh` comes with Git for Windows.
 - Globs: `*` stays in one folder, `**` crosses folders, `{a,b}` alternates; paths are repository-relative.
+
+## What a first run tests
+
+A first run (`reached` on a pull request) and each fix round pick test files in this order, and keep them while their
+summed durations fit `first_run.max_minutes`:
+
+1. Failed test files of the previous run. They always rerun, even over the limit.
+2. Test files the pull request adds or edits.
+3. Tests that directly cover a changed file: tests that import it (relative imports, `require`, dynamic `import()` and
+   `new URL(..., import.meta.url)`, read from the checkout) and tests named after it (`update-admission.test.ts` for
+   `update-admission.ts`, in the closest folder; an `index` file has no namesake).
+4. Tests the nightly footprint map shows loading a changed file, when no more than `first_run.shared` tests do.
+
+A changed file that more tests than `first_run.shared` load or import runs only its namesakes. A changed file no test
+imports, is named after or loaded (documentation, type-only files, new files) runs nothing. Without a footprint map the
+first run still selects by imports and names; it never falls back to a job's full set. The plan summary ends with the
+limit, what the plan selected, and what it left for the nightly full run: the tests of shared files, the uncovered
+files, the tests over the minute limit and the changed global inputs.
+
+What this lets through until the nightly: a test that only loads a shared file, a test in another job than the change,
+a change carried only by a global input or a type-only file, and two pull requests that pass apart and fail together.
+The `always` job on the merge's push catches the last kind when one of its quick checks sees it.
 
 ## Modes
 
@@ -62,9 +106,10 @@ Pull requests test what a change reaches; a nightly run tests everything. A repo
 | native rerun of an eligible failed pull-request workflow | `retry` | only the reported failed test files, from the unchanged PR head merged with the current default branch |
 | draft pull request | `light` | `light` jobs only |
 | ready head with an unarchived OpenSpec change | `hold` | nothing: finalization pushes a new head that gets the real run |
-| pull request whose previous run failed (passing over cancelled, `hold` and `light` runs) | `fix` | per job: a job that succeeded runs only what the diff since the previous head reaches (and nothing when `fix_scope` is `failed-only`); a failed job runs its failed test files (from each group's report) plus what that diff reaches, and runs whole when a failed group left no report; a job the previous run's own `reached` or `fix` plan skipped counts as passed; any other job that did not succeed or never ran (skipped behind a failed job, cancelled, no plan artifact) is planned as reached from the whole pull request; smoke joins every job that runs; `full` when the diff touches a global input. If the previous run cannot be read, the whole pull request is planned as reached |
-| other pull request | `reached` | tests whose footprint meets a changed file, changed or new test files, smoke; a changed source file no footprint owns runs that job's full set |
-| push to the default branch | `reached` or `full` | per `main_push`; `skip` when the merged pull request's head had the same tree and a green run that was `reached` or `full` (only `full` when `main_push` is `full`) |
+| pull request with a commit, since its last completed run, that merged the default branch and had a conflict to resolve | `full` | every job except `nightly_only` ones, every test, once: the next push is planned from that run again |
+| pull request whose previous run failed (passing over cancelled, `hold` and `light` runs) | `fix` | `always` jobs; per job: a job that succeeded runs only the first-run selection of the diff since the previous head (and nothing when `fix_scope` is `failed-only`); a failed job runs its failed test files (from each group's report) plus that selection; a failed group that left no report reruns its job's files from the previous plan, or the first-run selection of the whole pull request when that plan named none; a job the previous run's own `reached` or `fix` plan skipped counts as passed; any other job that did not succeed or never ran (skipped behind a failed job, cancelled, no plan artifact) gets the first-run selection of the whole pull request. If the previous run cannot be read, the whole pull request is planned as `reached` |
+| other pull request | `reached` | `always` jobs and the first-run selection above |
+| push to the default branch | `skip`, `checks`, `reached` or `full` | `skip` when the merged pull request's head had the same tree and a green run that was `reached` or `full` (only `full` when `main_push` is `full`); `full` when `main_push` is `full`; `checks` (only `always` jobs) when a green `reached`, `fix`, `full` or `retry` run of the merged pull request tested its change; otherwise `reached` (the first-run selection of the merge diff), or `full` when the diff is unknown or touches a global input |
 
 A `nightly_only` job runs only in the schedule and manual dispatch row; every other row skips it.
 
@@ -72,19 +117,26 @@ A `hold` run skips every job, and `ci-required` fails it ("the plan is on hold")
 OpenSpec finalization cannot read as green; finalization pushes a new head that gets the real run.
 When the planner looks for a pull request's previous run it passes over `hold` and `light` runs as it does cancelled
 ones, because they test only part of the change; a run whose plan artifact cannot be read is not passed over. So the
-finalized head plans the same whether or not the finalization push cancelled the hold run: `reached` (or `full` for a
-global input) when no earlier run failed, and that green run lets the merge's push skip its tree.
-Without a footprint map (no recent scheduled or dispatched run with an uploaded `ci-footprints` artifact) each job a
-change reaches runs its full set. Hold looks only at change folders the pull request itself adds or edits.
+finalized head plans the same whether or not the finalization push cancelled the hold run: `reached` when no earlier
+run failed, and that green run lets the merge's push skip its tree or run only its `always` jobs.
+Git decides a conflict merge: the planner replays each merge commit whose other parent is in the default branch with
+`git merge-tree --write-tree`. A merge since the last completed run counts; when a force push left that run's head
+outside the branch, every merge since the base counts. A conflict resolved by a rebase leaves no merge commit and is
+planned as an ordinary first run. Hold looks only at change folders the pull request itself adds or edits.
 
 ## Wiring a workflow
 
 ```yaml
+# A newer push cancels the older run of the same pull request; every other run has a group of its own.
+concurrency:
+  group: ci-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   plan:
     runs-on: ubuntu-latest
     # The planner lists Actions runs and downloads their artifacts (actions: read). It also reads the merged pull request
-    # that tested a push's tree (pull-requests: read; a private repository refuses that read without it).
+    # whose green run tested a push's change (pull-requests: read; a private repository refuses that read without it).
+    # Full history lets it diff the pull request, find conflict merges and read the test files' imports.
     permissions: { contents: read, actions: read, pull-requests: read }
     outputs: { plan: "${{ steps.p.outputs.plan }}", jobs: "${{ steps.p.outputs.jobs }}", matrix: "${{ steps.p.outputs.matrix }}" }
     steps:
@@ -124,13 +176,15 @@ jobs:
 ```
 
 The `job` input of `ci-record` is the job's id in `ci.json`. Name the matrix `name` so a job's runs read `<job name> 1/3`; the planner finds a previous run's failed jobs by that
-prefix. Concurrency, cancellation and the shared `plan` job id belong to the caller; the optional retry below uses the original native workflow run and never starts automatically.
+prefix. The shared `plan` job id belongs to the caller, and so does concurrency: cancel an older pull-request run when a
+newer push arrives, as above, so a busy branch holds one run's runners, not several. The optional retry below uses the
+original native workflow run and never starts automatically.
 `ci-required` passes only when every planned job succeeded and every unplanned job was skipped, and fails when the
 plan is missing or a job is neither planned nor ignored. Name the aggregate `CI required`.
 
 The plan step prints `::warning::` whenever a GitHub read fails (a token without `actions: read` or
 `pull-requests: read`, an API error) and plans more tests instead; its summary ends with `GitHub reads:` naming the
-previous failed run, the footprint map's run and the tested-tree pull request it found, or `none`.
+previous failed run, the footprint map's run and the merged pull request whose green run it found, or `none`.
 
 ## Retry failed files against the current default branch
 
@@ -234,7 +288,8 @@ tip without conflicts. While GitHub recomputes mergeability after the move it ma
 does report also blocks the gate. A moved head, a conflict, a rewritten default branch, an unknown merge or missing Git
 evidence blocks the gate. The native job result is the only result named
 `CI required` for this attempt; the retry writes no check run or commit status and needs no rule changes. It does not
-replace the independent Delivery check or count as a full or reached run for skipping default-branch push CI.
+replace the independent Delivery check or count as a full or reached run for skipping default-branch push CI; as the
+run that finished testing the change, a green retry lets the merge's push run only its `always` jobs.
 
 ## Footprints and failed tests
 
@@ -253,7 +308,7 @@ artifact, so an upload that has not happened yet does not displace an older map.
 uploads `failed-tests-<job>-<group>` (`failed-tests.json`: the failing test files), which the next `fix` plan reads.
 Other runners write `{ "version": 1, "job": "<id in ci.json>", "group": <matrix group number>, "files": [...] }`
 themselves, one per group, even when `files` is empty: the planner matches a report to a failed job by `job` and
-`group`, and a failed group with no matching report runs its job whole. Every run also uploads `ci-plan` (the plan
+`group`, and a failed group with no matching report reruns its job's files from the previous plan. Every run also uploads `ci-plan` (the plan
 mode and each job's state), which the next fix round reads to tell a job it skipped on purpose from one that never ran.
 
 ## Nightly triage

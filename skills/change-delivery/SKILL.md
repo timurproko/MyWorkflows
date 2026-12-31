@@ -339,14 +339,14 @@ batch also waits for its explicit seal and valid Acceptance. No review-approval 
 4. **Readiness:** complete non-draft delivery with successful required checks on the current head is ready to merge, with or without review. A failed required check blocks merge; no label records readiness.
 
 
-A repository that adopts the [shared CI planner](../../docs/ci-planner.md) tests only what a pull request reaches, so
-CI cost follows the change:
+A repository that adopts the [shared CI planner](../../docs/ci-planner.md) gives a pull request a short first run (its
+changed tests and the tests that directly cover its changed files), so CI cost follows the change:
 
 - **Check a lane by hand, do not dispatch the full suite.** To confirm one lane (a platform, a single suite), run that
   lane's check yourself or use the repository's manual lane workflow with its lane and files inputs. A full dispatch
   is for the nightly and for a human's decision; an agent never dispatches one to see if it is green.
-- **A fix run is narrow on purpose.** After a failed run the next run repeats the failed tests, what the fix reaches
-  and the smoke set; the nightly full run catches the rest. Do not push empty commits or reruns to widen it.
+- **A fix run is narrow on purpose.** After a failed run the next run repeats the failed tests and what the fix
+  directly reaches; the nightly full run catches the rest. Do not push empty commits or reruns to widen it.
 
 Reviewers inspect the exact pushed commit, run only relevant tests and state what was checked. Mark every
 finding **BLOCKING** or **FOLLOW-UP**. Only blocking findings cause another round; follow-ups are recorded for
