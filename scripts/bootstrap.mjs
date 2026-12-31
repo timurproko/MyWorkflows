@@ -2,7 +2,7 @@ import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { disableClaudeAttribution, install, installOpenspecSkills, linkCommand } from "./install.mjs";
-import { ensureManagedCopy, managedRoot, refreshManagedCopy, SOURCE_URL } from "./managed-copy.mjs";
+import { ensureManagedCopy, installPinned, managedRoot, refreshManagedCopy, SOURCE_URL } from "./managed-copy.mjs";
 import { installPrePushHook } from "./pre-push-hook.mjs";
 import { misplacedReport, registerClaudeGuard } from "./worktree-guard.mjs";
 
@@ -29,6 +29,7 @@ export async function bootstrap({
   misplaced = misplacedReport,
   repository = process.cwd(),
   hook = installPrePushHook,
+  installOpenspec = installPinned,
 } = {}) {
   const root = managedRoot(home);
   const lines = [];
@@ -45,12 +46,14 @@ export async function bootstrap({
   const transport = git ? { git } : {};
 
   if (await stat(join(root, ".git")).catch(() => null)) {
-    await step("update", () => refreshManagedCopy({ home, root, now, ...transport }));
+    await step("update", () => refreshManagedCopy({ home, root, now, installOpenspec: async () => [], ...transport }));
   } else if (!await step("download", () => ensureManagedCopy({ home, url, ...transport }))) {
     // Rationale: nothing to link without the copy; the next run tries the download again.
     return lines;
   }
 
+  // Cheap and idempotent, so it runs on every bootstrap: a fresh download and the hourly refresh gate both need it.
+  await step("OpenSpec install", async () => (await installOpenspec({ root })).join("\n"));
   await step("skill link", async () => {
     const changed = (await install({ home, source: join(root, "skills", SKILL) })).filter((line) => !line.startsWith("already linked"));
     return changed.join("\n");

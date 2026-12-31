@@ -93,14 +93,12 @@ wants to keep the skills in the repo. Upstream `delivery openspec update --dry-r
 list `globalSkills` changes separately from project changes. Non-interactive upstream updates refuse to discard
 edited or unverifiable global files unless forced; delivery does not force that overwrite.
 
-After a pin bump, `delivery update` may leave the managed checkout's installed dependency at the old version.
-The CLI wrapper and skill generation use the new pin, but linked `delivery check-body` checks the installed tool
-and refuses with `draft-openspec-version` until it matches. Run `delivery install` to install the pinned dependency
-from the managed lockfile if it is missing or stale, then retry `delivery check-body`. Do not repair the mismatch
-by changing the global OpenSpec installation. For this upgrade, run `delivery update` before `delivery install`.
-If you run `delivery install` directly from the older managed CLI, that first call can update the checkout while
-still running the old installer. If preflight still reports `draft-openspec-version`, run `delivery install` once
-more so the updated installer can repair the dependency.
+After a pin bump, the hourly managed refresh, `delivery bootstrap`, `delivery update` and `delivery install` each
+install the pinned OpenSpec into the managed checkout when the installed version differs, so linked
+`delivery check-body` no longer refuses with `draft-openspec-version`. The download goes into a staging folder and
+replaces the installed copy only once it verifies; if it fails (offline, no access), the refresh says so in one line,
+keeps the working install and tries again on the next refresh. `delivery status` shows the installed and pinned
+versions. Do not repair a mismatch by changing the global OpenSpec installation.
 
 Shared workflow consumers tracking main receive tooling on their next forwarded event after merge; idle consumers
 wait. A pinned caller needs its reusable-workflow reference and matching tooling reference aligned separately.

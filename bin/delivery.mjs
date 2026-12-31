@@ -62,6 +62,7 @@ const USAGE = `Usage: delivery <command>
                                             delivery openspec validate --all --strict
   install [--dev]                           Download the shared workflow to ~/.workflow and link
                                             its skill and this command from there; --dev links this checkout
+  status                                    Show the managed copy's pinned and installed OpenSpec version
   update                                    Fast-forward ~/.workflow now (otherwise hourly)
   bootstrap                                 Make ~/.workflow present and current, quietly and without ever
                                             failing; for a repository's install script or Git hook
@@ -71,7 +72,7 @@ const [command, ...args] = process.argv.slice(2);
 
 try {
   // Rationale: the guard runs before every shell command of an agent, so it does nothing but read its input.
-  if (command && command !== "install" && command !== "update" && command !== "bootstrap" && command !== "guard") {
+  if (command && command !== "install" && command !== "update" && command !== "status" && command !== "bootstrap" && command !== "guard") {
     const { refreshManagedCopy } = await import("../scripts/managed-copy.mjs");
     const note = await refreshManagedCopy();
     if (note) console.error(note);
@@ -218,6 +219,10 @@ try {
   } else if (command === "bootstrap") {
     const { bootstrap } = await import("../scripts/bootstrap.mjs");
     for (const line of await bootstrap()) console.error(line);
+  } else if (command === "status") {
+    const { managedRoot } = await import("../scripts/managed-copy.mjs");
+    const { openspecStatusLine } = await import("../scripts/install.mjs");
+    console.log(await openspecStatusLine(managedRoot()));
   } else if (command === "update") {
     const { refreshManagedCopy } = await import("../scripts/managed-copy.mjs");
     console.log(await refreshManagedCopy({ force: true }));

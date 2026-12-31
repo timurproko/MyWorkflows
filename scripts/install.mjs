@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { lstat, mkdir, readFile, readlink, rm, symlink, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, readFile, readlink, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -54,7 +54,33 @@ export async function installOpenspecSkills({ home = homedir(), root, generate }
   return lines;
 }
 
-/** Repair the installed validator after a pin change. `npm link` alone can leave stale node_modules in place. */
+const OPENSPEC_PACKAGE = "@fission-ai/openspec";
+
+/** The OpenSpec version installed in the managed copy, or `null` when none is readable. */
+export async function installedOpenspecVersion(root) {
+  try {
+    const pkg = JSON.parse(await readFile(join(root, "node_modules", OPENSPEC_PACKAGE, "package.json"), "utf8"));
+    return pkg?.name === OPENSPEC_PACKAGE ? String(pkg.version) : null;
+  } catch (error) {
+    if (error.code === "ENOENT" || error instanceof SyntaxError) return null;
+    throw error;
+  }
+}
+
+/** One line for `delivery status`: the installed and pinned OpenSpec versions, and whether they match. */
+export async function openspecStatusLine(root) {
+  const pinned = await openspecVersion(join(root, "package.json")).catch(() => null);
+  const installed = await installedOpenspecVersion(root);
+  if (!pinned) return `OpenSpec: installed ${installed ?? "none"}; this copy pins no version`;
+  if (installed === pinned) return `OpenSpec: installed ${installed} (pinned ${pinned})`;
+  return `OpenSpec: installed ${installed ?? "none"}, pinned ${pinned}; run delivery update`;
+}
+
+/**
+ * Install the pinned OpenSpec into the managed copy when the installed version differs. It installs into a
+ * staging folder and swaps it in only after it verifies, because `npm ci` empties node_modules first and a
+ * failed download must leave the working install in place.
+ */
 export async function installPinnedOpenspec(root, { run = execute } = {}) {
   const manifest = join(root, "package.json");
   const pinned = await openspecVersion(manifest).catch(error => {
@@ -62,22 +88,21 @@ export async function installPinnedOpenspec(root, { run = execute } = {}) {
     throw error;
   });
   if (!pinned) return null;
-  const pkgName = "@fission-ai/openspec";
-  const installed = join(root, "node_modules", pkgName, "package.json");
-  async function matches() {
-    try {
-      const pkg = JSON.parse(await readFile(installed, "utf8"));
-      return pkg?.name === pkgName && pkg.version === pinned;
-    } catch (error) {
-      if (error.code === "ENOENT" || error instanceof SyntaxError) return false;
-      throw error;
-    }
+  if (await installedOpenspecVersion(root) === pinned) return null;
+  const staging = join(root, ".openspec-staging");
+  await rm(staging, { recursive: true, force: true });
+  try {
+    await mkdir(staging, { recursive: true });
+    for (const file of ["package.json", "package-lock.json"]) await copyFile(join(root, file), join(staging, file));
+    await run("npm", ["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], {
+      cwd: staging, shell: process.platform === "win32", windowsHide: true, timeout: 180_000,
+    });
+    if (await installedOpenspecVersion(staging) !== pinned) throw new Error(`Could not install pinned OpenSpec ${pinned} from the managed lockfile`);
+    await rm(join(root, "node_modules"), { recursive: true, force: true, maxRetries: 3 });
+    await rename(join(staging, "node_modules"), join(root, "node_modules"));
+  } finally {
+    await rm(staging, { recursive: true, force: true }).catch(() => {});
   }
-  if (await matches()) return null;
-  await run("npm", ["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], {
-    cwd: root, shell: process.platform === "win32", windowsHide: true, timeout: 180_000,
-  });
-  if (!await matches()) throw new Error(`Could not install pinned OpenSpec ${pinned} from the managed lockfile`);
   return `installed pinned OpenSpec ${pinned}`;
 }
 
