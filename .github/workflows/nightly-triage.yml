@@ -41,8 +41,52 @@ on:
 permissions: {}
 
 jobs:
+  recover:
+    name: Runner recovery
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # The rerun is requested with this job's own workflow token. GitHub starts no workflow for the events such a token
+    # causes, apart from dispatches, but a run's completion is not one of them: the new attempt still triggers the
+    # caller's workflow_run triage. Checks read lets it read annotations on a private repository. These grants stay out
+    # of the triage job, which runs the repository's bisect command; the caller must grant both jobs' permissions.
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+    outputs:
+      requested: ${{ steps.recovery.outputs.requested }}
+    steps:
+      - name: Check out trusted triage tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: timurproko/MyWorkflows
+          ref: ${{ inputs.tools_ref }}
+          path: tools
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      # A recovery step that fails outright leaves requested unset, so the triage job still reports the failure.
+      - name: Rerun a run whose failed jobs never got a hosted runner
+        id: recovery
+        continue-on-error: true
+        uses: ./tools/actions/runner-recovery
+        with:
+          run_id: ${{ inputs.run_id }}
+          rerun: ${{ inputs.rerun }}
+          max_attempt: ${{ inputs.max_attempt }}
+          ignore_jobs: ${{ inputs.ignore_jobs }}
+      - name: Record the runner recovery decision
+        env:
+          REASON: ${{ steps.recovery.outputs.reason }}
+        shell: bash
+        run: |
+          printf 'Runner recovery: %s\n' "${REASON:-the step failed, so the triage went on; its log says why}" >> "$GITHUB_STEP_SUMMARY"
   triage:
     name: Triage
+    needs: recover
+    # Also runs when the recovery job itself failed, so a failure is never left unreported.
+    if: ${{ !cancelled() && needs.recover.outputs.requested != 'true' }}
     runs-on: ${{ inputs.runs_on }}
     timeout-minutes: 70
     # The script labels and comments on its draft pull request with this workflow token, and GitHub refuses that label
@@ -66,30 +110,7 @@ jobs:
         with:
           app-id: ${{ secrets.app_id }}
           private-key: ${{ secrets.app_private_key }}
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24
-      # The App requests the rerun because GitHub starts no workflow for an event the workflow token causes, so a rerun
-      # requested with it would never bring this triage back when the new attempt completes. A recovery step that fails
-      # outright leaves requested unset, so the triage below still reports the failure.
-      - name: Rerun a run whose failed jobs never got a hosted runner
-        id: recovery
-        continue-on-error: true
-        uses: ./tools/actions/runner-recovery
-        with:
-          run_id: ${{ inputs.run_id }}
-          token: ${{ steps.app.outputs.token }}
-          rerun: ${{ inputs.rerun }}
-          max_attempt: ${{ inputs.max_attempt }}
-          ignore_jobs: ${{ inputs.ignore_jobs }}
-      - name: Record the runner recovery decision
-        env:
-          REASON: ${{ steps.recovery.outputs.reason }}
-        shell: bash
-        run: |
-          printf 'Runner recovery: %s\n' "${REASON:-the step failed, so the triage went on; its log says why}" >> "$GITHUB_STEP_SUMMARY"
       - name: Resolve the App's commit identity
-        if: steps.recovery.outputs.requested != 'true'
         id: author
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
@@ -99,15 +120,16 @@ jobs:
           id=$(gh api "users/${SLUG}%5Bbot%5D" --jq .id)
           echo "value=${SLUG}[bot] <${id}+${SLUG}[bot]@users.noreply.github.com>" >> "$GITHUB_OUTPUT"
       - name: Check out a working copy as the App
-        if: steps.recovery.outputs.requested != 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: work
           fetch-depth: 0
           token: ${{ steps.app.outputs.token }}
           persist-credentials: false
-      - if: steps.recovery.outputs.requested != 'true'
-        env:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           GH_WORKFLOW_TOKEN: ${{ github.token }}
           AUTHOR: ${{ steps.author.outputs.value }}

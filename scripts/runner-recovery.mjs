@@ -4,8 +4,8 @@
 // read, leaves the run alone so the caller's triage sees the failure.
 //
 //   RECOVERY_RUN_ID, RECOVERY_RERUN (all | failed), RECOVERY_MAX_ATTEMPT (default 3), RECOVERY_IGNORE_JOBS (one
-//   pattern per line), GH_READ_TOKEN (Actions read; Checks read on a private repository), GH_RERUN_TOKEN (Actions
-//   write), GITHUB_REPOSITORY, GITHUB_OUTPUT  node runner-recovery.mjs
+//   pattern per line), GH_TOKEN (Actions write; Checks read on a private repository), GITHUB_REPOSITORY, GITHUB_OUTPUT
+//   node runner-recovery.mjs
 //   Writes requested (true | false), attempt and reason to GITHUB_OUTPUT.
 import { appendFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -126,7 +126,10 @@ export async function assessJobs({ github, run, jobs, ignore }) {
   for (const job of considered) {
     let annotations;
     try { annotations = await readAnnotations(github, job); }
-    catch (error) { return { blocker: `The annotations of ${job.name} could not be read (${error.message}), so nothing was rerun.` }; }
+    catch (error) {
+      const hint = error.status === 403 || error.status === 404 ? "; on a private repository the token needs Checks read" : "";
+      return { blocker: `The annotations of ${job.name} could not be read (${error.message}), so nothing was rerun${hint}.` };
+    }
     const failures = annotations.filter((a) => a.annotation_level === "failure");
     if (!failures.length) return { blocker: `${job.name} ran no steps but carries no failure annotation from GitHub, so nothing was rerun.` };
     const other = failures.find((a) => !ALLOCATION_ANNOTATION.test(a.message.trim()));
@@ -198,12 +201,12 @@ export async function recoverRun({ github, runId, rerun, maxAttempt, ignore, wai
   };
 }
 
-/** REST client for one repository: reads with the read token, the rerun request with the rerun token. */
-export function githubClient({ repository, apiUrl = "https://api.github.com", readToken, rerunToken, request = fetch }) {
+/** REST client for one repository. */
+export function githubClient({ repository, apiUrl = "https://api.github.com", token, request = fetch }) {
   if (!/^[\w.-]+\/[\w.-]+$/u.test(repository ?? "")) throw new Error("GITHUB_REPOSITORY must be owner/name");
-  if (!readToken || !rerunToken) throw new Error("GH_READ_TOKEN and GH_RERUN_TOKEN are required");
+  if (!token) throw new Error("GH_TOKEN is required");
   const base = String(apiUrl).replace(/\/+$/u, "");
-  const call = async (method, path, token) => {
+  const call = async (method, path) => {
     let response;
     try {
       response = await request(`${base}/repos/${repository}/${path}`, {
@@ -220,7 +223,7 @@ export function githubClient({ repository, apiUrl = "https://api.github.com", re
     }
     return text ? JSON.parse(text) : null;
   };
-  return { read: (path) => call("GET", path, readToken), rerun: (path) => call("POST", path, rerunToken) };
+  return { read: (path) => call("GET", path), rerun: (path) => call("POST", path) };
 }
 
 async function main(env) {
@@ -228,7 +231,7 @@ async function main(env) {
     runId: env.RECOVERY_RUN_ID, rerun: env.RECOVERY_RERUN, maxAttempt: env.RECOVERY_MAX_ATTEMPT, ignoreJobs: env.RECOVERY_IGNORE_JOBS,
   });
   const github = githubClient({
-    repository: env.GITHUB_REPOSITORY, apiUrl: env.GITHUB_API_URL, readToken: env.GH_READ_TOKEN, rerunToken: env.GH_RERUN_TOKEN,
+    repository: env.GITHUB_REPOSITORY, apiUrl: env.GITHUB_API_URL, token: env.GH_TOKEN,
   });
   const wait = (ms) => {
     if (ms) console.log(`Waiting ${ms / 1000} s before the rerun request.`);

@@ -330,8 +330,10 @@ by default; see [Runner recovery](#runner-recovery).
 
 The label and the comments go through the caller's workflow token, not the App, and GitHub refuses the label with HTTP
 403 unless that token holds `pull-requests: write`. The triage job asks for `actions: read`, `contents: read`,
-`issues: write` and `pull-requests: write`, and a called job can only narrow its caller's grant, so the caller must
-grant all four; a caller that grants less fails at startup.
+`issues: write` and `pull-requests: write`. The runner recovery job before it asks for `actions: write`, which the
+rerun request needs, and `checks: read`, which reading annotations on a private repository needs. A called job can
+only narrow its caller's grant, so the caller must grant `actions: write`, `checks: read`, `contents: read`,
+`issues: write` and `pull-requests: write`; a caller that grants less fails at startup.
 
 ```yaml
 on:
@@ -342,7 +344,7 @@ permissions: {}
 jobs:
   triage:
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'schedule'
-    permissions: { actions: read, contents: read, issues: write, pull-requests: write }
+    permissions: { actions: write, checks: read, contents: read, issues: write, pull-requests: write }
     uses: timurproko/MyWorkflows/.github/workflows/nightly-triage.yml@main
     with: { run_id: "${{ format('{0}', github.event.workflow_run.id || inputs.run_id) }}", tools_ref: main }
     secrets: { app_id: "${{ vars.DELIVERY_BOT_APP_ID }}", app_private_key: "${{ secrets.DELIVERY_BOT_PRIVATE_KEY }}" }
@@ -374,11 +376,10 @@ event, so a caller that triages only `schedule` runs still sees the new attempt 
 | Input | Default | Meaning |
 | --- | --- | --- |
 | `run_id` | required | The completed run to read. |
-| `token` | required | Requests the rerun; it needs Actions write. Use a GitHub App installation token, such as the delivery App's (see below). |
+| `token` | `github.token` | Reads the run, its jobs and their annotations and requests the rerun: Actions write, and Checks read on a private repository (see below). |
 | `rerun` | `all` | `all` reruns every job, which a gate that refuses evidence from an earlier attempt needs. `failed` uses GitHub's **Re-run failed jobs**, which also reruns the jobs that depend on them. |
 | `max_attempt` | `3` | The last attempt a rerun may start: `3` allows two automatic reruns of a run, `1` turns recovery off. |
 | `ignore_jobs` | empty | Downstream gates that fail only because a job they need never ran, one pattern per line; `*` matches any text. A pattern matches the whole job name or, for a called workflow's job (`<caller job> / <job>`), the part after the last ` / `. |
-| `read_token` | `github.token` | Reads the run, its jobs and their annotations: Actions read, and Checks read on a private repository. |
 
 | Output | Meaning |
 | --- | --- |
@@ -386,34 +387,33 @@ event, so a caller that triages only `schedule` runs still sees the new attempt 
 | `attempt` | The attempt requested or already started; empty when `requested` is `false`. |
 | `reason` | One sentence for the run summary: what was decided and why. |
 
-Which token: GitHub documents that events a workflow's `GITHUB_TOKEN` causes start no new workflow runs (apart from
-`workflow_dispatch` and `repository_dispatch`), so the completion of a rerun it requested may never reach the caller's
-`workflow_run` triage. A GitHub App installation token's events do start workflows. The App needs the **Actions**
-repository permission at **Read and write**; without it GitHub answers HTTP 403, `requested` is `false`, the reason
-says the token needs Actions write, and the triage opens its fix pull request as before.
+Which token: the calling job's own `GITHUB_TOKEN` serves. GitHub documents that the events such a token causes start
+no new workflow runs, apart from `workflow_dispatch` and `repository_dispatch`, but a run's completion is not one of
+them: when a rerun requested with a workflow token ends, GitHub still triggers `workflow_run` workflows for it, both
+after a full rerun and after **Re-run failed jobs**, as public run histories show. The job needs `actions: write`, and
+`checks: read` on a private repository, where annotations are not public; without them GitHub refuses the request or
+the read, `requested` is `false`, the reason says why, and the triage opens its fix pull request as before. A GitHub
+App installation token with the **Actions** permission at **Read and write** works too.
 
-`nightly-triage.yml` passes the delivery App token and takes three inputs for it: `rerun` (default `all`),
-`max_attempt` (default `3`) and `ignore_jobs` (default `CI required`, the planner's aggregate). It writes the reason
-to the job summary and skips the fix pull request while `requested` is `true`. A recovery step that fails outright, on
-a wrong input for example, does not stop the triage. A repository with its own triage wires
+`nightly-triage.yml` runs it in its own job, `Runner recovery`, with that job's workflow token, so the triage job that
+runs the repository's bisect command never holds `actions: write`. It takes three inputs for it: `rerun` (default
+`all`), `max_attempt` (default `3`) and `ignore_jobs` (default `CI required`, the planner's aggregate). The recovery
+job writes the reason to its summary, and the triage job is skipped while `requested` is `true`. A recovery step or
+job that fails outright, on a wrong input for example, does not stop the triage. A repository with its own triage wires
 the action before the step that proposes the fix:
 
 ```yaml
-- id: app
-  uses: actions/create-github-app-token@v3
-  with:
-    app-id: ${{ vars.DELIVERY_BOT_APP_ID }}
-    private-key: ${{ secrets.DELIVERY_BOT_PRIVATE_KEY }}
-- id: recovery
-  uses: timurproko/MyWorkflows/actions/runner-recovery@main
-  with:
-    run_id: ${{ github.event.workflow_run.id || inputs.run_id }}
-    token: ${{ steps.app.outputs.token }}
-    rerun: all
-    ignore_jobs: Complete regression required
-- name: Propose the fix
-  if: steps.recovery.outputs.requested != 'true'
-  run: ...
+permissions: # beside what the job's other steps need
+  actions: write # the rerun request
+  checks: read # annotations, on a private repository
+steps:
+  - id: recovery
+    uses: timurproko/MyWorkflows/actions/runner-recovery@main
+    with:
+      run_id: ${{ github.event.workflow_run.id || inputs.run_id }}
+      rerun: all
+      ignore_jobs: Complete regression required
+  - name: Propose the fix
+    if: steps.recovery.outputs.requested != 'true'
+    run: ...
 ```
-
-The job needs `actions: read` for the reads.

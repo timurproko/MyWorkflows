@@ -136,7 +136,7 @@ describe("a run that must be left alone", () => {
     const unreadable = { ...allocationOnly, annotations: {} };
     const { result, posts } = await recover(unreadable, { ignoreJobs: GATE });
     expect(posts).toEqual([]);
-    expect(result.reason).toContain(`The annotations of ${MACOS} could not be read (HTTP 404: Not Found)`);
+    expect(result.reason).toContain(`The annotations of ${MACOS} could not be read (HTTP 404: Not Found), so nothing was rerun; on a private repository the token needs Checks read.`);
   });
 
   it("does not rerun when a job is in a state it does not know", async () => {
