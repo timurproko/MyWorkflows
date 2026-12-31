@@ -399,7 +399,8 @@ stop; a new attempt needs a new request.
 
 ## 7. After the merge
 
-- The bot deletes the branch of a merged PR, and of a PR closed without merging. To continue closed work, use
+- The bot deletes the branch of a merged PR, and of a PR closed without merging. It reads the PR again right before
+  deleting, so a PR reopened before then keeps its branch. To continue closed work after the branch is gone, use
   "Restore branch" on the PR page before reopening it.
 - Verify the PR merged and, for a linked change, that its archive and synced specs are on the default branch.
   Never edit a merged PR's body.

@@ -212,6 +212,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write
+      pull-requests: read
     concurrency:
       group: delivery-branch-cleanup-${{ github.event.pull_request.number }}
       cancel-in-progress: false
