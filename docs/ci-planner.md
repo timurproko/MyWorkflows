@@ -185,7 +185,11 @@ prefix. The shared `plan` job id belongs to the caller, and so does concurrency:
 newer push arrives, as above, so a busy branch holds one run's runners, not several. Only a first attempt cancels:
 **Re-run all jobs** on a run that a newer push replaced enters the same group, and with `cancel-in-progress` true it
 cancels the current head's run before its `Plan` can refuse the rerun. Keep a manual dispatch on the branch out of the
-pull request's group too, or it cancels the pull request's run, and the next push cancels it. The optional retry below
+pull request's group too, or it cancels the pull request's run, and the next push cancels it. The group above gives
+each push to the default branch a group of its own, so those runs never supersede each other; a repository that wants a
+newer push to replace the older run, as a1 does, uses one group per event and pull request or branch,
+`group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}`, with
+`cancel-in-progress: ${{ github.run_attempt == '1' }}`. The optional retry below
 uses the original native workflow run and never starts automatically.
 `ci-required` passes only when every planned job succeeded and every unplanned job was skipped, and fails when the
 plan is missing or a job is neither planned nor ignored. Name the aggregate `CI required`.
