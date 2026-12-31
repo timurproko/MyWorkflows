@@ -105,7 +105,7 @@ The `always` job on the merge's push catches the last kind when one of its quick
 | Event | Mode | What runs |
 | --- | --- | --- |
 | schedule, manual dispatch | `full` | every job, every test |
-| native rerun of an eligible failed pull-request workflow | `retry` | only the reported failed test files, from the unchanged PR head merged with the current default branch |
+| native rerun of an eligible failed pull-request workflow | `retry` | only the reported failed test files, from the unchanged PR head merged with the current default branch; a rerun whose first attempt was cancelled is planned like that first attempt (see [the retry](#retry-failed-files-against-the-current-default-branch)) |
 | draft pull request | `light` | `light` jobs only |
 | ready head with an unarchived OpenSpec change | `hold` | nothing: finalization pushes a new head that gets the real run |
 | pull request with a commit, since its last completed run, that merged the default branch and had a conflict to resolve | `full` | every job except `nightly_only` ones, every test, once: the next push is planned from that run again |
@@ -208,6 +208,14 @@ fixed. For every intervening attempt, GitHub must show a completed failure on th
 failed `Plan` job, one failed `CI required` job, and every other job skipped without any steps. Keep the planner job
 named `Plan` (or use the job ID `plan` as its default name) and make test jobs depend on it. If any intervening
 attempt ran tests or has incomplete job evidence, the planner refuses recovery rather than repeating those tests.
+So a third attempt after a cancelled failed-file retry is refused too; push a new commit to get a new run.
+
+When the first attempt was cancelled, before any job ran or after some jobs passed, it holds no complete list of failed
+tests, and the planner never reads it as one. **Re-run all jobs** then plans the pull request's normal first run again,
+as for a new run of the same event, on the same test merge as the cancelled attempt, and `CI required` passes when that
+plan's jobs pass. As for a retry, the planner refuses unless the run is still the head's latest pull-request run of
+this workflow, the head is unchanged, the pull request is open and ready, and GitHub reports a clean merge with the
+default branch. Every later attempt of that run plans the same way, also a third attempt after a cancelled second one.
 
 The source must be the current head's latest pull-request run of this workflow. The PR must be open, ready,
 and from the same repository into its default branch. The first attempt must be a completed failure with a
