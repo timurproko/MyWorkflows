@@ -40,6 +40,8 @@ describe("ci-record", () => {
     expect(part.tests["test/helper.test.js"]).toEqual(["test/helper.test.js"]);
     const failed = JSON.parse(readFileSync(join(root, "failed-tests.json"), "utf8"));
     expect(failed.files).toEqual(["test/text.test.js"]);
+    // Source: the flaky-test triage lists the failed test by name, and the file's other tests stay out.
+    expect(failed.tests).toEqual([{ file: "test/text.test.js", name: "shouts" }]);
   });
 
   it("keeps the exit code zero and an empty failure list when every test passes", () => {

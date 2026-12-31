@@ -321,7 +321,7 @@ each test file's process loaded; a browser test lists the modules its page was s
 it as `ci-footprints`. The planner uses the newest scheduled or dispatched run on the default branch with a readable
 map, even while other jobs are still running or if they failed. It passes over cancelled runs and runs without the
 artifact, so an upload that has not happened yet does not displace an older map. Every run
-uploads `failed-tests-<job>-<group>` (`failed-tests.json`: the failing test files), which the next `fix` plan reads.
+uploads `failed-tests-<job>-<group>` (`failed-tests.json`: the failing test files, and in `tests` each failed test's name), which the next `fix` plan reads.
 Other runners write `{ "version": 1, "job": "<id in ci.json>", "group": <matrix group number>, "files": [...] }`
 themselves, one per group, even when `files` is empty: the planner matches a report to a failed job by `job` and
 `group`, and a failed group with no matching report reruns its job's files from the previous plan. Every run also uploads `ci-plan` (the plan
@@ -430,6 +430,21 @@ line, `<!-- nightly-triage: workflow <workflow id>, run <run id> -->`, which rec
 is noted on the open pull request, with a comment that names its workflow, only when one of those lines records that
 workflow; a green publication run posts nothing on a pull request about a failed regression run. The workflow id stays
 the same when a workflow is renamed.
+
+### Flaky tests from the retry
+
+The same triage job ends with a flaky-test step, whatever the night's result, and a caller needs no change for it. When a
+pull request's retry passes, `ci-required` uploads `flaky-from-retry-<run id>` (14 days): the repository, run, pull
+request and the tests the first attempt failed. `ci-record`'s `failed-tests.json` names them in `tests` (`{ file, name }`)
+beside `files`; a report without `tests` still records its files, listed without a test name. A retry that fails, or a
+run that never retries, uploads nothing.
+
+The step reads the artifacts created since the newest closed `flaky-tests` pull request (at most 14 days back) and, when
+they name any test, opens one draft pull request `fix(ci): flaky tests <date>` on `fix/flaky-tests-<date>`, labelled
+`flaky-tests`, listing each test once with the runs and pull requests where it flaked, and holding an OpenSpec change like
+the nightly pull request. With none it opens nothing. While one is open, a list that differs replaces its branch, title and
+body and adds a comment; the same list changes nothing, so several triages in a day are harmless. The task it gives an
+agent is to fix each flake without weakening any test, assertion, timeout or budget.
 
 ## Runner recovery
 

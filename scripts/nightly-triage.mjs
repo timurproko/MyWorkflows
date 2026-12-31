@@ -269,9 +269,9 @@ export function prBody({ change, date, workflow = "CI", conclusion = "failure", 
  * newest `base` on origin, never from the failing commit: GitHub refuses the delivery App's push of a new branch whose
  * workflow files differ from the default branch's, because the App has no `workflows` permission, and the failing
  * commit's differ once the default branch has taken a workflow edit after it. `base` is fetched here, not read from the
- * checkout, because the bisect before this can run for 40 minutes while merges land. `gitAuth` runs the fetch and push.
+ * checkout, because the bisect before this can run for 40 minutes while merges land. `gitAuth` runs the fetch and push. `replace` pushes over a branch that exists already.
  */
-export function pushScaffold({ repo, git, gitAuth = git, base, branch, files, author, message }) {
+export function pushScaffold({ repo, git, gitAuth = git, base, branch, files, author, message, replace = false }) {
   const m = /^(.+?)\s*<([^>]+)>$/.exec(author);
   if (!m) throw new Error('author must be "Name <email>"');
   gitAuth("fetch", "--quiet", "origin", `refs/heads/${base}`);
@@ -283,7 +283,8 @@ export function pushScaffold({ repo, git, gitAuth = git, base, branch, files, au
   }
   git("add", "-A", "--", ...Object.keys(files));
   git("-c", `user.name=${m[1]}`, "-c", `user.email=${m[2]}`, "commit", "--quiet", "--no-verify", "-m", message);
-  gitAuth("push", "--quiet", "--force-with-lease", "origin", `HEAD:refs/heads/${branch}`);
+  // A branch that already exists on origin is replaced on purpose; a new one must not exist yet, which the lease checks.
+  gitAuth("push", "--quiet", replace ? "--force" : "--force-with-lease", "origin", `HEAD:refs/heads/${branch}`);
 }
 
 /** First-parent merge lines in (good, bad], newest first. */

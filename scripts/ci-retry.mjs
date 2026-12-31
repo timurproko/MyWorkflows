@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { retryArtifactDocument } from "./ci-artifacts.mjs";
-import { readRetryArtifact, readRetryEvidence } from "./ci-retry-evidence.mjs";
+import { namedTests, readRetryArtifact, readRetryEvidence } from "./ci-retry-evidence.mjs";
 import { matchesAny, normalizeConfig } from "./ci-plan-core.mjs";
 import { retryNeed as need, retryReceiptAttempt, retrySha as sha, withRetryMerge } from "./ci-retry-merge.mjs";
 
@@ -257,6 +257,8 @@ export async function prepareRetry(client, loadConfig) {
   const tracked = new Set(files);
   const selected = {};
   const matrix = {};
+  // What the first attempt failed: if the retry passes, these tests passed only on retry.
+  const flaked = [];
   for (const { key, job, group, groups, name, prior } of failures) {
     const report = await artifact(`failed-tests-${key}-${group}`, "failed-tests.json");
     need(report?.version === 1 && report.job === key && String(report.group) === String(group) && Array.isArray(report.files) && report.files.length > 0,
@@ -266,6 +268,7 @@ export async function prepareRetry(client, loadConfig) {
         && matchesAny(file, job.tests) && !matchesAny(file, job.ignore), `a reported file from ${key} group ${group} is not an eligible test in the merge`);
       (selected[key] ??= new Set()).add(file);
     }
+    flaked.push({ job: key, group, files: [...new Set(report.files)].sort(), tests: namedTests(report) });
     // The failed shard keeps its native check name, so it can be replaced by the retry attempt.
     (matrix[key] ??= { include: [] }).include.push({ job: key, group, groups, name, files: [...new Set(report.files)].sort() });
   }
@@ -275,7 +278,7 @@ export async function prepareRetry(client, loadConfig) {
   const jobs = Object.fromEntries(Object.keys(config.jobs).map((key) => [key, lists[key]
     ? { state: "run", reason: "reported failed files only", full: false, files: lists[key] }
     : { state: "skip", reason: "no reported failures", full: false, files: [] }]));
-  return { plan: { mode: "retry", reason, jobs, matrix }, receipt };
+  return { plan: { mode: "retry", reason, jobs, matrix, flaked }, receipt };
 }
 
 // Same base: the tested merge must still be the PR's test merge. Returns a newer snapshot if the base moved meanwhile.
