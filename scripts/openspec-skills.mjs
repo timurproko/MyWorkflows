@@ -10,10 +10,14 @@ const MARKER = "openspec-version";
 const GUIDANCE_REVISION = "delivery-guidance-v5";
 
 /** Normalize upstream-generated commands without maintaining a fork of the pinned skills. */
-export function pinnedSkillGuidance(text) {
+function pinnedCommands(text) {
   const commands = "validate|status|new|instructions|list|show|doctor|context|schemas|view|store|init|update|archive|lifecycle";
-  const normalized = text.replace(new RegExp(`(?<![\\w/-])(?<!delivery )(?:npx(?: --yes| -y)? )?openspec(?= (?:${commands})\\b)`, "g"), "delivery openspec")
+  return text.replace(new RegExp(`(?<![\\w/-])(?<!delivery )(?:npx(?: --yes| -y)? )?openspec(?= (?:${commands})\\b)`, "g"), "delivery openspec")
     .replaceAll("Bash(openspec:*)", "Bash(delivery:*)");
+}
+
+export function pinnedSkillGuidance(text) {
+  const normalized = pinnedCommands(text);
   const guidance = "## Shared delivery validation\n\nUse `delivery openspec` for every OpenSpec command, including status and validation. Never use the bare global command for validation: its version is not the shared workflow's pinned version. Translate bare command hints printed by upstream into the delivery wrapper. Exactly one active OpenSpec change is allowed per linked pull request. Historical edits under `openspec/changes/archive/` do not count; archive-only pull requests omit Automation. The bot's linked finalization archive preserves the association after moving the active change. Keep requirement introductions within 500 characters; move examples into scenarios. Strict validation also rejects growing overlong MODIFIED introductions. A new capability's \`## Purpose\` belongs in its delta spec, \`openspec/changes/<change>/specs/<capability>/spec.md\`: finalization copies it into the new main spec, and without it the archive writes a TBD placeholder that strict validation rejects. Re-finalization keeps a Purpose already written in that new main spec. For a linked delivery, create the change with `delivery openspec new change <name>` and keep its `.openspec.yaml`. Shared delivery requires proposal.md, design.md and tasks.md even when upstream calls design conditional; include required spec deltas unless the tool explicitly reports specs skipped. Publish this complete repository-local set together, never a partial plan followed by a metadata repair push. Stage the entire change directory, including dotfiles, then run `delivery check-body --body-file <path>` before committing/pushing (add `--final` before the last implementation outcome). The preflight accepts untracked authoring but rejects missing files, ignored artifacts and a partially staged plan. Never archive or invent metadata in CI.\n\n";
   const frontmatter = /^(---\r?\n[\s\S]*?\r?\n---\r?\n)/.exec(normalized);
   return frontmatter ? normalized.replace(frontmatter[0], `${frontmatter[0]}\n${guidance}`) : `${guidance}${normalized}`;
@@ -55,8 +59,13 @@ export async function ensureOpenspecSkills({ root, generate = generateWithOpensp
     for (const name of names) if (await stat(join(produced, name, "SKILL.md")).catch(() => null)) complete.push(name);
     if (complete.length === 0) throw new Error(`OpenSpec ${pinned} produced no skills`);
     for (const name of complete) {
-      const skill = join(produced, name, "SKILL.md");
-      await writeFile(skill, pinnedSkillGuidance(await readFile(skill, "utf8")));
+      // From OpenSpec 2.4.2 a skill also ships reference files the agent reads on demand; they carry commands too.
+      // The shared guidance goes once into the entry point, so a reference only has its commands pinned.
+      for (const file of (await readdir(join(produced, name), { recursive: true })).filter(file => file.endsWith(".md"))) {
+        const path = join(produced, name, file);
+        const text = await readFile(path, "utf8");
+        await writeFile(path, file === "SKILL.md" ? pinnedSkillGuidance(text) : pinnedCommands(text));
+      }
     }
     // Invariant: the previous skills stay in place until the new ones exist, so a failed generation loses nothing.
     const target = generatedSkillsRoot(root);
