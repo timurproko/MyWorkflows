@@ -340,6 +340,8 @@ it as `ci-footprints`. The planner uses the newest scheduled or dispatched run o
 map, even while other jobs are still running or if they failed. It passes over cancelled runs and runs without the
 artifact, so an upload that has not happened yet does not displace an older map. Every run
 uploads `failed-tests-<job>-<group>` (`failed-tests.json`: the failing test files, and in `tests` each failed test's name), which the next `fix` plan reads.
+The Node reporter uses each file's summary to assign failures to the test file that ran, not the shared fixture that
+registered a failing hook. If the file never reports a summary, the reporter keeps the failure's reported file.
 Other runners write `{ "version": 1, "job": "<id in ci.json>", "group": <matrix group number>, "files": [...] }`
 themselves, one per group, even when `files` is empty: the planner matches a report to a failed job by `job` and
 `group`, and a failed group with no matching report reruns its job's files from the previous plan. Every run also uploads `ci-plan` (the plan

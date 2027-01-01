@@ -18,11 +18,27 @@ export function failedTestsDocument(files, { cwd = process.cwd(), job = null, gr
 export default async function* failedReporter(source) {
   const failed = new Set();
   const tests = [];
-  for await (const event of source) {
-    if (event.type !== "test:fail" || !event.data.file) continue;
-    failed.add(event.data.file);
-    // A failed suite repeats the failure of its tests.
-    if (event.data.details?.type !== "suite") tests.push({ file: event.data.file, name: event.data.name });
+  const pending = [];
+  const flush = (file) => {
+    for (const data of pending) {
+      // A child can emit failures before dying, leaving a later file to emit the next summary.
+      const target = file && (!data.entryFile || data.entryFile === file) ? file : data.file;
+      if (!target) continue;
+      failed.add(target);
+      // A failed suite repeats the failure of its tests.
+      if (data.details?.type !== "suite") tests.push({ file: target, name: data.name });
+    }
+    pending.length = 0;
+  };
+  for await (const { type, data } of source) {
+    if (type === "test:summary") {
+      flush(data.file);
+    } else if (type === "test:fail") {
+      pending.push(data);
+      // The parent runner can report an abrupt child exit in place of its file summary.
+      if (!data.entryFile && data.details?.error?.exitCode !== undefined) flush();
+    }
   }
+  flush();
   yield failedTestsDocument([...failed], { tests, job: process.env.CI_JOB ?? null, group: process.env.CI_GROUP ?? null });
 }
