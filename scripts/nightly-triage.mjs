@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// Nightly triage: after a scheduled run on the default branch, a failure or a trend finding opens one draft PR
-// `fix/nightly-<date>` (label `nightly-failure`) holding an OpenSpec change scaffold with the summary, linked to it;
-// while that PR is open, later failures and findings become comments on it, and so does a green run of a workflow whose
-// failure it records. Never merges, marks ready or arms auto-merge. The summary names failing tests, 40 log lines, the
+// Nightly triage: after a scheduled run on the default branch, a failure or a trend finding opens a draft PR
+// `fix/nightly-<workflow id>-<date>` (label `nightly-failure`) holding an OpenSpec change scaffold with the summary;
+// while that PR is open, later failures, findings and green runs of its workflow become comments on it.
+// Never merges, marks ready or arms auto-merge. The summary names failing tests, 40 log lines, the
 // merges since the last green night, a bounded git bisect of the failing test files and the trend judge's finding. A
 // green try that the nightly gate (nightly-gate.mjs) held back ran none of the night's work and is passed over.
 //
@@ -41,12 +41,11 @@ export const TRIAGE_IMPLEMENTATION_ITEMS = Object.freeze([
 
 /**
  * What to do: 'open' (new draft PR), 'comment-failure', 'comment-green' or 'none'. A trend finding on a green run is
- * handled as a failure. A green run is noted only on an open PR that records a failure of the run's workflow
- * (`recorded`), because one caller may send several workflows' runs to the same PR.
+ * handled as a failure. `openPr` is a repair that already records this workflow.
  */
-export function planTriage({ conclusion, openPr, finding = false, recorded = false }) {
+export function planTriage({ conclusion, openPr, finding = false }) {
   if (conclusion !== "success" && conclusion !== "failure") return "none";
-  if (conclusion === "success" && !finding) return openPr && recorded ? "comment-green" : "none";
+  if (conclusion === "success" && !finding) return openPr ? "comment-green" : "none";
   return openPr ? "comment-failure" : "open";
 }
 
@@ -267,19 +266,25 @@ export function prBody({ change, date, workflow = "CI", conclusion = "failure", 
   ].join("\n");
 }
 
+function fetchScaffoldBase({ git, gitAuth, base }) {
+  gitAuth("fetch", "--quiet", "origin", `refs/heads/${base}`);
+  return git("rev-parse", "FETCH_HEAD");
+}
+
 /**
  * Commits the change scaffold `files` ({ relativePath: text }) on `branch` and pushes it. The branch starts from the
  * newest `base` on origin, never from the failing commit: GitHub refuses the delivery App's push of a new branch whose
  * workflow files differ from the default branch's, because the App has no `workflows` permission, and the failing
- * commit's differ once the default branch has taken a workflow edit after it. `base` is fetched here, not read from the
- * checkout, because the bisect before this can run for 40 minutes while merges land. `gitAuth` runs the fetch and push. `replace` pushes over a branch that exists already.
+ * commit's differ once the default branch has taken a workflow edit after it. Fetch the base just before the push,
+ * because merges can land during the bisect. `start` supplies that fetched commit when naming needed to inspect it.
+ * `gitAuth` runs the fetch and push. `replace` pushes over a branch that exists already.
  */
-export function pushScaffold({ repo, git, gitAuth = git, base, branch, files, author, message, replace = false }) {
+export function pushScaffold({ repo, git, gitAuth = git, base, branch, files, author, message, replace = false, start }) {
   const m = /^(.+?)\s*<([^>]+)>$/.exec(author);
   if (!m) throw new Error('author must be "Name <email>"');
-  gitAuth("fetch", "--quiet", "origin", `refs/heads/${base}`);
+  start ??= fetchScaffoldBase({ git, gitAuth, base });
   // --force: the bisect's setup and test commands can leave files that would otherwise block the switch.
-  git("checkout", "--quiet", "--force", "-B", branch, git("rev-parse", "FETCH_HEAD"));
+  git("checkout", "--quiet", "--force", "-B", branch, start);
   for (const [file, text] of Object.entries(files)) {
     fs.mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
     fs.writeFileSync(path.join(repo, file), text);
@@ -435,6 +440,40 @@ function issueComments(read, repoName, number) {
   return comments;
 }
 
+function openNightlyPull({ read, actions, repoName, workflowId }) {
+  for (let page = 1; ; page++) {
+    const issues = read(`repos/${repoName}/issues?state=open&labels=${NIGHTLY_LABEL}&per_page=100&page=${page}`);
+    for (const issue of issues) {
+      if (!issue.pull_request) continue;
+      const recorded = recordedWorkflows(issueComments(read, repoName, issue.number));
+      if (recorded.has(workflowId)) return issue;
+      if (recorded.size) continue;
+      // Older repairs, or a repair whose first comment failed to post, can still link the original run in the proposal.
+      const origin = issue.body?.match(/\]\((https:\/\/github\.com\/[^/]+\/[^/]+)\/actions\/runs\/(\d+)\)/);
+      if (origin?.[1] !== `https://github.com/${repoName}`) continue;
+      try {
+        if (actions(`repos/${repoName}/actions/runs/${origin[2]}`)?.workflow_id === workflowId) return issue;
+      } catch (error) {
+        if (!/\bHTTP 404\b/.test(error.message)) throw error;
+      }
+    }
+    if (issues.length < 100) return null;
+  }
+}
+
+function repairNames({ workflowId, date, git, gitAuth, start }) {
+  const stem = `nightly-${workflowId}-${date}`;
+  const changes = new Set(git("ls-tree", "-r", "-d", "--name-only", start, "--", "openspec/changes").split("\n")
+    .map((dir) => /^openspec\/changes\/(?:archive\/\d{4}-\d{2}-\d{2}-)?([^/]+)$/.exec(dir)?.[1]));
+  const refs = new Set(gitAuth("ls-remote", "--heads", "origin", `refs/heads/fix/${stem}*`).split("\n").map((line) => line.split("\t")[1]));
+  for (let attempt = 1; ; attempt++) {
+    const name = attempt === 1 ? stem : `${stem}-${attempt}`;
+    const change = `fix-${name}`;
+    const branch = `fix/${name}`;
+    if (!changes.has(change) && !refs.has(`refs/heads/${branch}`)) return { change, branch };
+  }
+}
+
 /**
  * Triages one completed run. `clients` are apiClients' three; `readJobLog(jobId)` returns a job's log,
  * `failedTests(runId)` the failing test files a run reported, `download(runId, pattern, folder)` fetches a run's
@@ -471,10 +510,8 @@ export async function triage({
     log(`trend: ${finding ? "finding" : "no finding"}`);
   }
 
-  const openPr = workflowApi(`repos/${repoName}/issues?state=open&labels=${NIGHTLY_LABEL}&per_page=10`).filter((i) => i.pull_request)[0] ?? null;
-  const recorded = Boolean(openPr && run.conclusion === "success" && !finding
-    && recordedWorkflows(issueComments(workflowApi, repoName, openPr.number)).has(run.workflow_id));
-  const plan = planTriage({ conclusion: run.conclusion, openPr, finding: Boolean(finding), recorded });
+  const openPr = openNightlyPull({ read: workflowApi, actions: actionsApi, repoName, workflowId: run.workflow_id });
+  const plan = planTriage({ conclusion: run.conclusion, openPr, finding: Boolean(finding) });
   log(`${at}: ${plan}`);
   if (plan === "none") return plan;
   if (plan === "comment-green") {
@@ -515,11 +552,11 @@ export async function triage({
   }
 
   const date = (run.created_at ?? new Date().toISOString()).slice(0, 10);
-  const change = `fix-nightly-${date}`;
-  const branch = `fix/nightly-${date}`;
   const base = run.head_branch;
+  const start = fetchScaffoldBase({ git, gitAuth, base });
+  const { change, branch } = repairNames({ workflowId: run.workflow_id, date, git, gitAuth, start });
   pushScaffold({
-    repo, git, gitAuth, base, branch, author, message: `docs(openspec): scaffold ${change}`,
+    repo, git, gitAuth, base, start, branch, author, message: `docs(openspec): scaffold ${change}`,
     files: scaffold({ change, date, ...facts, summary }),
   });
   const pr = api(`repos/${repoName}/pulls`, "POST", {

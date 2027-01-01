@@ -472,14 +472,14 @@ footprint map, the trend judge and the last green night pass over it too. Its ca
 ## Nightly triage
 
 Call `nightly-triage.yml` from a `workflow_run` workflow after the scheduled run (and by dispatch with a run id). A
-failure opens one draft pull request `fix/nightly-<date>` labelled `nightly-failure`, with failing test names, 40 log
+failure opens a draft pull request on `fix/nightly-<workflow id>-<UTC date>` labelled `nightly-failure`, with failing test names, 40 log
 lines per failed job, the merges since the last green night and a bisect of up to five failing test files within
 40 minutes. The bisect needs `bisect_command`, which must install what it needs and fail at the nightly head and pass at
 the last green night, or the file is reported as not reproduced; it runs without any token in its environment. The fix
 branch starts from the newest commit of the failing run's branch, fetched just before the push, not from the failing
 commit: GitHub refuses the delivery App's push of a new branch whose workflow files differ from the default branch's,
-and the App has no `workflows` permission. Later failures become comments, and so does a green run of a workflow whose
-failure the pull request records ([Several workflows, one caller](#several-workflows-one-caller)). It never merges.
+and the App has no `workflows` permission. Later failures and green runs become comments on the open repair for that
+workflow ([Several workflows, one caller](#several-workflows-one-caller)). It never merges.
 Before any of that, a run whose only failures are jobs GitHub never gave a hosted runner is rerun instead, at most twice
 by default; see [Runner recovery](#runner-recovery). A green try that the [nightly gate](#nightly-gate) held back is
 passed over before either: the recovery job reports it and the triage job is skipped. The trend folder and the last green
@@ -569,12 +569,15 @@ to the end of the command line.
 ### Several workflows, one caller
 
 A caller may list several workflows in `workflow_run.workflows`, such as a full regression and a scheduled publication.
-Their failures go to the same open pull request, still titled `fix(ci): nightly failure <date>` on branch
-`fix/nightly-<date>`, and each failure or finding comment names its workflow. Each such comment also carries a hidden
-line, `<!-- nightly-triage: workflow <workflow id>, run <run id> -->`, which records the workflow's failure. A green run
-is noted on the open pull request, with a comment that names its workflow, only when one of those lines records that
-workflow; a green publication run posts nothing on a pull request about a failed regression run. The workflow id stays
-the same when a workflow is renamed.
+Each workflow gets its own repair, with change `fix-nightly-<workflow id>-<UTC date>` and branch
+`fix/nightly-<workflow id>-<UTC date>`. If that change is active or archived on the base, or the branch already exists,
+triage appends `-2`, `-3`, and so on to both names until it finds a free pair.
+
+Each failure or finding comment names its workflow and carries a hidden line,
+`<!-- nightly-triage: workflow <workflow id>, run <run id> -->`. Triage uses that workflow ID, not the repair's name,
+to find an open pull request for a repeat failure, trend finding, or green run. That also finds older date-only
+repairs and survives a workflow rename. If the repair has no such comments, triage checks the original run linked in
+its proposal. A green publication run posts nothing on a pull request that only records a failed regression run.
 
 ### Flaky tests from the retry
 

@@ -26,8 +26,7 @@ describe("triage planning", () => {
   it("opens a draft for a failure, comments while one is open, and notes a green night where it records the workflow", () => {
     expect(planTriage({ conclusion: "failure", openPr: null })).toBe("open");
     expect(planTriage({ conclusion: "failure", openPr: { number: 3 } })).toBe("comment-failure");
-    expect(planTriage({ conclusion: "success", openPr: { number: 3 }, recorded: true })).toBe("comment-green");
-    expect(planTriage({ conclusion: "success", openPr: { number: 3 } })).toBe("none");
+    expect(planTriage({ conclusion: "success", openPr: { number: 3 } })).toBe("comment-green");
     expect(planTriage({ conclusion: "success", openPr: null })).toBe("none");
     expect(planTriage({ conclusion: "cancelled", openPr: null })).toBe("none");
   });
@@ -267,7 +266,7 @@ function a1GitHub({ runs, jobs, pr = null, comments = [], pulls = pr ? [{ issue:
 describe("same-day nightly repairs", () => {
   const date = "2027-01-01";
   const failure = (run: any, id: number) => ({
-    ...run, id, created_at: `${date}T00:00:00Z`, event: "schedule", status: "completed", conclusion: "failure",
+    ...run, id, html_url: url(id), created_at: `${date}T00:00:00Z`, event: "schedule", status: "completed", conclusion: "failure",
   });
   const regression = failure(a1.fullRegressionRuns[0], 53212256478);
   const publication = failure(a1.publicationRuns[0], 53212256479);
@@ -280,12 +279,13 @@ describe("same-day nightly repairs", () => {
   afterAll(() => rmSync(repo, { recursive: true, force: true }));
 
   async function repair(run: typeof regression, pulls: ReturnType<typeof issue>[] = [], tree = "", refs = "") {
-    const { client, writes } = a1GitHub({ runs: [run], jobs: { [run.id]: { jobs: [] } }, pulls });
+    const { client, writes } = a1GitHub({ runs: [run, regression, publication], jobs: { [run.id]: { jobs: [] } }, pulls });
+    const gitOutput: Record<string, string> = { "rev-parse": SHA, "ls-tree": tree, "ls-remote": refs };
     const plan = await triage({
       repoName: "timurproko/a1", runId: String(run.id), repo, author: "Delivery Bot <1+bot@users.noreply.github.com>",
       clients: { repository: client, workflow: client, actions: client }, readJobLog: async () => "",
       failedTests: () => [], download: () => {}, log: () => {},
-      git: (...g: string[]) => ({ "rev-parse": SHA, "ls-tree": tree, "ls-remote": refs })[g[0]] ?? "",
+      git: (...g: string[]) => gitOutput[g[0]] ?? "",
     });
     const pull = writes.find((w) => w.path === "repos/timurproko/a1/pulls")?.body;
     return { plan, pull, writes };
@@ -300,22 +300,33 @@ describe("same-day nightly repairs", () => {
       expect(pull.head).toBe(`fix/${name}`);
       expect(pull.body).toContain(`"change":"fix-${name}"`);
     }
-    const repeat = await repair({ ...regression, id: 53212256480 }, [issue(publication, 1051), issue(regression, 1047)]);
+    const repeat = await repair(failure(regression, 53212256480), [issue(publication, 1051), issue(regression, 1047)]);
     expect(repeat.plan).toBe("comment-failure");
     expect(repeat.writes.map((w) => w.path)).toEqual(["repos/timurproko/a1/issues/1047/comments"]);
+
+    const legacy = {
+      issue: { ...issue(regression, 1047).issue, body: `[\`${SHA.slice(0, 7)}\`](${regression.html_url})` },
+      comments: [],
+    };
+    const old = await repair(failure(regression, 53212256480), [issue(publication, 1051), legacy]);
+    expect(old.writes.map((w) => w.path)).toEqual(["repos/timurproko/a1/issues/1047/comments"]);
   });
 
   it("skips names already archived on the base, including a previous repair of this workflow and date", async () => {
     const name = `nightly-${publication.workflow_id}-${date}`;
     const tree = [
-      `openspec/changes/archive/${date}-fix-nightly-${date}/tasks.md`,
-      `openspec/changes/archive/${date}-fix-${name}/tasks.md`,
+      `openspec/changes/archive/${date}-fix-nightly-${date}`,
+      `openspec/changes/archive/${date}-fix-${name}`,
     ].join("\n");
     const { plan, pull } = await repair(publication, [], tree);
     expect(plan).toBe("open");
     expect(pull.head).toBe(`fix/${name}-2`);
     expect(pull.body).toContain(`"change":"fix-${name}-2"`);
     expect(existsSync(join(repo, `openspec/changes/fix-${name}-2/tasks.md`))).toBe(true);
+
+    const next = await repair(publication, [], tree, `${SHA}\trefs/heads/fix/${name}-2`);
+    expect(next.pull.head).toBe(`fix/${name}-3`);
+    expect(next.pull.body).toContain(`"change":"fix-${name}-3"`);
   });
 });
 
@@ -418,7 +429,8 @@ describe("trend judge and several workflows", () => {
     const { plan, writes } = await night({ runId: 52673523687, limit: 750 });
     expect(plan).toBe("open");
     const pull = writes.find((w) => w.path === "repos/timurproko/a1/pulls")!.body;
-    expect(pull).toMatchObject({ title: "fix(ci): nightly failure 2026-12-30", head: "fix/nightly-2026-12-30", base: "develop" });
+    const fullRegression = runs.find((r) => r.id === 52673523687);
+    expect(pull).toMatchObject({ title: "fix(ci): nightly failure 2026-12-30", head: `fix/nightly-${fullRegression.workflow_id}-2026-12-30`, base: "develop" });
     expect(pull.body).toContain("where its trend judge reported a finding;");
     const comment = writes.find((w) => w.path === "repos/timurproko/a1/issues/1031/comments")!.body.body;
     expect(comment).toContain([
