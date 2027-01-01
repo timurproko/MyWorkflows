@@ -90,6 +90,10 @@ export function normalizeConfig(raw) {
     // A misspelt value would silently put a long lane back on every pull request, so only a boolean is accepted.
     if (job.nightly_only !== undefined && typeof job.nightly_only !== "boolean") throw new Error(`jobs.${id}.nightly_only must be true or false`);
     if (job.always !== undefined && typeof job.always !== "boolean") throw new Error(`jobs.${id}.always must be true or false`);
+    // ci-record reads it from the test job's checkout and ends the tests there; checked here so a plan fails first.
+    if (job.test_minutes !== undefined && !(typeof job.test_minutes === "number" && job.test_minutes > 0)) {
+      throw new Error(`jobs.${id}.test_minutes must be a positive number`);
+    }
     if (normalized.jobs[id].light && normalized.jobs[id].tests) throw new Error(`jobs.${id} cannot be light and have tests`);
     if (normalized.jobs[id].light && normalized.jobs[id].nightlyOnly) throw new Error(`jobs.${id} cannot be light and nightly_only`);
     if (normalized.jobs[id].always && normalized.jobs[id].tests) throw new Error(`jobs.${id} cannot be always and have tests: an always job runs whole`);

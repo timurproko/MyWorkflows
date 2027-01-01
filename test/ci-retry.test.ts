@@ -168,6 +168,17 @@ describe("first-attempt evidence after GitHub stops serving artifacts", () => {
     expect(receipt.gateId).toBe(gateId);
   });
 
+  it("reruns a file a group's time budget left unstarted without listing it as flaky", async () => {
+    const state = fixture();
+    state.artifacts.set("failed-tests-control-panel-4/failed-tests.json", { version: 1, job: "control-panel", group: "4",
+      files: [animation, smoke], tests: [], stopped: { minutes: 26, running: [animation], not_run: [smoke] } });
+    state.responses.set(gateLog, gateLines(retryEvidenceLines(checkpoint(state))));
+    hideArtifacts(state);
+    const { plan } = await state.plan();
+    expect(plan.jobs["control-panel"].files).toEqual([animation, smoke, publish].sort());
+    expect(plan.flaked[0]).toEqual({ job: "control-panel", group: 4, files: [animation], tests: [] });
+  });
+
   it("recovers a report that disappeared between its listing and download", async () => {
     const state = fixture();
     const evidence = checkpoint(state);

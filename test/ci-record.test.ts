@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { mergeFootprints } from "../scripts/ci-record.mjs";
 
 const recorder = resolve("scripts/ci-record.mjs");
@@ -57,6 +57,29 @@ describe("ci-record", () => {
     const result = run(["run", "--runner", "node runner.mjs", "--failed", "runner.json", "--", "test/math.test.js", "test/text.test.js"]);
     expect(result.status).toBe(1);
     expect(JSON.parse(readFileSync(join(root, "runner.json"), "utf8")).files).toEqual(["test/text.test.js"]);
+  });
+
+  it("ends the tests at the job's test_minutes and records the files that failed, stalled or never started", async () => {
+    // Node runs the files in name order, one at a time here. The stalled file's own child must end too: on Windows nothing
+    // else ends it, and it could hold the job's output.
+    write("test/u-stall.test.js", 'import test from "node:test"; import { spawn } from "node:child_process"; import { writeFileSync } from "node:fs";\ntest("waits forever", () => { writeFileSync("stall.pid", String(spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" }).pid)); return new Promise(() => setInterval(() => {}, 1000)); });\n');
+    write("test/v-queued.test.js", 'import test from "node:test";\ntest("never starts", () => {});\n');
+    write(".delivery/ci.json", JSON.stringify({ jobs: { cp: { test_minutes: 0.1 } } }));
+    const started = Date.now();
+    const result = spawnSync(process.execPath, [recorder, "run", "--config", ".delivery/ci.json", "--job", "cp", "--failed", "stopped.json",
+      "--", "--test", "--test-concurrency=1", "test/text.test.js", "test/u-stall.test.js", "test/v-queued.test.js"],
+    { cwd: root, encoding: "utf8", timeout: 60_000, env: { ...process.env, CI_JOB: "cp", CI_GROUP: "2" } });
+    expect(result.status, result.stderr).toBe(1);
+    expect(Date.now() - started).toBeLessThan(30_000);
+    expect(result.stdout).toContain("::error title=Test time budget::The tests ran past their 0.1-minute budget");
+    expect(result.stdout).toContain("Still running: test/u-stall.test.js. Not started: 1.");
+    expect(JSON.parse(readFileSync(join(root, "stopped.json"), "utf8"))).toEqual({
+      version: 1, job: "cp", group: "2", files: ["test/text.test.js", "test/u-stall.test.js", "test/v-queued.test.js"],
+      tests: [{ file: "test/text.test.js", name: "shouts" }],
+      stopped: { minutes: 0.1, running: ["test/u-stall.test.js"], not_run: ["test/v-queued.test.js"] },
+    });
+    const pid = Number(readFileSync(join(root, "stall.pid"), "utf8"));
+    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 5_000 });
   });
 
   it("adds the modules a browser test's page was served", () => {

@@ -1,3 +1,5 @@
+import { notRunFiles } from "./ci-failed-reporter.mjs";
+
 const planModes = ["reached", "full", "fix"];
 const marker = "CI_RETRY_EVIDENCE_V1 ";
 const chunkSize = 2048;
@@ -67,7 +69,8 @@ export function captureRetryEvidence(client, plan, needs, ignore) {
       if (report?.version !== 1 || report.job !== match[1] || String(report.group) !== match[2]
         || !Array.isArray(report.files) || report.files.some((file) => typeof file !== "string") || !report.files.length) continue;
       const { version, job, group, files } = report;
-      reports.push([name, { version, job, group, files, tests: namedTests(report) }]);
+      const notRun = [...notRunFiles(report)];
+      reports.push([name, { version, job, group, files, tests: namedTests(report), ...(notRun.length ? { stopped: { not_run: notRun } } : {}) }]);
     }
     if (page * 100 >= total_count) break;
   }

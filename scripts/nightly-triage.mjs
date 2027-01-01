@@ -18,6 +18,7 @@ import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { notRunFiles } from "./ci-failed-reporter.mjs";
 import { heldBack, passedOver } from "./nightly-gate.mjs";
 import { isIgnoredJob, jobPatterns } from "./runner-recovery.mjs";
 
@@ -387,7 +388,12 @@ function failedTestFiles(repoName, runId, token) {
     for (const e of readdirSync(d, { withFileTypes: true })) {
       const p = path.join(d, e.name);
       if (e.isDirectory()) walk(p);
-      else if (e.name === "failed-tests.json") for (const f of JSON.parse(readFileSync(p, "utf8")).files ?? []) files.add(f);
+      else if (e.name === "failed-tests.json") {
+        // A file a group's time budget left unstarted failed nothing, so it is not bisected.
+        const report = JSON.parse(readFileSync(p, "utf8"));
+        const notRun = notRunFiles(report);
+        for (const f of report.files ?? []) if (!notRun.has(f)) files.add(f);
+      }
     }
   };
   walk(dir);
