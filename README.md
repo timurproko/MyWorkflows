@@ -36,7 +36,8 @@ the **Promote or finalize the delivery** check green with that notice in the job
 must repair stays red with one line saying what to do. Publish scaffold metadata, proposal, design, tasks and required
 deltas together: preflight and promotion now enforce the archive's complete-file contract, including `.openspec.yaml`.
 The required check follows finalization, pins one exact snapshot and retires a proven obsolete event without certifying
-its replacement. Current invalid ready heads remain blocked; see [docs/delivery-status.md](docs/delivery-status.md).
+its replacement. An edit that cannot change promotion or finalization, such as a new title, runs the required check
+alone. Current invalid ready heads remain blocked; see [docs/delivery-status.md](docs/delivery-status.md).
 
 Keep one concern per pull request. Run only tests for what changed, not the full local suite, then push and report.
 One fix round combines CI failures and blocking review findings. Reviewers mark every finding BLOCKING or FOLLOW-UP;
