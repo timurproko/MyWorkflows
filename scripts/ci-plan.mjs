@@ -12,7 +12,7 @@ import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { artifactDocuments, readError as reason } from "./ci-artifacts.mjs";
-import { importTargets, matchesAny, normalizeConfig, planCi, planSummary, unarchivedChanges } from "./ci-plan-core.mjs";
+import { importTargets, matchesAny, normalizeConfig, planCi, planSummary, retryJobs as retryable, unarchivedChanges } from "./ci-plan-core.mjs";
 import { prepareRetry, retryClient } from "./ci-retry.mjs";
 import { retryNeed } from "./ci-retry-merge.mjs";
 
@@ -221,8 +221,8 @@ async function main() {
   if (durationsAt) raw.durations = readDurations(durationsAt);
   const config = normalizeConfig(raw);
   let plan, receipt, reads;
-  if (process.env.GITHUB_EVENT_NAME === "pull_request" && Number(process.env.GITHUB_RUN_ATTEMPT) > 1
-    && Object.values(config.jobs).some((job) => job.retryStep)) {
+  const retryJobs = retryable(config);
+  if (process.env.GITHUB_EVENT_NAME === "pull_request" && Number(process.env.GITHUB_RUN_ATTEMPT) > 1 && retryJobs.length) {
     const client = retryClient(process.env);
     ({ plan, receipt } = await prepareRetry(client, (base) => retryConfig(client, configPath, base)) ?? {});
   }
@@ -238,7 +238,6 @@ async function main() {
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${summary}\n`);
   if (process.env.GITHUB_OUTPUT) {
     const states = Object.fromEntries(Object.entries(plan.jobs).map(([id, j]) => [id, j.state]));
-    const retryJobs = Object.entries(config.jobs).filter(([, job]) => job.tests && job.retryStep && !job.nightlyOnly).map(([id]) => id);
     appendFileSync(process.env.GITHUB_OUTPUT, [
       `mode=${plan.mode}`,
       `plan=${JSON.stringify({ mode: plan.mode, jobs: Object.fromEntries(Object.entries(states).map(([id, state]) => [id, { state }])),

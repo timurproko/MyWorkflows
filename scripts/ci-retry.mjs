@@ -193,13 +193,14 @@ function sourceGate({ total_count, jobs }) {
   return required[0];
 }
 
-// Returns null when a job that never got a hosted runner has no list of files a retry can safely rerun.
-function sourceJobs(config, original, jobs, required, unallocated) {
+// Returns the reason the rerun plans the pull request's first run again when no retry can safely rerun what failed: a job
+// that never got a hosted runner has no list of files to rerun, or a whole job without `retry_whole` failed.
+function sourceJobs(config, original, jobs, required, unallocated, runId) {
   need(original?.version === 1 && ["reached", "full", "fix"].includes(original.mode) && original.jobs
     && Object.keys(original.jobs).length === Object.keys(config.jobs).length, "the source has no compatible completed PR plan");
   const failures = [];
   const assigned = new Set([required]);
-  let unsafe = false;
+  let unsafe = null;
   for (const [key, job] of Object.entries(config.jobs)) {
     const prior = original.jobs[key];
     const group = (name) => / (\d+)\/(\d+)$/.exec(name);
@@ -219,23 +220,33 @@ function sourceJobs(config, original, jobs, required, unallocated) {
       : count === 1, `source groups for ${job.name} are incomplete`);
     for (const [i, entry] of mine.entries()) {
       if (entry.conclusion === "success") continue;
+      // A whole job names no failed tests, so it reruns whole, however it ended. Only a job whose checkout follows the
+      // retry's test merge can: that is what `retry_whole` declares.
+      if (!job.tests && job.retryWhole) {
+        failures.push({ key, job, whole: true, name: entry.name });
+        continue;
+      }
       if (unallocated.has(entry)) {
         // It ran nothing, so it is rerun whole. Only a single group's planned files are known: the plan lists a job's
         // files, not how they were split into groups.
         if (job.tests && !job.nightlyOnly && job.retryStep && count === 1 && prior.files?.length) {
           failures.push({ key, job, group: 1, groups: 1, name: entry.name, prior, files: prior.files });
-        } else unsafe = true;
+        } else unsafe ??= `a job of run ${runId} never got a hosted runner and its own test files are not known`;
+        continue;
+      }
+      if (!job.tests) {
+        unsafe ??= `${entry.name} of run ${runId} failed, and a retry reruns a whole job only with retry_whole`;
         continue;
       }
       const failedSteps = entry.steps?.filter((step) => !["success", "skipped"].includes(step.conclusion));
-      need(entry.conclusion === "failure" && job.tests && !job.nightlyOnly && job.retryStep
+      need(entry.conclusion === "failure" && !job.nightlyOnly && job.retryStep
         && failedSteps?.length === 1 && failedSteps[0].name === job.retryStep && failedSteps[0].conclusion === "failure",
       `${entry.name} did not fail solely in a configured test step`);
       failures.push({ key, job, group: groups[i][0], groups: count, name: entry.name, prior });
     }
   }
   need(jobs.every((job) => assigned.has(job) || ["success", "skipped"].includes(job.conclusion)), "an unrelated source job did not pass");
-  if (unsafe) return null;
+  if (unsafe) return unsafe;
   need(failures.length > 0, "no eligible failed test groups were found");
   return failures;
 }
@@ -259,8 +270,8 @@ async function unallocatedJobs(client, runId, jobs) {
   return new Set(unallocated);
 }
 
-// Returns null when the first attempt was cancelled, kept no plan, or had a job that never got a hosted runner and has no
-// list of files a retry can safely rerun: the caller then plans the pull request's first run again.
+// Returns null when the first attempt was cancelled, kept no plan, or failed in a job no retry can safely rerun (see
+// sourceJobs): the caller then plans the pull request's first run again.
 export async function prepareRetry(client, loadConfig) {
   const observed = await snapshot(client);
   if (observed.cancelled) {
@@ -293,12 +304,13 @@ export async function prepareRetry(client, loadConfig) {
     console.log(`CI plan: the first attempt of run ${observed.runId} kept no plan in its artifacts or its ${gate} log, so attempt ${observed.attempt} plans the pull request's first run again`);
     return null;
   }
-  const failures = sourceJobs(config, original, source.jobs, required, await unallocatedJobs(client, observed.runId, source.jobs));
-  if (!failures) {
-    console.log(`CI plan: a job of run ${observed.runId} never got a hosted runner and its own test files are not known, so attempt ${observed.attempt} plans the pull request's first run again`);
+  const failures = sourceJobs(config, original, source.jobs, required, await unallocatedJobs(client, observed.runId, source.jobs), observed.runId);
+  if (typeof failures === "string") {
+    console.log(`CI plan: ${failures}, so attempt ${observed.attempt} plans the pull request's first run again`);
     return null;
   }
-  need(failures.length <= config.maxTestJobs.pull_request, "the original failed groups exceed the current PR retry job budget");
+  const whole = new Set(failures.filter((failure) => failure.whole).map(({ key }) => key));
+  need(failures.length - whole.size <= config.maxTestJobs.pull_request, "the original failed groups exceed the current PR retry job budget");
   const { target, files } = resolveMerge(client, observed, true);
   const { artifactBefore, ...tested } = target;
   const receipt = { ...tested, gateId };
@@ -308,7 +320,7 @@ export async function prepareRetry(client, loadConfig) {
   // What the first attempt failed: if the retry passes, these tests passed only on retry.
   const flaked = [];
   const rerun = new Set();
-  for (const { key, job, group, groups, name, prior, files: planned } of failures) {
+  for (const { key, job, group, groups, name, prior, files: planned } of failures.filter((failure) => !failure.whole)) {
     let listed = planned;
     if (planned) rerun.add(key);
     else {
@@ -329,12 +341,14 @@ export async function prepareRetry(client, loadConfig) {
     (matrix[key] ??= { include: [] }).include.push({ job: key, group, groups, name, files: [...new Set(listed)].sort() });
   }
   const origin = target.staleBase ? `locally verified merge (GitHub still names base ${target.staleBase})` : "GitHub test merge";
-  const reason = `failed files from run ${target.runId}; PR #${target.number} head ${target.head}, base ${target.base}, ${origin} ${target.merge}`;
+  const what = [Object.keys(selected).length && "failed files", whole.size && "failed whole jobs"].filter(Boolean).join(" and ");
+  const reason = `${what} from run ${target.runId}; PR #${target.number} head ${target.head}, base ${target.base}, ${origin} ${target.merge}`;
   const lists = Object.fromEntries(Object.entries(selected).map(([key, files]) => [key, [...files].sort()]));
   const jobs = Object.fromEntries(Object.keys(config.jobs).map((key) => [key, lists[key]
     ? { state: "run", reason: rerun.has(key) ? "planned files of a group that never got a hosted runner" : "reported failed files only",
       full: false, files: lists[key] }
-    : { state: "skip", reason: "no reported failures", full: false, files: [] }]));
+    : whole.has(key) ? { state: "run", reason: "a whole job that failed: reruns whole", full: false, files: [] }
+      : { state: "skip", reason: "no reported failures", full: false, files: [] }]));
   return { plan: { mode: "retry", reason, jobs, matrix, flaked }, receipt };
 }
 
