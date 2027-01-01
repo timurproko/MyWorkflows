@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
+import { normalizeConfig, retryJobs } from "../scripts/ci-plan-core.mjs";
 import { finishRequired } from "../scripts/ci-required.mjs";
 import { checkoutRetry } from "../scripts/ci-retry-checkout.mjs";
 import { withRetryMerge } from "../scripts/ci-retry-merge.mjs";
@@ -636,6 +637,73 @@ describe("native rerun of a first attempt that kept no evidence", () => {
   });
 });
 
+// Source: xrbuild pull request runs whose first attempt failed in a control-panel group and in Embedded public
+// boundaries, a whole job with no list of failed tests. Re-run all jobs refused with "Embedded public boundaries did not
+// fail solely in a configured test step", so CI ran again only on a new commit.
+const wholeRetry = { ...raw, jobs: { ...raw.jobs, node: { ...raw.jobs.node, retry_whole: true } } };
+
+function wholeJobAlsoFailed(state: ReturnType<typeof fixture>, config: typeof raw = wholeRetry, groupsFailed = true) {
+  if (!groupsFailed) {
+    for (const job of state.jobs.filter(({ name }) => /^Control-panel tests [45]\/8$/.test(name))) job.conclusion = job.steps![1].conclusion = "success";
+    for (const name of ["failed-tests-control-panel-4", "failed-tests-control-panel-5"]) state.reports.delete(name);
+  }
+  state.jobs[1].conclusion = "failure";
+  state.responses.set(`actions/runs/${runId}/artifacts?per_page=100&page=1`, { total_count: state.reports.size, artifacts: [...state.reports.values()] });
+  // What the first attempt's CI required kept in its log, with the retry jobs ci-plan names for this configuration.
+  const evidence = captureRetryEvidence({ ...state.client, env: { ...state.env, GITHUB_RUN_ATTEMPT: "1" } },
+    JSON.stringify({ mode: "reached", jobs: { "control-panel": { state: "run" }, node: { state: "run" }, native: { state: "skip" } },
+      retryJobs: retryJobs(normalizeConfig(config)) }),
+    JSON.stringify({ ...passed, "control-panel": { result: groupsFailed ? "failure" : "success" }, node: { result: "failure" } }), ["plan"]);
+  hideArtifacts(state);
+  state.responses.set(gateLog, gateLines(evidence ? retryEvidenceLines(evidence) : ["CI required failed:"]));
+  return () => prepareRetry(state.client, (at: string) => at === base ? config : null);
+}
+
+describe("native rerun after a failed-files group and a whole job both failed", () => {
+  it("reruns the whole job beside the failed files, and CI required passes only once both pass", async () => {
+    const state = fixture();
+    const retry = (await wholeJobAlsoFailed(state)())!;
+    expect(retry.plan.matrix).toEqual({ "control-panel": { include: [
+      { job: "control-panel", group: 4, groups: 8, name: "Control-panel tests 4/8", files: [animation] },
+      { job: "control-panel", group: 5, groups: 8, name: "Control-panel tests 5/8", files: [publish] },
+    ] } });
+    expect(retry.plan.jobs.node).toEqual({ state: "run", reason: "a whole job that failed: reruns whole", full: false, files: [] });
+    expect(retry.plan.flaked.map(({ job, group }: { job: string; group: number }) => `${job} ${group}`)).toEqual(["control-panel 4", "control-panel 5"]);
+    expect(finishRequired({ ...retry, needs: passed }, state.client).problems).toEqual(["node: planned to run, result skipped"]);
+    expect(finishRequired({ ...retry, needs: { ...passed, node: { result: "failure" } } }, state.client).ok).toBe(false);
+    expect(finishRequired({ ...retry, needs: { ...passed, node: { result: "success" } } }, state.client)).toEqual({ ok: true, problems: [],
+      retry: `PR #627: failed files and the whole job Node tests from the first attempt of run ${runId} passed on merge ${merge} (base ${base}, unchanged head ${head}).`,
+    });
+  });
+
+  it("reruns only the whole job when it failed alone, from the plan its CI required log kept", async () => {
+    const state = fixture();
+    const retry = (await wholeJobAlsoFailed(state, wholeRetry, false)())!;
+    expect(retry.plan.matrix).toEqual({});
+    expect(retry.plan.jobs).toMatchObject({ "control-panel": { state: "skip" }, node: { state: "run" }, native: { state: "skip" } });
+    expect(finishRequired({ ...retry, needs: { ...passed, "control-panel": { result: "skipped" }, node: { result: "success" } } }, state.client).retry)
+      .toBe(`PR #627: the whole job Node tests from the first attempt of run ${runId} passed on merge ${merge} (base ${base}, unchanged head ${head}).`);
+  });
+
+  it("plans the pull request's first run again when the whole job has no retry_whole", async () => {
+    const state = fixture();
+    const plan = wholeJobAlsoFailed(state, raw);
+    const output = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      expect(await plan()).toBeNull();
+      expect(output.mock.calls.at(-1)).toEqual([`CI plan: Node tests of run ${runId} failed, and a retry reruns a whole job only with retry_whole, so attempt 2 plans the pull request's first run again`]);
+    } finally { output.mockRestore(); }
+  });
+
+  it("accepts retry_whole only as true or false on a whole job that pull requests run", () => {
+    const jobs = (job: object) => ({ ...raw, jobs: { ...raw.jobs, extra: job } });
+    expect(retryJobs(normalizeConfig(wholeRetry))).toEqual(["control-panel", "node"]);
+    expect(() => normalizeConfig(jobs({ name: "Extra", retry_whole: "true" }))).toThrow("jobs.extra.retry_whole must be true or false");
+    expect(() => normalizeConfig(jobs({ name: "Extra", tests: ["x/*.test.ts"], retry_whole: true }))).toThrow("jobs.extra.retry_whole must be true or false");
+    expect(() => normalizeConfig(jobs({ name: "Extra", nightly_only: true, retry_whole: true }))).toThrow("jobs.extra.retry_whole must be true or false");
+  });
+});
+
 // Source: an adopting repository calls the nightly gate on every event, so each attempt of its pull request runs has a
 // green "Nightly gate / Nightly gate" job that Plan waits on.
 describe("native recovery after an attempt whose nightly gate passed before Plan stopped", () => {
@@ -705,14 +773,13 @@ describe("retry on the current PR test merge", () => {
     await expect(state.plan()).rejects.toThrow("missing or invalid report for control-panel group 4");
   });
 
-  it("does not substitute a test retry for a setup failure or an unrelated failed check", async () => {
+  it("does not substitute a test retry for a setup failure, also beside a failed whole job", async () => {
     const state = fixture();
     const steps = state.jobs.find(({ name }) => name === "Control-panel tests 4/8")!.steps!;
     steps[0].conclusion = "failure";
     await expect(state.plan()).rejects.toThrow("did not fail solely in a configured test step");
-    steps[0].conclusion = "success";
     state.jobs[1].conclusion = "failure";
-    await expect(state.plan()).rejects.toThrow("Node tests did not fail solely in a configured test step");
+    await expect(state.plan()).rejects.toThrow("Control-panel tests 4/8 did not fail solely in a configured test step");
   });
 
   it("lets the native gate pass with read-only credentials only after the planned jobs succeed", async () => {

@@ -79,9 +79,13 @@ export function normalizeConfig(raw) {
       always: job.always === true,
       nightlyOnly: job.nightly_only === true,
       retryStep: job.retry_step,
+      retryWhole: job.retry_whole === true,
     };
     if (job.retry_step !== undefined && (typeof job.retry_step !== "string" || !job.retry_step.trim() || !normalized.jobs[id].tests?.length || normalized.jobs[id].nightlyOnly)) {
       throw new Error(`jobs.${id}.retry_step must name the ci-record step of a PR test matrix job`);
+    }
+    if (job.retry_whole !== undefined && (typeof job.retry_whole !== "boolean" || normalized.jobs[id].tests || normalized.jobs[id].nightlyOnly)) {
+      throw new Error(`jobs.${id}.retry_whole must be true or false on a whole job that pull requests run`);
     }
     // A misspelt value would silently put a long lane back on every pull request, so only a boolean is accepted.
     if (job.nightly_only !== undefined && typeof job.nightly_only !== "boolean") throw new Error(`jobs.${id}.nightly_only must be true or false`);
@@ -107,6 +111,14 @@ export function normalizeConfig(raw) {
   if (!Number.isInteger(shared) || shared < 0) throw new Error("first_run.shared must be a non-negative integer");
   normalized.firstRun = { maxJobs, maxMinutes, shared };
   return normalized;
+}
+
+/**
+ * The jobs a failed-file retry can rerun: test jobs with `retry_step` and whole jobs with `retry_whole`. A first attempt
+ * in which one of them failed keeps its plan as retry evidence.
+ */
+export function retryJobs(config) {
+  return Object.entries(config.jobs).filter(([, job]) => !job.nightlyOnly && (job.tests ? job.retryStep : job.retryWhole)).map(([id]) => id);
 }
 
 /** Change folders under `dir` that the pull request's own diff adds or edits and that still exist at head. */

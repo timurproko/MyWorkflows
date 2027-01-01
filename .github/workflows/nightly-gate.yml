@@ -1,8 +1,9 @@
 name: Nightly gate
 
 # Reusable. GitHub may start a scheduled run hours after its cron time, so a workflow asks for several tries through the
-# evening and night (schedule entries with a timezone) and calls this first on a schedule event. A night begins at `at`
-# in `timezone`; the first try created in it claims the night, its "Claim the night's run" step succeeds and `run` is
+# evening and night (schedule entries with a timezone) and calls this first on every event: outside a schedule it answers
+# run true, and a skipped gate would make GitHub skip every job after the caller's first. A night begins at `at` in
+# `timezone`; the first try created in it claims the night, its "Claim the night's run" step succeeds and `run` is
 # true, so the caller's jobs run in that same scheduled run. Every other try of that night ends green within seconds with
 # `run` false. A try created after the night's window still claims a night no try has claimed. With `after`, a try also
 # waits until that workflow's run of the night has completed. Nightly triage passes over a try that was held back.

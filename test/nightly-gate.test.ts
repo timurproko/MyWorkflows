@@ -204,4 +204,21 @@ describe("the gate workflow", () => {
     const call = Object.values(caller.jobs).find((j: any) => /\/nightly-gate\.yml@/.test(j.uses)) as { permissions: object };
     expect(call.permissions).toEqual(gate.permissions);
   });
+
+  // Source: xrbuild CI run 53114606759 called the gate only on schedule events, as this guide once showed. On its pull
+  // request the gate was skipped, Plan ran and succeeded, yet GitHub skipped every job that needed Plan, since a skipped
+  // job anywhere before it fails a job's implicit success(), and CI required failed.
+  it("is documented with a caller that calls it on every event, where it runs all but a held-back try", async () => {
+    const docs = readFileSync("docs/ci-planner.md", "utf8").replace(/\r\n/g, "\n");
+    const section = docs.slice(docs.indexOf("\n## Nightly gate\n"));
+    const caller = parse(/```yaml\n([\s\S]*?)```/.exec(section)![1]);
+    const [id, call] = Object.entries(caller.jobs).find(([, j]: [string, any]) => /\/nightly-gate\.yml@/.test(j.uses)) as [string, { if?: string }];
+    expect(call.if).toBeUndefined();
+    expect(caller.jobs.plan.needs).toBe(id);
+    expect(caller.jobs.plan.if).not.toMatch(/result == 'skipped'/);
+    const unread = { read: () => { throw new Error("a run that is not a try reads nothing"); } };
+    for (const event of ["pull_request", "push", "workflow_dispatch"]) {
+      expect((await decide({ github: unread, runId: 1, attempt: 1, event, options: warsaw })).run).toBe(true);
+    }
+  });
 });

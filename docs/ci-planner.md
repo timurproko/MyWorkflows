@@ -106,7 +106,7 @@ The `always` job on the merge's push catches the last kind when one of its quick
 | Event | Mode | What runs |
 | --- | --- | --- |
 | schedule, manual dispatch | `full` | every job, every test |
-| native rerun of an eligible failed pull-request workflow | `retry` | only the reported failed test files, and the planned files of a single-group test job GitHub never gave a hosted runner, from the unchanged PR head merged with the current default branch; a rerun whose first attempt was cancelled is planned like that first attempt (see [the retry](#retry-failed-files-against-the-current-default-branch)) |
+| native rerun of an eligible failed pull-request workflow | `retry` | only the reported failed test files, the planned files of a single-group test job GitHub never gave a hosted runner, and each failed whole job with `retry_whole`, whole, from the unchanged PR head merged with the current default branch; a rerun whose first attempt was cancelled is planned like that first attempt (see [the retry](#retry-failed-files-against-the-current-default-branch)) |
 | draft pull request | `light` | `light` jobs only |
 | ready head with an unarchived OpenSpec change | `hold` | nothing: finalization pushes a new head that gets the real run |
 | pull request with a commit, since its last completed run, that merged the default branch and had a conflict to resolve | `full` | every job except `nightly_only` ones, every test, once: the next push is planned from that run again |
@@ -237,33 +237,42 @@ native failed `CI required` job, a complete plan and job list, and usable report
 In `.delivery/ci.json`, set `retry_step` to the **name of the step that calls `ci-record`** in each eligible matrix job
 (for example, `"retry_step": "Run the group's control-panel test files"`). The retry validates that configuration
 from the exact live default tip. It keeps each failed group's native job name but runs only its verified failed
-files. A failed setup step, a cancelled job, a non-test failure, a missing or empty report, or a reported file that
-is no longer an eligible test in the merge refuses the retry. There is no fallback to whole shards, smoke, reach
-or nightly tests.
+files. In a test job, a failed setup step, a cancelled job, a failure outside the `retry_step` step, a missing or empty
+report, or a reported file that is no longer an eligible test in the merge refuses the retry. There is no fallback to
+whole shards, smoke, reach or nightly tests.
 
-A job GitHub never gave a hosted runner is the one cancelled job a retry accepts. The planner reads it as
+A whole job (one without `tests`) names no failed tests, so a retry can only run it again whole. Set
+`"retry_whole": true` on each whole job that uses the checkout steps below. When such a job did not succeed in the
+first attempt, however it ended, the retry runs it again whole beside the reported failed files of the test groups,
+keeping its native job name, and `CI required` passes when they all pass. A first attempt in which only such jobs
+failed keeps its plan as evidence as well, so its retry runs only those jobs. A whole job without `retry_whole` may not
+follow the retry's test merge, so when one failed, **Re-run all jobs** plans the pull request's normal first run again,
+as for a cancelled first attempt. `retry_whole` is `true` or `false`, on a whole job that is not `nightly_only`.
+
+In a test job, a group GitHub never gave a hosted runner is the one cancelled job a retry accepts. The planner reads it as
 [runner recovery](#runner-recovery) does: cancelled with an explicit empty steps list and only GitHub's allocation
 annotation at failure level. Such a job ran nothing, so it is never read as a list of failed tests. When it is the
 only group of an eligible test job, the retry runs it again with that job's files from the original plan, beside the
-reported failed files of the other groups, and `CI required` passes when they pass. The plan lists a job's files but
-not how they were split into groups, so for a group of a job split into several groups, or a job that is not an
-eligible test job, no safe list exists: **Re-run all jobs** then plans the pull request's normal first run again, as
-for a cancelled first attempt. Every other cancelled job still refuses the retry.
+reported failed files of the other groups, and `CI required` passes when they pass; a whole job with `retry_whole` runs
+again whole. The plan lists a job's files but not how they were split into groups, so for a group of a job split into
+several groups, or a job that is neither an eligible test job nor a whole job with `retry_whole`, no safe list exists:
+**Re-run all jobs** then plans the pull request's normal first run again, as for a cancelled first attempt. Every other
+cancelled group of a test job still refuses the retry.
 
 GitHub's list proves this is still the latest run; direct reads identify the active native attempt
 and its failed first attempt. Only artifacts from before **attempt two** began are eligible as first-attempt evidence,
 even when recovering on a later attempt.
 
 On an eligible PR's failed first attempt, `ci-required` also copies the plan and available failed-file reports
-from that run's artifacts to its native job log before returning failure, when a planned test job failed or was
-cancelled. If GitHub no longer serves an artifact on the retry, the planner reads that exact first-attempt job's log, after verifying the GitHub Actions check and
+from that run's artifacts to its native job log before returning failure, when a planned job a retry can run again (a
+test job with `retry_step` or a whole job with `retry_whole`) failed or was cancelled. If GitHub no longer serves an artifact on the retry, the planner reads that exact first-attempt job's log, after verifying the GitHub Actions check and
 job IDs for the run, suite and head. Terminal escapes elsewhere in that log do not stop the download. The planner
 neither prints the log nor strips escapes to make evidence records parse. A conflicting artifact is not treated as
 missing. Recovered plans and reports must pass the same checks as artifacts. Incomplete or conflicting evidence in
 either place still blocks the retry.
 
 GitHub removes a first attempt's artifacts once **Re-run all jobs** starts, and `ci-required` copies nothing when no
-planned failed-files test job failed, such as when only a whole job failed. A first attempt that kept no plan in its
+planned job a retry can run again failed, such as when only a whole job without `retry_whole` failed. A first attempt that kept no plan in its
 artifacts and no evidence record in its `CI required` log has nothing to retry: **Re-run all jobs** then plans the
 pull request's normal first run again, as for a cancelled first attempt, on that attempt and every later one.
 The aggregate job must not run pull-request code or print pull-request test output; it is the evidence publisher.
@@ -277,7 +286,8 @@ outputs:
   retry: ${{ steps.p.outputs.retry }}
 ```
 
-In every eligible test job, use these checkout steps before setup or tests. Keep any ordinary fetch-depth settings.
+In every eligible test job and every whole job with `retry_whole`, use these checkout steps before setup or tests. Keep
+any ordinary fetch-depth settings.
 The local checkout path needs Git with `merge-tree --write-tree` and `contents: read` in the planner, test and aggregate jobs.
 
 ```yaml
@@ -380,8 +390,12 @@ a night run the work:
   than the regression's.
 
 Give the tries as schedule entries with a `timezone`: hourly from the evening before to just after `at`, so the last
-one is still on time on a night GitHub starts runs without delay. Call the gate only on a schedule event, and let
-everything else wait on it:
+one is still on time on a night GitHub starts runs without delay. Call the gate on every event, and let everything else
+wait on it. On any event other than a schedule the gate answers `run` true without reading a run, so pull requests,
+pushes and manual dispatches plan as before. Do not skip the gate outside schedule events: GitHub skips a job when any
+job before it in its chain of `needs` was skipped, unless the job's own `if` uses a status function such as `always()`
+or `!cancelled()`. `plan` would still run, but every job that needs it would be skipped, and `CI required` would fail
+every pull request.
 
 ```yaml
 on:
@@ -393,14 +407,14 @@ on:
 jobs:
   gate:
     name: Nightly gate
-    if: github.event_name == 'schedule'
+    # Every event: outside a schedule the gate answers run true. A skipped gate would skip every job after plan.
     permissions: { actions: read, contents: read }
     uses: timurproko/MyWorkflows/.github/workflows/nightly-gate.yml@main
     with: { at: "02:00", timezone: Europe/Warsaw, tools_ref: main }
   plan:
     needs: gate
-    # Runs when the gate was skipped (not a schedule event) or claimed the night.
-    if: ${{ !cancelled() && (needs.gate.result == 'skipped' || needs.gate.outputs.run == 'true') }}
+    # Runs on every event except a scheduled try the gate held back.
+    if: ${{ needs.gate.outputs.run == 'true' }}
     # ... the plan job of "Wiring a workflow"
   required:
     name: CI required
@@ -421,7 +435,8 @@ again. Give scheduled runs a group of their own, such as one named after `github
 without cancelling; GitHub then keeps one waiting run per group and cancels an older waiting try when a newer one
 arrives, which is harmless because a try whose gate never ran claimed nothing. A gate that cannot decide fails, so its
 scheduled run fails and the next try decides again. On a private repository each try that ends at the gate uses about a minute of the
-account's Actions minutes, and so does its triage. Nightly triage passes over a green try the gate held back; the
+account's Actions minutes, and so does its triage; the gate job of every other run, which only answers `run` true,
+uses about a minute too. Nightly triage passes over a green try the gate held back; the
 footprint map, the trend judge and the last green night pass over it too. Its caller's concurrency group needs
 `queue: max`, so the triage of the night's run waits behind the tries' triages instead of being cancelled.
 
