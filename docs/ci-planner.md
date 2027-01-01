@@ -408,8 +408,12 @@ workflow without the planner puts the same `needs` and `if` on its first job. Th
 which reading the runs and their jobs needs, and `contents: read` for its tooling; a caller that grants less fails at
 startup. GitHub checks those grants before it reads the gate's `if`, so when the workflow with the tries is itself called
 by other workflows, as a publication may be, each job that calls it grants them too, or keep the tries in a small
-workflow of their own that calls it. A gate that cannot decide fails, so its scheduled run fails and the next try
-decides again. On a private repository each try that ends at the gate uses about a minute of the
+workflow of their own that calls it. A workflow-level `concurrency` group that all tries share must keep
+`cancel-in-progress: false`: otherwise a held-back try cancels the run doing the night's work, and no later try runs it
+again. Give scheduled runs a group of their own, such as one named after `github.run_id`, or keep the shared group
+without cancelling; GitHub then keeps one waiting run per group and cancels an older waiting try when a newer one
+arrives, which is harmless because a try whose gate never ran claimed nothing. A gate that cannot decide fails, so its
+scheduled run fails and the next try decides again. On a private repository each try that ends at the gate uses about a minute of the
 account's Actions minutes, and so does its triage. Nightly triage passes over a green try the gate held back; the
 footprint map, the trend judge and the last green night pass over it too.
 
