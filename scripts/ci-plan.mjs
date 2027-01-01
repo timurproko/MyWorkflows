@@ -31,10 +31,13 @@ function attempt(what, fallback, fn) {
 const FULL_RUN_EVENTS = ["schedule", "workflow_dispatch"];
 
 // The footprints job uploads the merged map as its last step. Other jobs can still be running, so the artifact,
-// not the run's completion, determines when the map is ready. Merge the separate event listings by age.
+// not the run's completion, determines when the map is ready. Merge the separate event listings by age. A repository
+// with the nightly gate has about nine scheduled tries a night and only the one that ran the night's work has a map,
+// so the listing reaches back about three nights.
+const FULL_RUNS_READ = 30;
 function fullRunFootprints(gh, repo, workflow, branch) {
   const runs = attempt("listing the scheduled and dispatched runs", [], () => FULL_RUN_EVENTS
-    .flatMap((event) => api(gh, `repos/${repo}/actions/workflows/${workflow}/runs?event=${event}&branch=${branch}&per_page=10`).workflow_runs)
+    .flatMap((event) => api(gh, `repos/${repo}/actions/workflows/${workflow}/runs?event=${event}&branch=${branch}&per_page=${FULL_RUNS_READ}`).workflow_runs)
     .filter((r) => r.conclusion !== "cancelled")
     .sort((a, b) => b.created_at.localeCompare(a.created_at)));
   for (const run of runs) {

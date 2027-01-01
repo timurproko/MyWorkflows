@@ -132,7 +132,9 @@ describe("gather", () => {
       const event = query.get("event");
       if (query.get("branch") === "main" && (event === "schedule" || event === "workflow_dispatch")) {
         const status = query.get("status");
-        return JSON.stringify({ workflow_runs: runs[event].filter((r) => !status || r.status === status) });
+        // GitHub lists the newest runs first and at most per_page of them (30 without it).
+        const newest = runs[event].filter((r) => !status || r.status === status).sort((a, b) => b.created_at.localeCompare(a.created_at));
+        return JSON.stringify({ workflow_runs: newest.slice(0, Number(query.get("per_page") ?? 30)) });
       }
       throw new Error(`unexpected ${path}`);
     };
@@ -167,6 +169,19 @@ describe("gather", () => {
       const olderDispatch: Run = { id: 52, status: "completed", conclusion: "success", created_at: "2026-12-23T12:00:00Z", map: true };
       expect(mapRun({ schedule: [nightly], workflow_dispatch: [dispatch, olderDispatch] }).reads.footprintRun).toBe(55);
       expect(mapRun({ schedule: [nightly], workflow_dispatch: [{ ...dispatch, map: true }, olderDispatch] }).reads.footprintRun).toBe(65);
+    });
+
+    // Task brief: footprint maps keep working when the nightly gate holds back all but one of a night's nine tries. Hourly
+    // tries 17:17 to 01:17 UTC, each created seven hours late as GitHub's slow queue created them in December 2026; the
+    // first created after 01:00 UTC (02:00 Warsaw) ran the night's work. Last night's run failed before its map was
+    // uploaded, so the map is the night before's, behind sixteen newer runs.
+    it("finds the map of the night before behind the held-back tries of two nights", () => {
+      const night = (evening: string, first: number, claimedMap: boolean): Run[] => Array.from({ length: 9 }, (_, i) => {
+        const created = new Date(Date.parse(`${evening}T17:17:00Z`) + (i + 7) * 3600_000).toISOString().replace(".000Z", "Z");
+        return { id: first + i, status: "completed", conclusion: i === 1 && !claimedMap ? "failure" : "success", created_at: created, map: i === 1 && claimedMap };
+      });
+      const schedule = [...night("2026-12-27", 52200000000, true), ...night("2026-12-28", 52400000000, false)];
+      expect(mapRun({ schedule, workflow_dispatch: [] }).reads.footprintRun).toBe(52200000001);
     });
   });
 

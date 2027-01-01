@@ -1,0 +1,287 @@
+{
+  "source": "GitHub REST readings, trimmed to the fields the nightly gate and nightly triage read. gateRun and gateJobs: a push run of a caller of nightly-gate.yml on a temporary MyWorkflows branch on Jan 1 2027; its gate claimed because a push run is not a nightly try. xrbuildRuns: xrbuild's scheduled CI runs (workflow 408347351, cron 17 1 * * * UTC) of Dec 28 and Dec 29 2026, and xrbuildJobs the jobs of the Dec 29 run, steps left out. lane: the delay GitHub gave scheduled runs of other public repositories on those cron slots in the night of Dec 28 to 29 2026, in the same slow queue as xrbuild's runs, with the creation time of a try on that slot.",
+  "gateRun": {
+    "id": 53110639797,
+    "name": "Nightly gate check",
+    "path": ".github/workflows/tmp-nightly-gate-check.yml",
+    "head_branch": "tmp/nightly-gate-check",
+    "head_sha": "8413853253cafc3b91ceb7698682087ad588a4aa",
+    "run_number": 3,
+    "event": "push",
+    "status": "completed",
+    "conclusion": "success",
+    "workflow_id": 476486513,
+    "html_url": "https://github.com/timurproko/MyWorkflows/actions/runs/53110639797",
+    "created_at": "2027-01-01T08:04:29Z",
+    "run_attempt": 1
+  },
+  "gateJobs": {
+    "total_count": 2,
+    "jobs": [
+      {
+        "id": 164463566094,
+        "run_id": 53110639797,
+        "run_attempt": 1,
+        "name": "Nightly gate / Nightly gate",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 1
+          },
+          {
+            "name": "Check out the gate tooling",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 2
+          },
+          {
+            "name": "Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 3
+          },
+          {
+            "name": "Decide whether this try is the night's run",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 4
+          },
+          {
+            "name": "Claim the night's run",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 5
+          },
+          {
+            "name": "Post Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 9
+          },
+          {
+            "name": "Post Check out the gate tooling",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 10
+          },
+          {
+            "name": "Complete job",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 11
+          }
+        ]
+      },
+      {
+        "id": 164463613038,
+        "run_id": 53110639797,
+        "run_attempt": 1,
+        "name": "Work",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 1
+          },
+          {
+            "name": "Run printf '%s\\n' \"$REASON\"",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 2
+          },
+          {
+            "name": "Complete job",
+            "status": "completed",
+            "conclusion": "success",
+            "number": 3
+          }
+        ]
+      }
+    ]
+  },
+  "xrbuildRuns": [
+    {
+      "id": 52253224460,
+      "name": "CI",
+      "path": ".github/workflows/ci.yml",
+      "head_branch": "main",
+      "head_sha": "822d7796ce2005274abdb1cf1122febae1d0322f",
+      "run_number": 4406,
+      "event": "schedule",
+      "status": "completed",
+      "conclusion": "failure",
+      "workflow_id": 408347351,
+      "html_url": "https://github.com/timurproko/xrbuild/actions/runs/52253224460",
+      "created_at": "2026-12-28T08:04:35Z",
+      "run_attempt": 1
+    },
+    {
+      "id": 52480350781,
+      "name": "CI",
+      "path": ".github/workflows/ci.yml",
+      "head_branch": "main",
+      "head_sha": "b338eb1146f57f1a1257be2ed12e25a4489c5c46",
+      "run_number": 4695,
+      "event": "schedule",
+      "status": "completed",
+      "conclusion": "failure",
+      "workflow_id": 408347351,
+      "html_url": "https://github.com/timurproko/xrbuild/actions/runs/52480350781",
+      "created_at": "2026-12-29T08:18:46Z",
+      "run_attempt": 1
+    }
+  ],
+  "xrbuildJobs": {
+    "52480350781": {
+      "total_count": 14,
+      "jobs": [
+        {
+          "id": 162353101765,
+          "run_id": 52480350781,
+          "run_attempt": 1,
+          "name": "Plan",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "id": 162354166707,
+          "run_id": 52480350781,
+          "run_attempt": 1,
+          "name": "Name guard",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "id": 162354166716,
+          "run_id": 52480350781,
+          "run_attempt": 1,
+          "name": "Embedded public boundaries",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "id": 162354166736,
+          "run_id": 52480350781,
+          "run_attempt": 1,
+          "name": "Public build targets and leak gates",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "id": 162354166741,
+          "run_id": 52480350781,
+          "run_attempt": 1,
+          "name": "Host build and tests",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "id": 162354166744,
+          "run_id": 52480350781,
+          "run_attempt": 1,
+          "name": "Node tests",
+          "status": "completed",
+          "conclusion": "failure"
+        },
+        {
+          "id": 162354166866,
+          "run_id": 52480350781,
+          "run_attempt": 1,
+          "name": "Control-panel tests 4/6",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "id": 162354166902,
+          "run_id": 52480350781,
+          "run_attempt": 1,
+          "name": "Control-panel tests 5/6",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "id": 162354166952,
+          "run_id": 52480350781,
+          "run_attempt": 1,
+          "name": "Control-panel tests 3/6",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "id": 162354167005,
+          "run_id": 52480350781,
+          "run_attempt": 1,
+          "name": "Control-panel tests 2/6",
+          "status": "completed",
+          "conclusion": "failure"
+        },
+        {
+          "id": 162354167017,
+          "run_id": 52480350781,
+          "run_attempt": 1,
+          "name": "Control-panel tests 1/6",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "id": 162354167072,
+          "run_id": 52480350781,
+          "run_attempt": 1,
+          "name": "Control-panel tests 6/6",
+          "status": "completed",
+          "conclusion": "failure"
+        },
+        {
+          "id": 162365331579,
+          "run_id": 52480350781,
+          "run_attempt": 1,
+          "name": "Merge the full run's footprints",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "id": 162394027663,
+          "run_id": 52480350781,
+          "run_attempt": 1,
+          "name": "CI required",
+          "status": "completed",
+          "conclusion": "failure"
+        }
+      ]
+    }
+  },
+  "lane": [
+    {
+      "slot": "2026-12-28T17:17:00Z",
+      "lag_hours": 7.78,
+      "created_at": "2026-12-29T01:03:48Z"
+    },
+    {
+      "slot": "2026-12-28T19:17:00Z",
+      "lag_hours": 7.2,
+      "created_at": "2026-12-29T02:29:00Z"
+    },
+    {
+      "slot": "2026-12-28T20:17:00Z",
+      "lag_hours": 6.69,
+      "created_at": "2026-12-29T02:58:24Z"
+    },
+    {
+      "slot": "2026-12-28T22:17:00Z",
+      "lag_hours": 5.94,
+      "created_at": "2026-12-29T04:13:24Z"
+    },
+    {
+      "slot": "2026-12-29T00:17:00Z",
+      "lag_hours": 6.71,
+      "created_at": "2026-12-29T06:59:36Z"
+    }
+  ]
+}

@@ -80,7 +80,9 @@ changed files and quick repository-wide checks, and test everything at night: `a
 See [docs/ci-planner.md](docs/ci-planner.md), including the opt-in failed-file retry against the current default
 branch without updating the pull request branch. `actions/runner-recovery` reruns a completed run only when GitHub
 never gave its failed jobs a hosted runner; the nightly triage calls it before it proposes a fix
-([Runner recovery](docs/ci-planner.md#runner-recovery)).
+([Runner recovery](docs/ci-planner.md#runner-recovery)). The reusable `nightly-gate.yml` runs the nightly full run in
+the first of several scheduled tries created after a set local time, once a night, because GitHub starts scheduled runs
+hours late ([Nightly gate](docs/ci-planner.md#nightly-gate)).
 
 ## Holding validation until finalization
 

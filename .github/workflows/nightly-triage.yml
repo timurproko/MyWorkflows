@@ -6,7 +6,8 @@ name: Nightly triage
 # and a finding of the optional trend judge on a green run, opens or comments on one draft PR `fix/nightly-<date>`
 # labelled `nightly-failure`; a green run of a workflow whose failure that PR records is noted on it. It never merges,
 # marks ready or arms auto-merge. The same job then gathers the tests that passed only on a pull request's retry and opens
-# or updates one draft PR `fix(ci): flaky tests <date>` labelled `flaky-tests`. See docs/ci-planner.md.
+# or updates one draft PR `fix(ci): flaky tests <date>` labelled `flaky-tests`. A green try that the nightly gate
+# (nightly-gate.yml) held back ran no work, so it is passed over before any of that. See docs/ci-planner.md.
 on:
   workflow_call:
     inputs:
@@ -74,6 +75,7 @@ jobs:
       contents: read
     outputs:
       requested: ${{ steps.recovery.outputs.requested }}
+      passed_over: ${{ steps.gate.outputs.passed_over }}
     steps:
       - name: Check out trusted triage tooling
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -85,9 +87,19 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+      # A check that fails outright leaves passed_over unset, so the run is triaged; the triage makes the same check.
+      - name: Pass over a nightly try that the gate held back
+        id: gate
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+        shell: bash
+        run: node tools/scripts/nightly-gate.mjs --passed-over "$RUN_ID"
       # A recovery step that fails outright leaves requested unset, so the triage job still reports the failure.
       - name: Rerun a run whose failed jobs never got a hosted runner
         id: recovery
+        if: ${{ steps.gate.outputs.passed_over != 'true' }}
         continue-on-error: true
         uses: ./tools/actions/runner-recovery
         with:
@@ -97,15 +109,21 @@ jobs:
           ignore_jobs: ${{ inputs.ignore_jobs }}
       - name: Record the runner recovery decision
         env:
+          PASSED_OVER: ${{ steps.gate.outputs.passed_over }}
+          GATE_REASON: ${{ steps.gate.outputs.reason }}
           REASON: ${{ steps.recovery.outputs.reason }}
         shell: bash
         run: |
-          printf 'Runner recovery: %s\n' "${REASON:-the step failed, so the triage went on; its log says why}" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$PASSED_OVER" = true ]; then
+            printf 'Nightly gate: %s\n' "$GATE_REASON" >> "$GITHUB_STEP_SUMMARY"
+          else
+            printf 'Runner recovery: %s\n' "${REASON:-the step failed, so the triage went on; its log says why}" >> "$GITHUB_STEP_SUMMARY"
+          fi
   triage:
     name: Triage
     needs: recover
     # Also runs when the recovery job itself failed, so a failure is never left unreported.
-    if: ${{ !cancelled() && needs.recover.outputs.requested != 'true' }}
+    if: ${{ !cancelled() && needs.recover.outputs.requested != 'true' && needs.recover.outputs.passed_over != 'true' }}
     runs-on: ${{ inputs.runs_on }}
     timeout-minutes: 70
     # The script labels and comments on its draft pull request with this workflow token, and GitHub refuses that label
