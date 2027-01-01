@@ -5,7 +5,8 @@
 // GITHUB_OUTPUT, GITHUB_STEP_SUMMARY. The checkout must have full history.
 //
 // Ordinary plans broaden coverage when a GitHub read fails and log the reason. An explicit failed-file retry must
-// instead refuse missing evidence: broadening a retry would run files that did not fail.
+// instead refuse incomplete or conflicting evidence: broadening a retry would run files that did not fail. A first
+// attempt that kept no evidence at all gets the ordinary plan again.
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";

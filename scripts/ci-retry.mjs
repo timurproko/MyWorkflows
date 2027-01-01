@@ -104,8 +104,11 @@ function firstRetryStart(read, source, current) {
     } else {
       const planners = jobs.filter((job) => /^plan$/i.test(job.name));
       const gates = jobs.filter((job) => job.name === gate);
+      // A job that succeeded before Plan started, such as a nightly gate that Plan waits on, ran no planned test.
+      const beforePlan = (job) => job.conclusion === "success" && planners.length === 1
+        && Date.parse(job.completed_at) <= Date.parse(planners[0].started_at);
       need(planners.length === 1 && planners[0].conclusion === "failure" && gates.length === 1 && gates[0].conclusion === "failure"
-        && jobs.every((job) => job === planners[0] || job === gates[0]
+        && jobs.every((job) => job === planners[0] || job === gates[0] || beforePlan(job)
           || (job.conclusion === "skipped" && Array.isArray(job.steps) && job.steps.length === 0)),
       `attempt ${attempt} did not stop in Plan with CI required failed and every other job skipped`);
     }
@@ -115,7 +118,7 @@ function firstRetryStart(read, source, current) {
   return cutoff;
 }
 
-function pullSnapshot({ env, repo, read }) {
+function pullSnapshot({ env, repo, read }, { lazyProof = false } = {}) {
   const attempt = Number(env.GITHUB_RUN_ATTEMPT);
   need(env.GITHUB_EVENT_NAME === "pull_request" && id(env.GITHUB_RUN_ATTEMPT) && attempt >= 2 && id(env.GITHUB_RUN_ID),
     "re-run all jobs of the failed pull_request workflow");
@@ -135,8 +138,11 @@ function pullSnapshot({ env, repo, read }) {
   const head = pr.head.sha;
   need(sha(head) && head === run.head_sha, "the failed run is not for the current PR head");
   const current = verifyLatestAttempt(read, run, attempt);
-  // Only a failed first attempt's evidence is read, so only its later attempts must prove they ran no tests or never finished.
-  const artifactBefore = cancelled ? undefined : firstRetryStart(read, run, current);
+  // Only a failed first attempt's evidence is read, so only its later attempts must prove they ran no tests or never
+  // finished. With lazyProof the proof waits until evidence turns up: a rerun without any retries nothing.
+  let cutoff;
+  const artifactBefore = () => cancelled ? Infinity : (cutoff ??= firstRetryStart(read, run, current));
+  if (!lazyProof) artifactBefore();
   // The PR base field and the rerun's event SHA may both predate the live default tip.
   const base = read(`branches/${encodeURIComponent(branch)}`).commit?.sha;
   need(sha(base), "GitHub did not identify the live default-branch tip");
@@ -163,11 +169,11 @@ const mergeabilityWaits = [2_000, 4_000, 8_000, 16_000];
 
 async function snapshot(client) {
   for (const delay of mergeabilityWaits) {
-    const observed = pullSnapshot(client);
+    const observed = pullSnapshot(client, { lazyProof: true });
     if (observed.github.mergeable !== null) return githubMerge(client, observed);
     await client.wait(delay);
   }
-  return githubMerge(client, pullSnapshot(client));
+  return githubMerge(client, pullSnapshot(client, { lazyProof: true }));
 }
 
 function resolveMerge(client, target, inventory = false) {
@@ -253,8 +259,8 @@ async function unallocatedJobs(client, runId, jobs) {
   return new Set(unallocated);
 }
 
-// Returns null when the first attempt was cancelled, or when one of its jobs never got a hosted runner and has no list
-// of files a retry can safely rerun: the caller then plans the pull request's first run again.
+// Returns null when the first attempt was cancelled, kept no plan, or had a job that never got a hosted runner and has no
+// list of files a retry can safely rerun: the caller then plans the pull request's first run again.
 export async function prepareRetry(client, loadConfig) {
   const observed = await snapshot(client);
   if (observed.cancelled) {
@@ -266,18 +272,27 @@ export async function prepareRetry(client, loadConfig) {
   const required = sourceGate(source);
   const gateId = required.id;
   sourceCheck(client, { ...observed, gateId });
-  let checkpoint;
+  let log;
   const artifact = async (name, file) => {
     const document = readRetryArtifact(client, observed.runId, name, file, observed.artifactBefore);
     if (document !== null) return document;
-    if (checkpoint === undefined) {
+    if (log === undefined) {
       // A shard's output is not gate evidence. Read only the GitHub job ID verified above for this run and attempt.
-      checkpoint = readRetryEvidence(await client.readLog(gateId), observed.runId);
-      if (checkpoint) console.log("CI plan: recovered first-attempt evidence from the native required job log");
+      log = { checkpoint: readRetryEvidence(await client.readLog(gateId), observed.runId) };
+      if (log.checkpoint) {
+        observed.artifactBefore();
+        console.log("CI plan: recovered first-attempt evidence from the native required job log");
+      }
     }
-    return name === "ci-plan" ? checkpoint?.plan : checkpoint?.reports?.[name];
+    return name === "ci-plan" ? log.checkpoint?.plan : log.checkpoint?.reports?.[name];
   };
   const original = await artifact("ci-plan", "ci-plan.json");
+  // GitHub removes the first attempt's artifacts once all its jobs rerun, and CI required copies evidence to its log only
+  // when a failed-files job failed. With neither, nothing can be retried: the rerun plans what the first attempt planned.
+  if (original === undefined && log?.checkpoint === null) {
+    console.log(`CI plan: the first attempt of run ${observed.runId} kept no plan in its artifacts or its ${gate} log, so attempt ${observed.attempt} plans the pull request's first run again`);
+    return null;
+  }
   const failures = sourceJobs(config, original, source.jobs, required, await unallocatedJobs(client, observed.runId, source.jobs));
   if (!failures) {
     console.log(`CI plan: a job of run ${observed.runId} never got a hosted runner and its own test files are not known, so attempt ${observed.attempt} plans the pull request's first run again`);
