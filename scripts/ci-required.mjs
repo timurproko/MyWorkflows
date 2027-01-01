@@ -42,13 +42,16 @@ export function requiredVerdict({ plan, needs, ignore = ["plan"] }) {
 export function finishRequired({ plan, needs, ignore, receipt }, client) {
   const verdict = requiredVerdict({ plan, needs, ignore });
   if (!verdict.ok) return verdict;
-  const { mode } = typeof plan === "string" ? JSON.parse(plan) : plan;
+  const { mode, jobs, wholeJobs } = typeof plan === "string" ? JSON.parse(plan) : plan;
   if (receipt && mode !== "retry" || !receipt && mode === "retry") {
     return { ok: false, problems: ["the retry plan and checkout receipt must travel together"] };
   }
   if (!receipt) return verdict;
+  // A whole job reruns whole; every other job of a retry runs failed files.
+  const whole = Array.isArray(wholeJobs) ? wholeJobs : [];
+  const files = Object.entries(jobs).some(([id, job]) => job.state === "run" && !whole.some((w) => w.job === id));
   try {
-    const retry = verifyRetry(client, typeof receipt === "string" ? JSON.parse(receipt) : receipt);
+    const retry = verifyRetry(client, typeof receipt === "string" ? JSON.parse(receipt) : receipt, { files, whole });
     return { ...verdict, retry };
   } catch (error) {
     return { ok: false, problems: [String(error.stderr || error.message || error).trim()] };

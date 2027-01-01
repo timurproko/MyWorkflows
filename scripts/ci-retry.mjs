@@ -349,7 +349,9 @@ export async function prepareRetry(client, loadConfig) {
       full: false, files: lists[key] }
     : whole.has(key) ? { state: "run", reason: "a whole job that failed: reruns whole", full: false, files: [] }
       : { state: "skip", reason: "no reported failures", full: false, files: [] }]));
-  return { plan: { mode: "retry", reason, jobs, matrix, flaked }, receipt };
+  // CI required names the whole jobs it passes by their native names.
+  const wholeJobs = failures.filter((failure) => failure.whole).map(({ key, name }) => ({ job: key, name }));
+  return { plan: { mode: "retry", reason, jobs, matrix, flaked, ...(wholeJobs.length ? { wholeJobs } : {}) }, receipt };
 }
 
 // Same base: the tested merge must still be the PR's test merge. Returns a newer snapshot if the base moved meanwhile.
@@ -391,7 +393,8 @@ function verifyMovedBase(client, receipt, observed) {
   });
 }
 
-export function verifyRetry(client, receipt) {
+// `rerun` says what the retry ran: failed files of test groups, and the whole jobs (`{ job, name }`) that ran again whole.
+export function verifyRetry(client, receipt, { files = true, whole = [] } = {}) {
   const identity = ["number", "runId", "suiteId", "branch", "head"];
   const sameInputs = (target) => target.attempt === retryReceiptAttempt(receipt)
     && identity.every((key) => target[key] === receipt?.[key]);
@@ -400,7 +403,10 @@ export function verifyRetry(client, receipt) {
     "the tested PR snapshot is no longer current");
   sourceCheck(client, receipt);
   const moved = observed.base === receipt.base ? verifySameBase(client, receipt, observed, sameInputs) : observed;
-  const passed = `PR #${receipt.number}: failed files from the first attempt of run ${receipt.runId} passed on merge ${receipt.merge}`
+  const names = whole.map(({ name }) => name);
+  const jobs = names.length && `the whole job${names.length > 1 ? "s" : ""} ${names.length > 1 ? `${names.slice(0, -1).join(", ")} and ` : ""}${names.at(-1)}`;
+  const what = [files && "failed files", jobs].filter(Boolean).join(" and ");
+  const passed = `PR #${receipt.number}: ${what} from the first attempt of run ${receipt.runId} passed on merge ${receipt.merge}`
     + ` (base ${receipt.base}, unchanged head ${receipt.head})`;
   if (!moved) return `${passed}.`;
   const tip = verifyMovedBase(client, receipt, moved);

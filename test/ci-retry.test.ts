@@ -671,7 +671,9 @@ describe("native rerun after a failed-files group and a whole job both failed", 
     expect(retry.plan.flaked.map(({ job, group }: { job: string; group: number }) => `${job} ${group}`)).toEqual(["control-panel 4", "control-panel 5"]);
     expect(finishRequired({ ...retry, needs: passed }, state.client).problems).toEqual(["node: planned to run, result skipped"]);
     expect(finishRequired({ ...retry, needs: { ...passed, node: { result: "failure" } } }, state.client).ok).toBe(false);
-    expect(finishRequired({ ...retry, needs: { ...passed, node: { result: "success" } } }, state.client).ok).toBe(true);
+    expect(finishRequired({ ...retry, needs: { ...passed, node: { result: "success" } } }, state.client)).toEqual({ ok: true, problems: [],
+      retry: `PR #627: failed files and the whole job Node tests from the first attempt of run ${runId} passed on merge ${merge} (base ${base}, unchanged head ${head}).`,
+    });
   });
 
   it("reruns only the whole job when it failed alone, from the plan its CI required log kept", async () => {
@@ -679,8 +681,8 @@ describe("native rerun after a failed-files group and a whole job both failed", 
     const retry = (await wholeJobAlsoFailed(state, wholeRetry, false)())!;
     expect(retry.plan.matrix).toEqual({});
     expect(retry.plan.jobs).toMatchObject({ "control-panel": { state: "skip" }, node: { state: "run" }, native: { state: "skip" } });
-    expect(finishRequired({ ...retry, needs: { ...passed, "control-panel": { result: "skipped" }, node: { result: "success" } } }, state.client).ok)
-      .toBe(true);
+    expect(finishRequired({ ...retry, needs: { ...passed, "control-panel": { result: "skipped" }, node: { result: "success" } } }, state.client).retry)
+      .toBe(`PR #627: the whole job Node tests from the first attempt of run ${runId} passed on merge ${merge} (base ${base}, unchanged head ${head}).`);
   });
 
   it("plans the pull request's first run again when the whole job has no retry_whole", async () => {
