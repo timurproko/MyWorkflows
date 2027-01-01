@@ -415,7 +415,8 @@ without cancelling; GitHub then keeps one waiting run per group and cancels an o
 arrives, which is harmless because a try whose gate never ran claimed nothing. A gate that cannot decide fails, so its
 scheduled run fails and the next try decides again. On a private repository each try that ends at the gate uses about a minute of the
 account's Actions minutes, and so does its triage. Nightly triage passes over a green try the gate held back; the
-footprint map, the trend judge and the last green night pass over it too.
+footprint map, the trend judge and the last green night pass over it too. Its caller's concurrency group needs
+`queue: max`, so the triage of the night's run waits behind the tries' triages instead of being cancelled.
 
 ## Nightly triage
 
@@ -455,7 +456,7 @@ on:
   workflow_dispatch:
     inputs: { run_id: { description: CI run id to triage, required: true } }
 permissions: {}
-concurrency: { group: nightly-triage }
+concurrency: { group: nightly-triage, queue: max }
 jobs:
   triage:
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'schedule'
@@ -466,9 +467,10 @@ jobs:
 ```
 
 The caller's concurrency group lets one triage finish before the next starts. Two at once would each find no open
-pull request and open two. GitHub keeps one run waiting per group, so a third run queued while one runs and one waits
-cancels the waiting one. Keep the group on the caller's workflow: the shared jobs set none, and a job that shares its
-own workflow's group is cancelled.
+pull request and open two. With `queue: max` GitHub keeps up to 100 runs waiting in the group, in order. Without it,
+GitHub keeps one run waiting, so a third run queued while one runs and one waits cancels the waiting one: with the
+[nightly gate](#nightly-gate)'s hourly tries, that can drop the triage of the night's failing run. Keep the group on the
+caller's workflow: the shared jobs set none, and a job that shares its own workflow's group is cancelled.
 
 ### Trend judge
 
