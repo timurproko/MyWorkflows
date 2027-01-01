@@ -3,8 +3,8 @@ name: Nightly triage
 # Reusable. A caller runs it after its scheduled runs on the default branch (workflow_run, completed), of one workflow or
 # several, or by hand with a run id. A run whose only failures are jobs GitHub never gave a hosted runner is rerun instead
 # (actions/runner-recovery), up to max_attempt; the new attempt's completion triggers the caller again. Any other failure,
-# and a finding of the optional trend judge on a green run, opens or comments on one draft PR `fix/nightly-<date>`
-# labelled `nightly-failure`; a green run of a workflow whose failure that PR records is noted on it. It never merges,
+# and a finding of the optional trend judge on a green run, opens a draft PR `fix/nightly-<workflow id>-<date>`
+# labelled `nightly-failure` or comments on the open repair for that workflow. A green run is noted on its own repair. It never merges,
 # marks ready or arms auto-merge. The same job then gathers the tests that passed only on a pull request's retry and opens
 # or updates one draft PR `fix(ci): flaky tests <date>` labelled `flaky-tests`. A green try that the nightly gate
 # (nightly-gate.yml) held back ran no work, so it is passed over before any of that. See docs/ci-planner.md.
