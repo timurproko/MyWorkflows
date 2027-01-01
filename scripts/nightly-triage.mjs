@@ -3,7 +3,8 @@
 // `fix/nightly-<date>` (label `nightly-failure`) holding an OpenSpec change scaffold with the summary, linked to it;
 // while that PR is open, later failures and findings become comments on it, and so does a green run of a workflow whose
 // failure it records. Never merges, marks ready or arms auto-merge. The summary names failing tests, 40 log lines, the
-// merges since the last green night, a bounded git bisect of the failing test files and the trend judge's finding.
+// merges since the last green night, a bounded git bisect of the failing test files and the trend judge's finding. A
+// green try that the nightly gate (nightly-gate.mjs) held back ran none of the night's work and is passed over.
 //
 //   node nightly-triage.mjs --repo <checkout> --run <run-id> --author "<name> <email>" [--config .delivery/ci.json]
 //   (GH_TOKEN as the repo's GitHub App, GH_WORKFLOW_TOKEN with Actions read, Issues write and Pull requests write,
@@ -17,6 +18,7 @@ import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { heldBack, passedOver } from "./nightly-gate.mjs";
 import { isIgnoredJob, jobPatterns } from "./runner-recovery.mjs";
 
 export const NIGHTLY_LABEL = "nightly-failure";
@@ -406,6 +408,17 @@ function downloadArtifacts(repoName, token) {
   };
 }
 
+// A try the nightly gate held back ran none of the night's work, so the trend and the last green night pass over it.
+// `runs` are newest first; reads each one's jobs until `count` runs that did work are found.
+function workedRuns(actionsApi, repoName, runs, count) {
+  const worked = [];
+  for (const run of runs) {
+    if (worked.length >= count) break;
+    if (!heldBack(actionsApi(`repos/${repoName}/actions/runs/${run.id}/jobs?per_page=100`).jobs)) worked.push(run);
+  }
+  return worked;
+}
+
 function issueComments(read, repoName, number) {
   const comments = [];
   for (let page = 1; page <= MAX_COMMENT_PAGES; page++) {
@@ -435,12 +448,16 @@ export async function triage({
     log(`${at}: none`);
     return "none";
   }
+  if (run.conclusion === "success" && passedOver(run, actionsApi(`repos/${repoName}/actions/runs/${run.id}/jobs?per_page=100`).jobs)) {
+    log(`${at}: none, a nightly try the gate held back`);
+    return "none";
+  }
 
   let finding = null;
   if (judge) {
     const created = encodeURIComponent(`<${run.created_at}`);
     const earlier = judge.runs > 1
-      ? actionsApi(`repos/${repoName}/actions/workflows/${run.workflow_id}/runs?branch=${encodeURIComponent(run.head_branch)}&status=completed&created=${created}&per_page=${Math.min(judge.runs, 100)}`).workflow_runs
+      ? workedRuns(actionsApi, repoName, actionsApi(`repos/${repoName}/actions/workflows/${run.workflow_id}/runs?branch=${encodeURIComponent(run.head_branch)}&status=completed&created=${created}&per_page=100`).workflow_runs, judge.runs - 1)
       : [];
     const dir = mkdtempSync(path.join(trendRoot, "trend-"));
     gatherTrend({ runs: trendRuns({ run, earlier, count: judge.runs }), dir, download: (id, folder) => download(id, judge.artifacts, folder) });
@@ -470,8 +487,8 @@ export async function triage({
       const text = await readJobLog(j.id);
       return { name: j.name, steps: j.steps.filter((s) => s.conclusion === "failure").map((s) => s.name), tail: logTail(text), tests: failingTestNames(text) };
     }));
-    const greens = actionsApi(`repos/${repoName}/actions/workflows/${run.workflow_id}/runs?event=schedule&branch=${run.head_branch}&status=success&per_page=1`).workflow_runs;
-    lastGreenSha = greens[0]?.head_sha ?? null;
+    const greens = actionsApi(`repos/${repoName}/actions/workflows/${run.workflow_id}/runs?event=schedule&branch=${run.head_branch}&status=success&per_page=100`).workflow_runs;
+    lastGreenSha = workedRuns(actionsApi, repoName, greens, 1)[0]?.head_sha ?? null;
     if (lastGreenSha) {
       gitAuth("fetch", "--quiet", "origin", run.head_sha);
       merges = mergesBetween({ repo, good: lastGreenSha, bad: run.head_sha, git });

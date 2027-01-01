@@ -1,0 +1,88 @@
+name: Nightly gate
+
+# Reusable. GitHub may start a scheduled run hours after its cron time, so a workflow asks for several tries through the
+# evening and night (schedule entries with a timezone) and calls this first on a schedule event. A night begins at `at`
+# in `timezone`; the first try created in it claims the night, its "Claim the night's run" step succeeds and `run` is
+# true, so the caller's jobs run in that same scheduled run. Every other try of that night ends green within seconds with
+# `run` false. A try created after the night's window still claims a night no try has claimed. With `after`, a try also
+# waits until that workflow's run of the night has completed. Nightly triage passes over a try that was held back.
+# See docs/ci-planner.md.
+on:
+  workflow_call:
+    inputs:
+      at:
+        description: Local time when a night begins, HH:MM in timezone
+        type: string
+        default: "02:00"
+      timezone:
+        description: IANA time zone of at, such as Europe/Warsaw; the same as the schedule entries' timezone
+        type: string
+        required: true
+      after:
+        description: >-
+          Workflow file, such as full-regression.yml, whose scheduled run of the same night must have completed before a try
+          runs; empty runs without waiting
+        type: string
+        default: ""
+      tools_ref:
+        description: Ref of timurproko/MyWorkflows whose script runs; keep equal to the ref in the caller's uses line
+        type: string
+        default: main
+    outputs:
+      run:
+        description: true when this run does the night's work, or is not a scheduled run; false for a held-back try
+        value: ${{ jobs.gate.outputs.run }}
+      reason:
+        description: One sentence saying what was decided and why
+        value: ${{ jobs.gate.outputs.reason }}
+
+permissions: {}
+
+jobs:
+  gate:
+    # Nightly triage and the gate itself find a try's decision and claim by this job name and the two step names below.
+    name: Nightly gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    # Two tries deciding at once could both claim the night. The gates of one workflow run one at a time, in the order
+    # they started waiting, so each reads the claims made before it; queue: max keeps a newer try from cancelling a
+    # waiting one.
+    concurrency:
+      group: nightly-gate-${{ github.workflow }}
+      cancel-in-progress: false
+      queue: max
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+      reason: ${{ steps.decide.outputs.reason }}
+    steps:
+      - name: Check out the gate tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: timurproko/MyWorkflows
+          ref: ${{ inputs.tools_ref }}
+          path: tools
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      # A failed decision leaves run unset, so the caller's work is skipped and this scheduled run fails visibly.
+      - name: Decide whether this try is the night's run
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GATE_AT: ${{ inputs.at }}
+          GATE_TIMEZONE: ${{ inputs.timezone }}
+          GATE_AFTER: ${{ inputs.after }}
+        shell: bash
+        run: node tools/scripts/nightly-gate.mjs
+      # Its success in the run's job list is the claim later tries read, so it stays a step of this job.
+      - name: Claim the night's run
+        if: ${{ steps.decide.outputs.run == 'true' }}
+        env:
+          REASON: ${{ steps.decide.outputs.reason }}
+        shell: bash
+        run: printf '%s\n' "$REASON"

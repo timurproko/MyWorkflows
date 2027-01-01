@@ -10,6 +10,7 @@ import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { bisectFiles, failingTestNames, failureSummary, logTail, mergesBetween, planTriage, pushScaffold, scaffold, triage } from "../scripts/nightly-triage.mjs";
+import { held as heldJobs } from "./nightly-gate-readings";
 
 // A node:test spec log as GitHub prints it: timestamps and escape codes included.
 const specLog = [
@@ -224,8 +225,9 @@ const url = (id: number) => `https://github.com/timurproko/a1/actions/runs/${id}
 type Write = { path: string; method: string; body: any };
 
 /**
- * GitHub as a1's readings answer the triage: `runs` by id and by workflow, `jobs` listings by run id, and the open
- * nightly pull request `pr` (#1031) with its `comments`. Writes are recorded, and the pull request the triage opens is #1031.
+ * GitHub as a1's readings answer the triage: `runs` by id and by workflow, newest first, `jobs` listings by run id (a1's
+ * own listing of a run the test gives none), and the open nightly pull request `pr` (#1031) with its `comments`. Writes
+ * are recorded, and the pull request the triage opens is #1031.
  */
 function a1GitHub({ runs, jobs, pr = null, comments = [] }: { runs: any[]; jobs: Record<number, unknown>; pr?: object | null; comments?: object[] }) {
   const writes: Write[] = [];
@@ -234,9 +236,15 @@ function a1GitHub({ runs, jobs, pr = null, comments = [] }: { runs: any[]; jobs:
     const q = new URLSearchParams(query);
     let m: RegExpExecArray | null;
     if ((m = /^repos\/timurproko\/a1\/actions\/runs\/(\d+)$/.exec(route))) return runs.find((r) => r.id === Number(m![1]));
-    if ((m = /^repos\/timurproko\/a1\/actions\/runs\/(\d+)\/jobs$/.exec(route)) && jobs[Number(m[1])]) return jobs[Number(m[1])];
+    if ((m = /^repos\/timurproko\/a1\/actions\/runs\/(\d+)\/jobs$/.exec(route)) && (jobs[Number(m[1])] ?? a1.jobs[m[1]])) return jobs[Number(m[1])] ?? a1.jobs[m[1]];
     if ((m = /^repos\/timurproko\/a1\/actions\/workflows\/(\d+)\/runs$/.exec(route))) {
-      return { workflow_runs: runs.filter((r) => r.workflow_id === Number(m![1]) && r.head_branch === q.get("branch") && [r.status, r.conclusion].includes(q.get("status"))) };
+      const created = q.get("created");
+      return {
+        workflow_runs: runs
+          .filter((r) => r.workflow_id === Number(m![1]) && r.head_branch === q.get("branch") && [r.status, r.conclusion].includes(q.get("status")))
+          .filter((r) => !created || !created.startsWith("<") || r.created_at < created.slice(1))
+          .sort((a, b) => b.created_at.localeCompare(a.created_at)),
+      };
     }
     if (route === "repos/timurproko/a1/issues") return pr ? [pr] : [];
     if (pr && route === `repos/timurproko/a1/issues/1031/comments`) return q.get("page") === "1" ? comments : [];
@@ -285,8 +293,12 @@ describe("trend judge and several workflows", () => {
   });
   afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-  async function night({ runId, limit, pr = null, comments = [], command = `node judge.mjs ${limit}` }: { runId: number; limit?: number; pr?: object | null; comments?: object[]; command?: string }) {
-    const { client, writes } = a1GitHub({ runs, jobs: { [failedRun.run.id]: failedRun.jobs }, pr, comments });
+  // `tries` are scheduled runs the nightly gate held back, beside a1's own runs; `git` answers the triage's git calls.
+  async function night({ runId, limit, pr = null, comments = [], command = `node judge.mjs ${limit}`, tries = [], git = (...g: string[]) => (g[0] === "rev-parse" ? SHA : "") }: {
+    runId: number; limit?: number; pr?: object | null; comments?: object[]; command?: string; tries?: any[]; git?: (...g: string[]) => string;
+  }) {
+    const held = Object.fromEntries(tries.map((t) => [t.id, { total_count: 2, jobs: heldJobs(t.id) }]));
+    const { client, writes } = a1GitHub({ runs: [...runs, ...tries], jobs: { [failedRun.run.id]: failedRun.jobs, ...held }, pr, comments });
     const downloads: [number, string][] = [];
     const trendRoot = mkdtempSync(join(root, "trend-root-"));
     const plan = await triage({
@@ -305,11 +317,11 @@ describe("trend judge and several workflows", () => {
         mkdirSync(join(folder, upload.artifact, dirname(upload.file)), { recursive: true });
         writeFileSync(join(folder, upload.artifact, upload.file), JSON.stringify(upload.evidence));
       },
-      git: (...g: string[]) => (g[0] === "rev-parse" ? SHA : ""),
+      git,
       trendRoot, log: () => {},
     });
     const [trendDir] = readdirSync(trendRoot);
-    return { plan, writes, downloads, trend: join(trendRoot, trendDir) };
+    return { plan, writes, downloads, trend: trendDir && join(trendRoot, trendDir) };
   }
 
   const recordedFailure = async () => {
@@ -393,6 +405,38 @@ describe("trend judge and several workflows", () => {
     const { plan, writes } = await night({ runId: 52917393656, limit: 2000, pr: openPr, comments: await recordedFailure() });
     expect(plan).toBe("none");
     expect(writes).toEqual([]);
+  });
+
+  // Task brief: nightly triage and the trend judge are not fooled by a try the nightly gate held back. A try is a
+  // scheduled run of the same workflow and branch, with the gate's job listing (test/fixtures/nightly-gate).
+  const heldTry = (id: number, created_at: string, head_sha = SHA) => ({
+    ...a1.fullRegressionRuns[0], id, head_sha, created_at, status: "completed", conclusion: "success", html_url: url(id),
+  });
+
+  it("passes over a green try the nightly gate held back, though the open pull request records Full regression's failure", async () => {
+    const later = heldTry(52899207046, "2026-12-31T04:54:07Z");
+    const { plan, writes, downloads } = await night({ runId: later.id, limit: 2000, pr: openPr, comments: await recordedFailure(), tries: [later] });
+    expect(plan).toBe("none");
+    expect(writes).toEqual([]);
+    expect(downloads).toEqual([]);
+  });
+
+  it("fills the trend folder with the nights' runs, passing over the tries held back between them", async () => {
+    const tries = [heldTry(52460000000, "2026-12-29T05:58:30Z"), heldTry(52650000000, "2026-12-30T00:45:32Z")];
+    const { downloads } = await night({ runId: 52673523687, limit: 2000, tries });
+    expect(downloads).toEqual([[52673523687, PATTERN], [52452789798, PATTERN], [52216407200, PATTERN]]);
+  });
+
+  it("lists the merges since the last green night that ran the work, not since a newer held-back try", async () => {
+    // Triaged again the next morning, after a try of the same night had run on a newer commit and been held back.
+    const later = heldTry(53080000000, "2027-01-01T00:40:00Z", "cbdff5ee89ea148de0e3ae31ac4e6c7b4d20da6a");
+    const ranges: string[] = [];
+    const git = (...g: string[]) => {
+      if (g[0] === "log") ranges.push(g[g.length - 1]);
+      return g[0] === "rev-parse" ? SHA : "";
+    };
+    await night({ runId: 52897207046, limit: 2000, tries: [later], git });
+    expect(ranges).toEqual([`${SHA}..${SHA}`]);
   });
 });
 

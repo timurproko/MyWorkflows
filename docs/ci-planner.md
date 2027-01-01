@@ -5,7 +5,8 @@ plus quick repository-wide checks, within a small job and minute limit. A nightl
 rest. A repository adopts it with `.delivery/ci.json`, four composite actions kept here (`actions/ci-plan`,
 `actions/ci-required`, `actions/ci-record`, `actions/ci-footprints`) and the reusable workflow `nightly-triage.yml`.
 A fifth action, `actions/runner-recovery`, reruns a run that failed only because GitHub never gave a job a hosted
-runner.
+runner, and the reusable workflow `nightly-gate.yml` starts the nightly full run near a set local time although GitHub
+starts scheduled runs hours late.
 
 ## `.delivery/ci.json`
 
@@ -338,7 +339,8 @@ each test file's process loaded; a browser test lists the modules its page was s
 `timurproko/MyWorkflows/actions/ci-footprints@main`, which merges the uploaded parts into `ci-footprints.json` and uploads
 it as `ci-footprints`. The planner uses the newest scheduled or dispatched run on the default branch with a readable
 map, even while other jobs are still running or if they failed. It passes over cancelled runs and runs without the
-artifact, so an upload that has not happened yet does not displace an older map. Every run
+artifact, so an upload that has not happened yet does not displace an older map. It reads the 30 newest runs of each
+event: a repository with the [nightly gate](#nightly-gate) has about nine scheduled runs a night, and only one has a map. Every run
 uploads `failed-tests-<job>-<group>` (`failed-tests.json`: the failing test files, and in `tests` each failed test's name), which the next `fix` plan reads.
 The Node reporter uses each file's summary to assign failures to the test file that ran, not the shared fixture that
 registered a failing hook. If the file never reports a summary, the reporter keeps the failure's reported file.
@@ -346,6 +348,75 @@ Other runners write `{ "version": 1, "job": "<id in ci.json>", "group": <matrix 
 themselves, one per group, even when `files` is empty: the planner matches a report to a failed job by `job` and
 `group`, and a failed group with no matching report reruns its job's files from the previous plan. Every run also uploads `ci-plan` (the plan
 mode and each job's state), which the next fix round reads to tell a job it skipped on purpose from one that never ran.
+
+## Nightly gate
+
+GitHub documents that a scheduled run can be delayed when load is high and dropped when it is high enough. In November
+and December 2026 the scheduled runs of the repositories using this planner were created 3 to 9 hours after their cron
+time on most nights, and up to 22 hours late in the first half of December, so no single cron time starts the nightly
+full run near a chosen hour. A delayed run waits in a queue that serves the evening's cron times in order, so tries every
+hour through the evening cover a delay from none to more than eight hours. The reusable `nightly-gate.yml` lets one try
+a night run the work:
+
+- A night begins at `at` (default `02:00`) in `timezone` and lasts until that time the next day, across clock changes.
+- The first scheduled run created in a night claims it: the gate's `Claim the night's run` step succeeds and its `run`
+  output is `true`, so the rest of that scheduled run does the night's work. It still reads `event=schedule`, and a
+  failure in it is the run's `failure`.
+- Every other try that night ends green within seconds with `run` false: the caller skips its work and its aggregate.
+  A scheduled run from before a repository adopted the gate counts as the night's work too.
+- A try created after the window still claims a night no try has claimed, so a night GitHub delivers late still gets
+  one run, later. A rerun of the run that claimed the night runs the work again; a rerun of another try does not.
+- The gates of one workflow run one at a time, in the order they started waiting (`concurrency` with `queue: max`), so
+  each reads every claim made before it, also when several tries arrive together.
+- With `after`, a workflow file name, a try also waits until that workflow's run of the same night has completed, with
+  any result; a later try runs it. A publication that follows a regression this way needs its own tries to go on later
+  than the regression's.
+
+Give the tries as schedule entries with a `timezone`: hourly from the evening before to just after `at`, so the last
+one is still on time on a night GitHub starts runs without delay. Call the gate only on a schedule event, and let
+everything else wait on it:
+
+```yaml
+on:
+  schedule:
+    # Hourly tries, 18:17 to 02:17 Warsaw time; the nightly gate runs the night's work in the first one created after 02:00.
+    - cron: '17 0-2,18-23 * * *'
+      timezone: Europe/Warsaw
+  # pull_request, push and workflow_dispatch as before
+jobs:
+  gate:
+    name: Nightly gate
+    if: github.event_name == 'schedule'
+    permissions: { actions: read, contents: read }
+    uses: timurproko/MyWorkflows/.github/workflows/nightly-gate.yml@main
+    with: { at: "02:00", timezone: Europe/Warsaw, tools_ref: main }
+  plan:
+    needs: gate
+    # Runs when the gate was skipped (not a schedule event) or claimed the night.
+    if: ${{ !cancelled() && (needs.gate.result == 'skipped' || needs.gate.outputs.run == 'true') }}
+    # ... the plan job of "Wiring a workflow"
+  required:
+    name: CI required
+    # A held-back try skips the plan, so it skips the aggregate too and stays green.
+    if: ${{ always() && (github.event_name != 'schedule' || needs.plan.result != 'skipped') }}
+    needs: [plan, node]
+    # ... the required job of "Wiring a workflow"
+```
+
+Every job of the workflow must wait on the gate, directly or through `plan`: a job that does not runs in every try. A
+workflow without the planner puts the same `needs` and `if` on its first job. The gate job asks for `actions: read`,
+which reading the runs and their jobs needs, and `contents: read` for its tooling; a caller that grants less fails at
+startup. GitHub checks those grants before it reads the gate's `if`, so when the workflow with the tries is itself called
+by other workflows, as a publication may be, each job that calls it grants them too, or keep the tries in a small
+workflow of their own that calls it. A workflow-level `concurrency` group that all tries share must keep
+`cancel-in-progress: false`: otherwise a held-back try cancels the run doing the night's work, and no later try runs it
+again. Give scheduled runs a group of their own, such as one named after `github.run_id`, or keep the shared group
+without cancelling; GitHub then keeps one waiting run per group and cancels an older waiting try when a newer one
+arrives, which is harmless because a try whose gate never ran claimed nothing. A gate that cannot decide fails, so its
+scheduled run fails and the next try decides again. On a private repository each try that ends at the gate uses about a minute of the
+account's Actions minutes, and so does its triage. Nightly triage passes over a green try the gate held back; the
+footprint map, the trend judge and the last green night pass over it too. Its caller's concurrency group needs
+`queue: max`, so the triage of the night's run waits behind the tries' triages instead of being cancelled.
 
 ## Nightly triage
 
@@ -359,8 +430,10 @@ commit: GitHub refuses the delivery App's push of a new branch whose workflow fi
 and the App has no `workflows` permission. Later failures become comments, and so does a green run of a workflow whose
 failure the pull request records ([Several workflows, one caller](#several-workflows-one-caller)). It never merges.
 Before any of that, a run whose only failures are jobs GitHub never gave a hosted runner is rerun instead, at most twice
-by default; see [Runner recovery](#runner-recovery). A repository can also judge a measurement over several nights;
-see [Trend judge](#trend-judge).
+by default; see [Runner recovery](#runner-recovery). A green try that the [nightly gate](#nightly-gate) held back is
+passed over before either: the recovery job reports it and the triage job is skipped. The trend folder and the last green
+night pass over such tries as well. A repository can also judge a measurement over several nights; see
+[Trend judge](#trend-judge).
 
 The failed jobs it lists are those that failed and those GitHub cancelled before any step (an explicit empty steps
 list), apart from the `ignore_jobs` gates. A pattern there matches the whole job name or, for a called workflow's job
@@ -383,7 +456,7 @@ on:
   workflow_dispatch:
     inputs: { run_id: { description: CI run id to triage, required: true } }
 permissions: {}
-concurrency: { group: nightly-triage }
+concurrency: { group: nightly-triage, queue: max }
 jobs:
   triage:
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'schedule'
@@ -394,9 +467,10 @@ jobs:
 ```
 
 The caller's concurrency group lets one triage finish before the next starts. Two at once would each find no open
-pull request and open two. GitHub keeps one run waiting per group, so a third run queued while one runs and one waits
-cancels the waiting one. Keep the group on the caller's workflow: the shared jobs set none, and a job that shares its
-own workflow's group is cancelled.
+pull request and open two. With `queue: max` GitHub keeps up to 100 runs waiting in the group, in order. Without it,
+GitHub keeps one run waiting, so a third run queued while one runs and one waits cancels the waiting one: with the
+[nightly gate](#nightly-gate)'s hourly tries, that can drop the triage of the night's failing run. Keep the group on the
+caller's workflow: the shared jobs set none, and a job that shares its own workflow's group is cancelled.
 
 ### Trend judge
 
