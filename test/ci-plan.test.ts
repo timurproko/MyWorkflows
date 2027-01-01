@@ -189,6 +189,13 @@ describe("first-run limits", () => {
     expect(run({ max_minutes: 0 })).toThrow("first_run.max_minutes must be a positive number");
     expect(run({ shared: -1 })).toThrow("first_run.shared must be a non-negative integer");
   });
+
+  it("refuses a test_minutes that is not a positive number before any test job reads it", () => {
+    const cpAs = (test_minutes: unknown) => () => planCi({ ...config, jobs: { ...config.jobs, "control-panel": { ...config.jobs["control-panel"], test_minutes } } }, pull(pr(436)));
+    expect(cpAs("26")).toThrow("jobs.control-panel.test_minutes must be a positive number");
+    expect(cpAs(0)).toThrow("jobs.control-panel.test_minutes must be a positive number");
+    expect(cpAs(26)).not.toThrow();
+  });
 });
 
 describe("what a first run leaves for the nightly", () => {

@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { retryArtifactDocument } from "./ci-artifacts.mjs";
+import { notRunFiles } from "./ci-failed-reporter.mjs";
 import { namedTests, readRetryArtifact, readRetryEvidence } from "./ci-retry-evidence.mjs";
 import { matchesAny, normalizeConfig } from "./ci-plan-core.mjs";
 import { retryNeed as need, retryReceiptAttempt, retrySha as sha, withRetryMerge } from "./ci-retry-merge.mjs";
@@ -328,8 +329,10 @@ export async function prepareRetry(client, loadConfig) {
       need(report?.version === 1 && report.job === key && String(report.group) === String(group) && Array.isArray(report.files) && report.files.length > 0,
         `missing or invalid report for ${key} group ${group}`);
       listed = report.files;
-      // A group that never got a runner failed no test, so only reported groups can have passed only on retry.
-      flaked.push({ job: key, group, files: [...new Set(report.files)].sort(), tests: namedTests(report) });
+      // A group that never got a runner failed no test, so only reported groups can have passed only on retry; nor did a
+      // file its group's time budget left unstarted.
+      const notRun = notRunFiles(report);
+      flaked.push({ job: key, group, files: [...new Set(report.files)].filter((file) => !notRun.has(file)).sort(), tests: namedTests(report) });
     }
     for (const file of listed) {
       need(safeFile(file) && Array.isArray(prior.files) && prior.files.includes(file) && tracked.has(file)

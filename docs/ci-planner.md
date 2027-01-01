@@ -19,7 +19,8 @@ starts scheduled runs hours late.
       "name": "Control panel tests",
       "inputs": ["packages/control-panel/**"],
       "ignore": ["**/*.md"],
-      "tests": ["packages/control-panel/test/**/*.test.ts"]
+      "tests": ["packages/control-panel/test/**/*.test.ts"],
+      "test_minutes": 26
     },
     "node": { "name": "Node tests", "inputs": ["packages/**"], "covers": ["packages/runtime/test/**/*.test.ts"] },
     "native": { "name": "Host build and tests", "inputs": ["native/host/**"], "nightly_only": true }
@@ -51,6 +52,10 @@ starts scheduled runs hours late.
   Every pull-request plan skips it, including a full one after a conflict merge, and so does every push to the default
   branch. The nightly full run and its triage report what it finds. A job cannot be both `light` and `nightly_only`,
   and a value other than `true` or `false` is a configuration error.
+- `test_minutes` (optional, a positive number) is how long a job's `ci-record` step lets its tests run before it ends
+  them itself, so the job fails with its log and `failed-tests.json` instead of being cancelled at its `timeout-minutes`
+  with neither. It counts from the start of that step: leave the job's setup and the uploads after it room below
+  the job's limit, such as 26 for a 30-minute job. See [Time budget](#time-budget).
 - `first_run` limits a pull request's first run and its fix rounds. `max_jobs` (default 2, or the number of test jobs a
   pull request can run when that is more) caps their matrix groups; a value below that number is a configuration
   error. `max_minutes` (default 15) caps the summed `durations` of the selected test files. `shared` (default 10): a
@@ -365,6 +370,30 @@ Other runners write `{ "version": 1, "job": "<id in ci.json>", "group": <matrix 
 themselves, one per group, even when `files` is empty: the planner matches a report to a failed job by `job` and
 `group`, and a failed group with no matching report reruns its job's files from the previous plan. Every run also uploads `ci-plan` (the plan
 mode and each job's state), which the next fix round reads to tell a job it skipped on purpose from one that never ran.
+
+### Time budget
+
+GitHub keeps no log for a job it cancels at its `timeout-minutes`, and the steps after the running one do not run, so a
+test group that stalls leaves neither its log nor its `failed-tests.json`. A job's `test_minutes` in
+`.delivery/ci.json`, or the `test-minutes` input of `ci-record` (which wins), gives its tests a budget under that
+limit; `ci-record` reads the job in `ci.json` by its `job` input (`config` names another file). When the budget runs
+out, `ci-record`:
+
+- prints an error annotation naming the test files still running and how many never started, and lists those in the log;
+- ends the test runner and every process under it: `taskkill /t /f` on Windows, and elsewhere SIGTERM to the runner's
+  own process group, then SIGKILL five seconds later;
+- writes `failed-tests.json` with the files that failed, those still running and those never started in `files`, so the
+  next fix round or retry tests all of them, the failed tests it had seen in `tests`, and
+  `"stopped": { "minutes": 26, "running": [...], "not_run": [...] }`;
+- uploads it and fails, so the job ends as failed and GitHub keeps its log.
+
+`ci-record`'s reporter notes each file as Node queues, starts and finishes it, so this needs Node's test runner with the
+reporter flags (a `runner` must pass them on). Test files named in `args` that Node never queued count as never
+started, for a runner that hands Node its files in several runs. When neither names a test file, `ci-record` cannot
+tell what did not finish and removes `failed-tests.json`, so the next fix round reruns the group's files from the
+previous plan. A file never started failed nothing: a retry that passes does not list it as flaky, and the nightly
+bisect leaves it out. On Windows a process whose parent ended before the budget cannot be traced to the runner, so it
+is not ended.
 
 ## Nightly gate
 
