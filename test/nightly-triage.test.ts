@@ -226,10 +226,13 @@ type Write = { path: string; method: string; body: any };
 
 /**
  * GitHub as a1's readings answer the triage: `runs` by id and by workflow, newest first, `jobs` listings by run id (a1's
- * own listing of a run the test gives none), and the open nightly pull request `pr` (#1031) with its `comments`. Writes
- * are recorded, and the pull request the triage opens is #1031.
+ * own listing of a run the test gives none), and open nightly pull requests with their comments. Writes are recorded,
+ * and the pull request the triage opens is #1031.
  */
-function a1GitHub({ runs, jobs, pr = null, comments = [] }: { runs: any[]; jobs: Record<number, unknown>; pr?: object | null; comments?: object[] }) {
+function a1GitHub({ runs, jobs, pr = null, comments = [], pulls = pr ? [{ issue: pr, comments }] : [] }: {
+  runs: any[]; jobs: Record<number, unknown>; pr?: object | null; comments?: object[];
+  pulls?: { issue: object; comments: object[] }[];
+}) {
   const writes: Write[] = [];
   const read = (p: string) => {
     const [route, query = ""] = p.split("?");
@@ -246,8 +249,11 @@ function a1GitHub({ runs, jobs, pr = null, comments = [] }: { runs: any[]; jobs:
           .sort((a, b) => b.created_at.localeCompare(a.created_at)),
       };
     }
-    if (route === "repos/timurproko/a1/issues") return pr ? [pr] : [];
-    if (pr && route === `repos/timurproko/a1/issues/1031/comments`) return q.get("page") === "1" ? comments : [];
+    if (route === "repos/timurproko/a1/issues") return pulls.map(({ issue }) => issue);
+    if ((m = /^repos\/timurproko\/a1\/issues\/(\d+)\/comments$/.exec(route))) {
+      const pull = pulls.find(({ issue }) => "number" in issue && issue.number === Number(m![1]));
+      if (pull) return q.get("page") === "1" ? pull.comments : [];
+    }
     throw new Error(`unexpected read ${p}`);
   };
   const client = (p: string, method = "GET", body?: unknown) => {
@@ -257,6 +263,61 @@ function a1GitHub({ runs, jobs, pr = null, comments = [] }: { runs: any[]; jobs:
   };
   return { client, writes };
 }
+
+describe("same-day nightly repairs", () => {
+  const date = "2027-01-01";
+  const failure = (run: any, id: number) => ({
+    ...run, id, created_at: `${date}T00:00:00Z`, event: "schedule", status: "completed", conclusion: "failure",
+  });
+  const regression = failure(a1.fullRegressionRuns[0], 53212256478);
+  const publication = failure(a1.publicationRuns[0], 53212256479);
+  const issue = (run: typeof regression, number: number) => ({
+    issue: { number, pull_request: {} },
+    comments: [{ body: `<!-- nightly-triage: workflow ${run.workflow_id}, run ${run.id} -->` }],
+  });
+  let repo: string;
+  beforeAll(() => { repo = mkdtempSync(join(tmpdir(), "triage-repairs-")); });
+  afterAll(() => rmSync(repo, { recursive: true, force: true }));
+
+  async function repair(run: typeof regression, pulls: ReturnType<typeof issue>[] = [], tree = "", refs = "") {
+    const { client, writes } = a1GitHub({ runs: [run], jobs: { [run.id]: { jobs: [] } }, pulls });
+    const plan = await triage({
+      repoName: "timurproko/a1", runId: String(run.id), repo, author: "Delivery Bot <1+bot@users.noreply.github.com>",
+      clients: { repository: client, workflow: client, actions: client }, readJobLog: async () => "",
+      failedTests: () => [], download: () => {}, log: () => {},
+      git: (...g: string[]) => ({ "rev-parse": SHA, "ls-tree": tree, "ls-remote": refs })[g[0]] ?? "",
+    });
+    const pull = writes.find((w) => w.path === "repos/timurproko/a1/pulls")?.body;
+    return { plan, pull, writes };
+  }
+
+  it("opens separate repairs for two workflows on one date, and sends a repeat to its own open repair", async () => {
+    const first = await repair(regression);
+    const second = await repair(publication, [issue(regression, 1047)]);
+    expect([first.plan, second.plan]).toEqual(["open", "open"]);
+    for (const [run, pull] of [[regression, first.pull], [publication, second.pull]]) {
+      const name = `nightly-${run.workflow_id}-${date}`;
+      expect(pull.head).toBe(`fix/${name}`);
+      expect(pull.body).toContain(`"change":"fix-${name}"`);
+    }
+    const repeat = await repair({ ...regression, id: 53212256480 }, [issue(publication, 1051), issue(regression, 1047)]);
+    expect(repeat.plan).toBe("comment-failure");
+    expect(repeat.writes.map((w) => w.path)).toEqual(["repos/timurproko/a1/issues/1047/comments"]);
+  });
+
+  it("skips names already archived on the base, including a previous repair of this workflow and date", async () => {
+    const name = `nightly-${publication.workflow_id}-${date}`;
+    const tree = [
+      `openspec/changes/archive/${date}-fix-nightly-${date}/tasks.md`,
+      `openspec/changes/archive/${date}-fix-${name}/tasks.md`,
+    ].join("\n");
+    const { plan, pull } = await repair(publication, [], tree);
+    expect(plan).toBe("open");
+    expect(pull.head).toBe(`fix/${name}-2`);
+    expect(pull.body).toContain(`"change":"fix-${name}-2"`);
+    expect(existsSync(join(repo, `openspec/changes/fix-${name}-2/tasks.md`))).toBe(true);
+  });
+});
 
 // a1 sends its scheduled Full regression and its Nightly development publication to one caller, and judges its startup
 // time over three nights (task brief: a trend judge and per-workflow green notes in the shared triage). The runs, startup
