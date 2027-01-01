@@ -215,10 +215,12 @@ same head did not replace the original native failure. A normal default-branch d
 If the native retry stopped before tests, use **Re-run all jobs** again on that same run after the planner problem is
 fixed. For every intervening attempt, GitHub must show a completed failure or cancellation on the same run, suite and
 head; a failed one must have one failed `Plan` job, one failed `CI required` job, and every other job skipped without
-any steps. Keep the planner job
+any steps or finished successfully before `Plan` started, such as a [nightly gate](#nightly-gate) that `Plan` waits
+on. Keep the planner job
 named `Plan` (or use the job ID `plan` as its default name) and make test jobs depend on it. If any intervening
 attempt ran tests to a failure or has incomplete job evidence, the planner refuses recovery rather than repeating
-those tests; push a new commit to get a new run. An intervening attempt that was cancelled before any of its jobs
+those tests; push a new commit to get a new run. The planner reads the intervening attempts only once it finds
+first-attempt evidence to use. An intervening attempt that was cancelled before any of its jobs
 failed never finished, so it counts as no finished failure: a third attempt after a cancelled failed-file retry runs
 that same retry again. A cancelled attempt in which a job had already failed is still refused.
 
@@ -257,8 +259,13 @@ from that run's artifacts to its native job log before returning failure, when a
 cancelled. If GitHub no longer serves an artifact on the retry, the planner reads that exact first-attempt job's log, after verifying the GitHub Actions check and
 job IDs for the run, suite and head. Terminal escapes elsewhere in that log do not stop the download. The planner
 neither prints the log nor strips escapes to make evidence records parse. A conflicting artifact is not treated as
-missing. Recovered plans and reports must pass the same checks as artifacts. Missing or incomplete evidence in
-both places still blocks the retry.
+missing. Recovered plans and reports must pass the same checks as artifacts. Incomplete or conflicting evidence in
+either place still blocks the retry.
+
+GitHub removes a first attempt's artifacts once **Re-run all jobs** starts, and `ci-required` copies nothing when no
+planned failed-files test job failed, such as when only a whole job failed. A first attempt that kept no plan in its
+artifacts and no evidence record in its `CI required` log has nothing to retry: **Re-run all jobs** then plans the
+pull request's normal first run again, as for a cancelled first attempt, on that attempt and every later one.
 The aggregate job must not run pull-request code or print pull-request test output; it is the evidence publisher.
 
 Use the existing planner workflow and normal pull request triggers. In `jobs.plan`, expose two outputs alongside

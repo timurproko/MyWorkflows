@@ -205,7 +205,8 @@ describe("first-attempt evidence after GitHub stops serving artifacts", () => {
     expect(result.stdout).toContain("CI required failed:");
     hideArtifacts(state);
     state.responses.set(gateLog, gateLines(result.stdout.split("\n")));
-    await expect(state.plan()).rejects.toThrow("the source has no compatible completed PR plan");
+    // With no evidence record in the log the rerun retries nothing and plans the pull request's first run again.
+    expect(await state.plan()).toBeNull();
   });
 
   it("refuses files outside the original plan even when the native gate preserved the report", async () => {
@@ -585,6 +586,82 @@ describe("native rerun after a job never got a hosted runner", () => {
     state.responses.set(`check-runs/${neverAllocated.id}/annotations?per_page=100&page=1`,
       [{ annotation_level: "failure", title: "", message: "The operation was canceled." }]);
     await expect(plan()).rejects.toThrow("macOS host tests 1/1 did not fail solely in a configured test step");
+  });
+});
+
+// Source: xrbuild CI run 53134336351 failed its first attempt only in Embedded public boundaries, a whole job with no
+// failed-files step, so CI required copied no evidence to its log. Re-run all jobs made GitHub remove the first
+// attempt's artifacts, and Plan refused attempt two as having no compatible plan, so no test ran.
+function wholeJobFailed(state: ReturnType<typeof fixture>) {
+  for (const job of state.jobs.filter(({ name }) => /^Control-panel tests [45]\/8$/.test(name))) job.conclusion = job.steps![1].conclusion = "success";
+  state.jobs[1].conclusion = "failure";
+  const evidence = captureRetryEvidence({ ...state.client, env: { ...state.env, GITHUB_RUN_ATTEMPT: "1" } },
+    JSON.stringify({ mode: "reached", jobs: { "control-panel": { state: "run" }, node: { state: "run" }, native: { state: "skip" } },
+      retryJobs: ["control-panel"] }),
+    JSON.stringify({ ...passed, node: { result: "failure" } }), ["plan"]);
+  hideArtifacts(state);
+  state.responses.set(gateLog, gateLines(["CI required failed:", "  - node: planned to run, result failure"]));
+  return evidence;
+}
+
+describe("native rerun of a first attempt that kept no evidence", () => {
+  it("plans the pull request's first run again instead of refusing a plan that no longer exists", async () => {
+    const state = fixture();
+    expect(wholeJobFailed(state)).toBeNull();
+    const output = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      expect(await state.plan()).toBeNull();
+      expect(output.mock.calls).toEqual([[`CI plan: the first attempt of run ${runId} kept no plan in its artifacts or its CI required log, so attempt 2 plans the pull request's first run again`]]);
+    } finally { output.mockRestore(); }
+    expect(state.logRequest).toHaveBeenCalled();
+  });
+
+  it("plans the first run again on a later attempt, also after an attempt that ran that first run and failed", async () => {
+    const state = fixture();
+    wholeJobFailed(state);
+    const { jobs } = advanceAfterInterruptedRetry(state);
+    jobs[0].conclusion = "success";
+    Object.assign(jobs[2], { conclusion: "failure", steps: [{ conclusion: "failure" }] });
+    expect(await state.plan()).toBeNull();
+  });
+
+  it("still requires every later attempt to have run no tests before it uses evidence from the log", async () => {
+    const state = fixture();
+    const records = retryEvidenceLines(checkpoint(state));
+    hideArtifacts(state);
+    state.responses.set(gateLog, gateLines(records));
+    const { jobs } = advanceAfterInterruptedRetry(state);
+    Object.assign(jobs[2], { conclusion: "failure", steps: [{ conclusion: "failure" }] });
+    await expect(state.plan()).rejects.toThrow("attempt 2 did not stop in Plan with CI required failed and every other job skipped");
+  });
+});
+
+// Source: an adopting repository calls the nightly gate on every event, so each attempt of its pull request runs has a
+// green "Nightly gate / Nightly gate" job that Plan waits on.
+describe("native recovery after an attempt whose nightly gate passed before Plan stopped", () => {
+  function gatedInterruption(state: ReturnType<typeof fixture>, gateEnded: string) {
+    const { listing, jobs } = advanceAfterInterruptedRetry(state);
+    Object.assign(jobs[0], { started_at: "2026-12-29T13:39:45Z" });
+    jobs.push(Object.assign({ ...jobs[2], id: jobs[2].id + 7, name: "Nightly gate / Nightly gate", conclusion: "success",
+      steps: [{ conclusion: "success" }] }, { started_at: "2026-12-29T13:39:31Z", completed_at: gateEnded }));
+    listing.total_count = jobs.length;
+  }
+
+  it("recovers the original failed files on attempt three and passes CI required", async () => {
+    const state = fixture();
+    const records = retryEvidenceLines(checkpoint(state));
+    hideArtifacts(state);
+    state.responses.set(gateLog, gateLines(records));
+    gatedInterruption(state, "2026-12-29T13:39:42Z");
+    const retry = await state.plan();
+    expect(retry.plan.jobs["control-panel"].files).toEqual([animation, publish]);
+    expect(finishRequired({ ...retry, needs: passed }, state.client).ok).toBe(true);
+  });
+
+  it("still refuses a job that succeeded after Plan started", async () => {
+    const state = fixture();
+    gatedInterruption(state, "2026-12-29T13:39:50Z");
+    await expect(state.plan()).rejects.toThrow("attempt 2 did not stop in Plan with CI required failed and every other job skipped");
   });
 });
 

@@ -9,15 +9,16 @@ const entries = (value) => value && typeof value === "object" && !Array.isArray(
 export const namedTests = (report) => (Array.isArray(report?.tests) ? report.tests : [])
   .filter((t) => typeof t?.file === "string" && typeof t.name === "string").map(({ file, name }) => ({ file, name }));
 
-// null means the artifact is unavailable; undefined means GitHub showed contradictory provenance.
-export function readRetryArtifact({ read, loadArtifact }, runId, name, file, before = Infinity) {
+// null means the artifact is unavailable; undefined means GitHub showed contradictory provenance. `before` gives the
+// time an eligible artifact predates; it is asked only once GitHub lists one.
+export function readRetryArtifact({ read, loadArtifact }, runId, name, file, before = () => Infinity) {
   const path = `actions/runs/${runId}/artifacts?name=${encodeURIComponent(name)}&per_page=2`;
   const find = () => {
     const listed = read(path);
     if (listed.total_count === 0 && listed.artifacts?.length === 0) return null;
     const artifact = listed.artifacts?.[0];
     if (listed.total_count === 1 && listed.artifacts?.length === 1 && artifact?.name === name && id(artifact.id)
-      && Date.parse(artifact.created_at) < before) return artifact;
+      && Date.parse(artifact.created_at) < before()) return artifact;
   };
   const first = find();
   if (!first) return first;
@@ -82,6 +83,7 @@ export function retryEvidenceLines(evidence) {
   return Array.from({ length: count }, (_, i) => `${marker}${i + 1}/${count} ${data.slice(i * chunkSize, (i + 1) * chunkSize)}`);
 }
 
+// null means the log holds no evidence record; undefined means its records are incomplete, malformed or for another run.
 export function readRetryEvidence(log, runId) {
   const parts = [];
   let count;
@@ -89,21 +91,22 @@ export function readRetryEvidence(log, runId) {
     const text = line.replace(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z /, "");
     if (!text.startsWith(marker)) continue;
     const match = /^([1-9]\d*)\/([1-9]\d*) ([A-Za-z0-9+/]+={0,2})$/.exec(text.slice(marker.length));
-    if (!match) return null;
+    if (!match) return undefined;
     const [, index, total, data] = match;
     count ??= Number(total);
     if (count > maxChunks || Number(total) !== count || Number(index) !== parts.length + 1
-      || Number(index) > count || data.length > chunkSize) return null;
+      || Number(index) > count || data.length > chunkSize) return undefined;
     parts.push(data);
   }
-  if (parts.length !== count) return null;
+  if (!parts.length) return null;
+  if (parts.length !== count) return undefined;
   const encoded = parts.join("");
   const bytes = Buffer.from(encoded, "base64");
-  if (bytes.toString("base64") !== encoded) return null;
+  if (bytes.toString("base64") !== encoded) return undefined;
   try {
     const evidence = JSON.parse(bytes.toString("utf8"));
-    return evidence?.runId === runId && evidence.attempt === 1 ? evidence : null;
+    return evidence?.runId === runId && evidence.attempt === 1 ? evidence : undefined;
   } catch {
-    return null;
+    return undefined;
   }
 }
