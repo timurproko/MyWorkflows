@@ -52,6 +52,14 @@ while draft, but fails with `batch-unsealed` if made non-draft without valid Acc
 cancellation; the serialized publication job is not cancelled while it pushes the branch. Finalization never edits
 the PR description: the check reads whether the change is finalized from the exact head's tree.
 
+A PR edit runs the finalization job only when the edit can change what it does: a new target, a draft's body
+(promotion reads its Implementation checklist) or a body that names OpenSpec before or after the edit (the link and a
+linked change's sections feed finalization). A title edit, or a body edit of a ready PR that names no OpenSpec on
+either side, skips that job, so **Delivery check** starts at once instead of first waiting for a runner for it. The
+check itself runs on every edit: its verdict reads the title and body, and GitHub counts a skipped required check as
+passed. A body edit that adds, changes or removes the OpenSpec link still runs finalization before the check, as a
+push does.
+
 The check pins one PR/head/body/target snapshot, including the validator's otherwise independent PR read, and
 re-reads before returning either success or refusal:
 

@@ -1,7 +1,9 @@
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { deliveryText } from "../scripts/story-description.mjs";
 
 const load = async (path: string) => (await readFile(path, "utf8")).replace(/\r\n/g, "\n");
 const sharedPath = ".github/workflows/delivery.yml";
@@ -30,6 +32,9 @@ function enabled(section: string, action: string, eventName = "pull_request_targ
   }
   return Boolean(runInNewContext(expression, {
     inputs: {}, vars: {}, always: () => true, cancelled: () => isCancelled,
+    // GitHub's contains() ignores case and casts a missing value to an empty string.
+    contains: (search: unknown, item: unknown) => Array.isArray(search) ? search.includes(item)
+      : String(search ?? "").toLowerCase().includes(String(item ?? "").toLowerCase()),
     needs: { finalize: { result: dependency }, discover: { result: dependency, outputs: { numbers: dependency === "success" ? "[1]" : "[]" } }, capture: { result: "skipped", outputs: {} } },
     github: {
       event_name: eventName,
@@ -67,7 +72,7 @@ describe("label-only delivery events", () => {
     }
   });
 
-  it.each(["opened", "synchronize", "reopened", "ready_for_review", "converted_to_draft", "edited"])("keeps PR promotion and the required gate running on %s, without the advisory health job", async action => {
+  it.each(["opened", "synchronize", "reopened", "ready_for_review", "converted_to_draft"])("keeps PR promotion and the required gate running on %s, without the advisory health job", async action => {
     const workflow = await load(sharedPath);
     for (const name of ["finalize", "check"]) expect(enabled(job(workflow, name), action), name).toBe(true);
     expect(enabled(job(workflow, "diagnostics"), action), "diagnostics").toBe(false);
@@ -143,5 +148,59 @@ describe("label-only delivery events", () => {
     }
     // Default pull_request actions are opened, synchronize and reopened, not labeled/unlabeled.
     expect(await load(".github/workflows/test.yml")).toMatch(/  pull_request:\n  push:/);
+  });
+});
+
+// Intent: an edit schedules only the jobs its changed fields need. Promotion and finalization must not hold the required
+// check behind a second runner wait when the edit cannot change them, and the check itself must still run on every edit.
+describe("pull request edits", () => {
+  // A published story whose author sections link an OpenSpec change (its Automation fence arrives escaped).
+  const linkedStory = readFileSync("test/fixtures/story-description/published.md", "utf8");
+  // The same delivery as a plain description, the layout a repository using OpenSpec requires.
+  const linkedPlain = deliveryText(linkedStory);
+  // The same story without the author's delivery sections, as it is published where no change is linked.
+  const unlinkedStory = linkedStory.slice(0, linkedStory.indexOf("## Proposal")) + linkedStory.slice(linkedStory.indexOf("### Risk"));
+  const earlierStory = unlinkedStory.slice(0, unlinkedStory.indexOf("## Checked"));
+  const edit = (changes: object, pull: { body: string; draft?: boolean }) => ({ event: {
+    action: "edited", changes, repository: { default_branch: "main" },
+    pull_request: { state: "open", draft: false, merged: false, base: { ref: "main" }, user: { login: "maintainer" }, ...pull },
+  } });
+  const jobs = async (event: ReturnType<typeof edit>) => {
+    const workflow = await load(sharedPath);
+    const finalize = enabled(job(workflow, "finalize"), "edited", "pull_request_target", event);
+    const check = enabled(job(workflow, "check"), "edited", "pull_request_target", event, finalize ? "success" : "skipped");
+    return { finalize, check };
+  };
+
+  it("runs only the required check on a title edit, even where the body links a change", async () => {
+    await expect(jobs(edit({ title: { from: "fix(hands): count pinches" } }, { body: linkedPlain })))
+      .resolves.toEqual({ finalize: false, check: true });
+    await expect(jobs(edit({ title: { from: "fix(hands): count pinches" } }, { body: unlinkedStory, draft: true })))
+      .resolves.toEqual({ finalize: false, check: true });
+  });
+
+  it("runs only the required check on a body edit of a ready pull request that names no OpenSpec before or after", async () => {
+    await expect(jobs(edit({ body: { from: earlierStory } }, { body: unlinkedStory }))).resolves.toEqual({ finalize: false, check: true });
+    await expect(jobs(edit({ title: { from: "fix(hands): count pinches" }, body: { from: earlierStory } }, { body: unlinkedStory })))
+      .resolves.toEqual({ finalize: false, check: true });
+  });
+
+  it.each([
+    ["links a change in the plain layout", unlinkedStory, linkedPlain],
+    ["links a change in a story's escaped layout", unlinkedStory, linkedStory],
+    ["removes the link", linkedPlain, unlinkedStory],
+    ["keeps the link", linkedPlain, linkedStory],
+  ])("runs finalization and the required check when a body edit %s", async (_, from, body) => {
+    await expect(jobs(edit({ body: { from } }, { body }))).resolves.toEqual({ finalize: true, check: true });
+  });
+
+  it("runs promotion and the required check on a draft's body edit", async () => {
+    await expect(jobs(edit({ body: { from: earlierStory } }, { body: unlinkedStory, draft: true })))
+      .resolves.toEqual({ finalize: true, check: true });
+  });
+
+  it("runs finalization and the required check when the edit changes the target", async () => {
+    await expect(jobs(edit({ base: { ref: { from: "release" }, sha: { from: "0".repeat(40) } } }, { body: unlinkedStory })))
+      .resolves.toEqual({ finalize: true, check: true });
   });
 });

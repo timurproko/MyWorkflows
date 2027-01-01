@@ -37,11 +37,19 @@ jobs:
     name: Promote or finalize the delivery
     # Rationale: GitHub gives a Dependabot pull request no Actions secrets, so the bot identity cannot be minted for
     # it. Such a pull request opens ready and links no change: there is nothing to promote or finalize.
+    # Promotion and finalization read the head, the target and the body of a draft or of a pull request that links an
+    # OpenSpec change, never the title. An edit that cannot change what they do (a title, or the body of a ready pull
+    # request that names no OpenSpec before or after the edit) skips this job, so the required check below starts at
+    # once instead of first waiting for a runner here. `contains` ignores case, and `openspec` survives a story's
+    # escaping of the Automation fence, so any link, added or removed, still runs this job.
     if: >-
       github.event_name == 'workflow_dispatch'
       || (github.event_name == 'pull_request_target' && github.event.action != 'closed'
       && github.event.action != 'labeled' && github.event.action != 'unlabeled'
       && github.event.action != 'auto_merge_enabled' && github.event.action != 'auto_merge_disabled'
+      && (github.event.action != 'edited' || github.event.changes.base
+      || github.event.changes.body && (github.event.pull_request.draft
+      || contains(github.event.changes.body.from, 'openspec') || contains(github.event.pull_request.body, 'openspec')))
       && github.event.pull_request.base.ref == github.event.repository.default_branch
       && github.event.pull_request.user.login != 'dependabot[bot]')
     runs-on: ubuntu-24.04
@@ -89,6 +97,8 @@ jobs:
     name: Delivery check
     needs: finalize
     # Status functions are essential: failed/skipped finalization must not skip the required gate.
+    # Every edit runs it, even one that skips finalization: its verdict reads the title and body (agent attribution,
+    # the OpenSpec link, a batch's sections), and GitHub counts a skipped required check as passed.
     if: >-
       always() && !cancelled()
       && github.event_name == 'pull_request_target' && github.event.action != 'closed'
