@@ -15,8 +15,11 @@ See [live-folder commands, expiry and coordinator briefs](docs/delivery-live.md)
    later `## Acceptance`, and an `## Automation` block linking the OpenSpec change. A description Infinitary
    publishes as a story may carry these sections as written above its own, or escaped after them; see the skill's
    body rules.
-   Recorded plan approval, the default, skips the draft: the plan is approved in the agent host before
-   code, only the branch is pushed until the work is done, and the first pull request is the finished one.
+   Recorded plan approval, the default, skips the draft. For work without a real choice (what the maintainer
+   asked for, and repairs or follow-ups of it), the maintainer's request (or the agent host's task for it) is the
+   recorded approval: the plan is still written and checked, says so, and the build goes on without stopping. A plan
+   that holds a real choice, such as a new look, a new feature or a choice between options, is approved in the agent
+   host before code. Only the branch is pushed until the work is done, and the first pull request is the finished one.
 2. The agent ticks each Implementation checkbox as that outcome is written and pushed (under recorded plan
    approval, in the local body until the finished pull request is opened).
 3. On the draft route, when every checkbox is ticked and the body is valid, the delivery bot marks the PR ready for
