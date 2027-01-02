@@ -25,6 +25,7 @@ starts scheduled runs hours late.
     "node": { "name": "Node tests", "inputs": ["packages/**"], "covers": ["packages/runtime/test/**/*.test.ts"] },
     "native": { "name": "Host build and tests", "inputs": ["native/host/**"], "nightly_only": true }
   },
+  "reads": { "packages/control-panel/test/design-tokens.test.ts": ["packages/control-panel/ui/**/*.css"] },
   "global_inputs": [".github/**", "package.json", "pnpm-lock.yaml"],
   "durations": { "packages/control-panel/test/host-runner.test.ts": 240 },
   "max_test_jobs": { "pull_request": 4, "night": 6 },
@@ -61,6 +62,11 @@ starts scheduled runs hours late.
   error. `max_minutes` (default 15) caps the summed `durations` of the selected test files. `shared` (default 10): a
   changed file that more tests than this load or import is shared (a server, a panel, a package index); only the tests
   named after it run, and the rest wait for the nightly.
+- `reads` optionally maps test files or globs to repository-relative path globs they read without importing, including
+  files opened by a constructed path, folders walked and pages driven. A matching change selects each reader as a direct
+  cover, even for a shared file, within `max_minutes`. Multiple matching keys combine. Once the map exists, every test
+  in `tests` or `covers` that calls `readdir`, `opendir` or `glob` (including Sync variants) must match a key; use an
+  empty list for tests that list only scratch files. Without the map no such check or selection occurs.
 - `global_inputs` changing makes a push to the default branch full when it would otherwise plan what the merge reaches.
   A pull request never runs everything for one: its plan summary names the changed global inputs as left for the
   nightly. `nightly_only` jobs still skip.
@@ -91,12 +97,12 @@ summed durations fit `first_run.max_minutes`:
 
 1. Failed test files of the previous run. They always rerun, even over the limit.
 2. Test files the pull request adds or edits.
-3. Tests that directly cover a changed file: tests that import it (relative imports, `require`, dynamic `import()` and
+3. Tests that directly cover a changed file: tests that declare it in `reads`, tests that import it (relative imports, `require`, dynamic `import()` and
    `new URL(..., import.meta.url)`, read from the checkout) and tests named after it (`update-admission.test.ts` for
    `update-admission.ts`, in the closest folder; an `index` file has no namesake).
 4. Tests the nightly footprint map shows loading a changed file, when no more than `first_run.shared` tests do.
 
-A changed file that more tests than `first_run.shared` load or import runs only its namesakes. A changed file no test
+A changed file that more tests than `first_run.shared` load or import runs its namesakes and tests that explicitly declare it in `reads`. A changed file no test
 imports, is named after or loaded (documentation, type-only files, new files) runs nothing. Without a footprint map the
 first run still selects by imports and names; it never falls back to a job's full set. The plan summary ends with the
 limit, what the plan selected, and what it left for the nightly full run: the tests of shared files, the uncovered

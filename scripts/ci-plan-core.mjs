@@ -63,6 +63,7 @@ export function normalizeConfig(raw) {
     mainPush,
     fixScope,
     openspecDir: raw.openspec_changes_dir ?? "openspec/changes",
+    reads: raw.reads === undefined ? null : normalizeReads(raw.reads),
   };
   for (const [id, job] of Object.entries(jobs)) {
     normalized.jobs[id] = {
@@ -115,6 +116,17 @@ export function normalizeConfig(raw) {
   if (!Number.isInteger(shared) || shared < 0) throw new Error("first_run.shared must be a non-negative integer");
   normalized.firstRun = { maxJobs, maxMinutes, shared };
   return normalized;
+}
+
+// `reads` names what a test reads without importing it: folders it walks, files it opens by path and the page it
+// drives. Keys are test files or globs of test files; values are globs of repository paths.
+function normalizeReads(raw) {
+  if (raw === undefined) return [];
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("reads must map a test file or glob to a list of path globs");
+  return Object.entries(raw).map(([tests, paths]) => {
+    if (!Array.isArray(paths) || paths.some((p) => typeof p !== "string")) throw new Error(`reads.${tests} must be a list of strings`);
+    return { tests, paths };
+  });
 }
 
 /**
@@ -242,7 +254,14 @@ function coverIndex(allTests, ctx) {
   for (const [t, sources] of Object.entries(ctx.footprints?.tests ?? {})) for (const s of new Set(sources)) push(owners, s, t);
   const stems = new Map();
   for (const t of allTests) push(stems, testStem(t), t);
-  return { importers, owners, stems };
+  // The path globs each test names in `reads`; a changed file one of them matches is read by that test.
+  const readGlobs = new Map();
+  for (const t of allTests) {
+    const globs = (ctx.reads ?? []).filter((r) => matchesAny(t, [r.tests])).flatMap((r) => r.paths);
+    if (globs.length) readGlobs.set(t, globs);
+  }
+  const readers = (f) => [...readGlobs].filter(([, globs]) => matchesAny(f, globs)).map(([t]) => t);
+  return { importers, owners, stems, readers };
 }
 
 // Tests named after a source file, the ones whose folder is closest to it. A namesake in another top-level folder only
@@ -284,18 +303,20 @@ function firstRunSelection(job, tests, index, changed, limit) {
   const covered = [];
   let relevant = false;
   for (const f of changed) {
-    if (testSet.has(f)) { add(f, TIER.changed); relevant = true; continue; }
+    if (testSet.has(f)) { add(f, TIER.changed); relevant = true; }
     const allLoaded = index.owners.get(f) ?? [];
     const allImporters = index.importers.get(f) ?? [];
     const loaded = mine(allLoaded);
     const importers = mine(allImporters);
+    // A test that names the changed file in `reads` covers it directly, however many tests load it.
+    const readers = mine(index.readers(f));
     const inputs = (matchesAny(f, job.inputs) || matchesAny(f, job.tests)) && !matchesAny(f, job.ignore);
-    if (!loaded.length && !importers.length && !inputs) continue;
+    if (!loaded.length && !importers.length && !readers.length && !inputs) continue;
     relevant = true;
     // A deleted or ignored test file of this job runs nothing here.
-    if (matchesAny(f, job.tests)) continue;
+    if (matchesAny(f, job.tests)) { readers.forEach((t) => add(t, TIER.direct)); continue; }
     const isShared = allLoaded.length > limit || allImporters.length > limit;
-    const direct = new Set([...(allImporters.length <= limit ? importers : []), ...mine(namesakes(f, index))]);
+    const direct = new Set([...(allImporters.length <= limit ? importers : []), ...mine(namesakes(f, index)), ...readers]);
     direct.forEach((t) => add(t, TIER.direct));
     const few = !isShared && loaded.length > 0;
     if (few) loaded.forEach((t) => add(t, TIER.loaded));
@@ -421,7 +442,7 @@ export function planCi(rawConfig, ctx) {
   if (ctx.eventName === "push" && mode === "reached" && touchesGlobal(config, diff)) { mode = "full"; reason = "a global input changed"; }
   if (["reached", "fix"].includes(mode)) left.global = diff.filter((f) => matchesAny(f, config.globalInputs));
   const prJobs = Object.values(config.jobs).filter((j) => !j.nightlyOnly && (j.tests || j.covers));
-  const index = coverIndex(prJobs.flatMap((j) => jobTests({ ...j, tests: j.tests ?? j.covers }, ctx.repoFiles)), ctx);
+  const index = coverIndex(prJobs.flatMap((j) => jobTests({ ...j, tests: j.tests ?? j.covers }, ctx.repoFiles)), { ...ctx, reads: config.reads });
 
   // A whole job with `covers` runs in a first run only when a test it runs is changed or directly covers a changed file.
   const wholeReached = (job, files) => {

@@ -139,12 +139,27 @@ function testImports(config, repoFiles, cwd) {
   return imports;
 }
 
+export function validateReads(config, repoFiles, cwd) {
+  if (config.reads === null) return;
+  const jobs = Object.values(config.jobs).filter((j) => j.tests || j.covers);
+  const missing = [];
+  for (const file of repoFiles) {
+    const test = /(?:^|[/.])(?:test|spec)\.[cm]?[jt]sx?$/.test(file) || jobs.some((j) => matchesAny(file, j.tests ?? j.covers) && !matchesAny(file, j.ignore));
+    if (!test || config.reads.some((entry) => matchesAny(file, [entry.tests]))) continue;
+    const text = readFileSync(join(cwd, file), "utf8");
+    const code = text.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`/g, " ");
+    if (/\b(?:readdir|opendir|glob)(?:Sync)?\s*\(/.test(code)) missing.push(file);
+  }
+  if (missing.length) throw new Error(`reads has no entry for test files that list folders: ${missing.join(", ")}`);
+}
+
 export function gather({ env, config, cwd, gh = realGh }) {
   const repo = env.GITHUB_REPOSITORY;
   const eventName = env.GITHUB_EVENT_NAME;
   const event = env.GITHUB_EVENT_PATH ? JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8")) : {};
   const workflow = basename((env.GITHUB_WORKFLOW_REF ?? "").split("@")[0]);
   const repoFiles = lines(sh("git", ["ls-files"], { cwd }));
+  validateReads(config, repoFiles, cwd);
   const git = (...args) => lines(sh("git", args, { cwd }));
   git.status = (...args) => {
     try { sh("git", args, { cwd }); return 0; } catch (error) { if (Number.isInteger(error.status)) return error.status; throw error; }
