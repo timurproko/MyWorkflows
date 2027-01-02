@@ -405,13 +405,14 @@ function withinMinutes(candidates, seconds, cost) {
     const key = `${c.id}\n${c.file}`;
     if (!best.has(key) || best.get(key).tier > c.tier) best.set(key, c);
   }
-  const ordered = [...best.values()].sort((a, b) => a.tier - b.tier || cost(a.file) - cost(b.file) || a.file.localeCompare(b.file));
+  const price = (c) => c.seconds ?? cost(c.file);
+  const ordered = [...best.values()].sort((a, b) => a.tier - b.tier || price(a) - price(b) || a.file.localeCompare(b.file));
   for (const c of ordered) {
-    if (c.tier === TIER.failed || used + cost(c.file) <= seconds) {
-      used += cost(c.file);
+    if (c.tier === TIER.failed || used + price(c) <= seconds) {
+      used += price(c);
       if (!kept.has(c.id)) kept.set(c.id, []);
       kept.get(c.id).push(c.file);
-    } else over.push(c.file);
+    } else over.push(...(c.wholeFiles ?? [c.file]));
   }
   return { kept, over, used };
 }
@@ -532,13 +533,26 @@ export function planCi(rawConfig, ctx) {
 
   const cost = costOf(config.durations);
   const limit = config.firstRun.maxMinutes * 60;
+  if (config.reads !== null && ["reached", "fix"].includes(mode)) {
+    for (const [id, job] of Object.entries(config.jobs)) {
+      if (!job.covers || jobs[id].state !== "run") continue;
+      const files = jobTests({ ...job, tests: job.covers }, ctx.repoFiles);
+      const failed = mode === "fix" && previousOutcome(job, id, ctx.previous, []).failed;
+      candidates.push({ id, file: `whole:${id}`, tier: failed ? TIER.failed : TIER.direct,
+        seconds: files.reduce((sum, file) => sum + cost(file), 0), wholeFiles: files });
+    }
+  }
   const { kept, over, used } = withinMinutes(candidates.filter((c) => jobs[c.id]?.state === "run"), limit, cost);
   const selected = { ...full };
   for (const [id, files] of kept) {
+    if (!config.jobs[id].tests) continue;
     jobs[id].files = [...new Set(files)].sort();
     selected[id] = jobs[id].files;
   }
   for (const [id, job] of Object.entries(jobs)) {
+    if (job.state === "run" && !config.jobs[id].tests && config.jobs[id].covers && config.reads !== null && ["reached", "fix"].includes(mode) && !kept.has(id)) {
+      jobs[id] = { ...job, state: "skip", reason: `whole job is over the ${config.firstRun.maxMinutes}-minute first-run limit: left for the nightly` };
+    }
     if (job.state === "run" && config.jobs[id].tests && !selected[id]) {
       jobs[id] = { ...job, state: "skip", reason: `every selected test is over the ${config.firstRun.maxMinutes}-minute first-run limit: left for the nightly` };
     }

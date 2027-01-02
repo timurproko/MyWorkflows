@@ -632,6 +632,16 @@ describe("reads declarations", () => {
     expect(limited.nightly.overLimit).toContain(reader);
   });
 
+  it("counts a whole reader job against the minute limit", () => {
+    const test = "tools/pc-checks/pc-checks.test.mjs";
+    const whole = { ...config, jobs: { tools: { covers: [test] } }, durations: { [test]: 120 },
+      first_run: { max_minutes: 1 }, reads: { [test]: ["assets/**"] } };
+    const plan = planCi(whole, pull(["assets/page.html"]));
+    expect(plan.jobs.tools.state).toBe("skip");
+    expect(plan.nightly.overLimit).toContain(test);
+    expect(planCi({ ...whole, first_run: { max_minutes: 2 } }, pull(["assets/page.html"])).jobs.tools.state).toBe("run");
+  });
+
   it("reaches whole jobs and rejects malformed maps", () => {
     const whole = { ...withReads, jobs: { tools: { covers: ["tools/**/*.test.mjs"] } }, reads: { "tools/**/*.test.mjs": ["assets/**"] } };
     expect(planCi(whole, pull(["assets/page.html"])).jobs.tools.state).toBe("run");
