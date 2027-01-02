@@ -6,6 +6,9 @@
  *
  * A delivery written in that layout carries `## Proposal` through `## Automation` as those author's sections. The
  * delivery parsers read only that block, unescaped, so every Delivery rule applies to the text the author wrote.
+ *
+ * A delivery body handed over as the story's project text is published verbatim above the story instead: the body
+ * starts at `## Proposal`, and the story follows from its `## Why`. The parsers read the text above the story as written.
  */
 
 const STORY_HEADINGS = ["Why", "What changed", "Before and after", "Checked"];
@@ -41,16 +44,25 @@ function renderedHeadings(lines) {
 }
 
 /**
- * The line range of the Delivery sections in a story description, or null when the body is not one.
+ * The line range of the Delivery sections in a story description, or null when the body is not one. `escaped` says
+ * whether the story escaped them as its own sections or carries them as written above it.
  * Invariant: only an unambiguous story is unwrapped. Anything else, today's plain body included, is read as written,
- * so a Delivery heading outside the block or a block before the story fails the existing layout checks.
+ * so a Delivery heading outside the block, or text after Automation that is not a whole story, fails the existing
+ * layout checks.
  */
 export function storyDeliveryBlock(body) {
   if (typeof body !== "string" || Buffer.byteLength(body) > MAX_BODY_BYTES || body.replaceAll("\r\n", "").includes("\r")) return null;
   const lines = body.replaceAll("\r\n", "\n").split("\n");
-  if (lines.find(line => line.trim()) !== `## ${STORY_HEADINGS[0]}`) return null;
+  const firstLine = lines.find(line => line.trim());
   const headings = renderedHeadings(lines);
   const sections = headings.filter(heading => heading.level === 2);
+  if (firstLine === `## ${DELIVERY_HEADINGS[0]}`) {
+    const story = sections.findIndex(section => !DELIVERY_HEADINGS.includes(section.name));
+    if (story < 0 || STORY_HEADINGS.some((name, index) => sections[story + index]?.name !== name)
+      || sections.slice(story).some(section => DELIVERY_HEADINGS.includes(section.name))) return null;
+    return { lines, from: sections[0].index, to: sections[story].index, escaped: false };
+  }
+  if (firstLine !== `## ${STORY_HEADINGS[0]}`) return null;
   if (STORY_HEADINGS.some((name, index) => sections[index]?.name !== name)) return null;
   const first = headings.findIndex(heading => heading.level === 2 && heading.name === DELIVERY_HEADINGS[0]);
   if (first < 0 || headings[first].index < sections[STORY_HEADINGS.length - 1].index) return null;
@@ -59,17 +71,17 @@ export function storyDeliveryBlock(body) {
   const outside = headings.some((heading, index) => (index < first || index >= next)
     && heading.level === 2 && DELIVERY_HEADINGS.includes(heading.name));
   if (outside) return null;
-  return { lines, from: headings[first].index, to: next < headings.length ? headings[next].index : lines.length };
+  return { lines, from: headings[first].index, to: next < headings.length ? headings[next].index : lines.length, escaped: true };
 }
 
 /**
- * The Delivery sections of a pull request body as plain Markdown: a story description's block unescaped, or any
- * other body unchanged. The result of a story ends with one newline, like a written body file.
+ * The Delivery sections of a pull request body as plain Markdown: a story description's block, unescaped where the
+ * story escaped it, or any other body unchanged. The result of a story ends with one newline, like a written body file.
  */
 export function deliveryText(body) {
   const block = storyDeliveryBlock(body);
   if (!block) return body;
-  const text = block.lines.slice(block.from, block.to).map(line => /^## /.test(line) ? line : unescapeStoryText(line));
+  const text = block.lines.slice(block.from, block.to).map(line => !block.escaped || /^## /.test(line) ? line : unescapeStoryText(line));
   while (text.length && !text.at(-1).trim()) text.pop();
   return `${text.join("\n")}\n`;
 }
