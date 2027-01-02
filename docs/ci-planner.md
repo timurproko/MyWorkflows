@@ -478,6 +478,59 @@ uses about a minute too. Nightly triage passes over a green try the gate held ba
 footprint map, the trend judge and the last green night pass over it too. Its caller's concurrency group needs
 `queue: max`, so the triage of the night's run waits behind the tries' triages instead of being cancelled.
 
+### Start a dependent night on successful completion
+
+To adopt this in a1, update its existing Publish workflow rather than dispatching a separate publisher. Keep its npm
+trusted publisher workflow file and publishing concurrency. Add a `workflow_run` subscription to `Full regression`
+using `types: [completed]`, keep the existing schedule as a fallback, and set `after_success: true` alongside `after`.
+The workflow name in `workflow_run.workflows` is the upstream workflow's `name`; `after` is its file name. GitHub only
+fires `workflow_run` when the subscriber workflow file is on the default branch. The two workflows must use the same
+night cutoff (`02:00` in `Europe/Warsaw` for a1).
+
+```yaml
+on:
+  workflow_run:
+    workflows: [Full regression]
+    types: [completed]
+  schedule:
+    - cron: '41 4 * * *' # Example fallback; keep the caller's existing tries.
+      timezone: Europe/Warsaw
+jobs:
+  gate:
+    name: Nightly gate
+    permissions: { actions: read, contents: read }
+    uses: timurproko/MyWorkflows/.github/workflows/nightly-gate.yml@main
+    with:
+      at: "02:00"
+      timezone: Europe/Warsaw
+      after: full-regression.yml
+      after_success: true
+      tools_ref: main
+  publish:
+    needs: gate
+    if: ${{ needs.gate.outputs.run == 'true' && needs.gate.outputs.tested_sha != '' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.gate.outputs.tested_sha }}
+          persist-credentials: false
+      # Existing publishing steps and their job permissions go here.
+```
+
+Both triggers use the same gate job and claim for their night. A scheduled try that arrives while the regression is
+running skips; the completion can then claim even if there is no later try. The gate checks the exact parent run and
+attempt for a completion, or looks for a qualifying run that night for a schedule. It requires a successful scheduled
+run on this repository's default branch that did work, not a green run held back by its gate. The upstream workflow's
+success must mean its required regression lanes passed. A completion created after the cutoff cannot carry a regression
+from the prior night into the new one. Rerunning the gate does not reclaim an already claimed night in this mode.
+
+Check out `tested_sha` wherever the nightly jobs build or publish. Do not fall back to `github.sha` or the branch tip
+for these triggers: the default branch can move between regression and publication. If the workflow also supports
+manual runs, keep their checkout separate; the gate leaves `tested_sha` empty for non-nightly events. Keep queued
+publication runs from cancelling each other, and make any Publish triage caller accept both nightly event types. Without
+`after_success`, `after` still waits for completion with any result and `workflow_run` is not a nightly try.
+
 ## Nightly triage
 
 Call `nightly-triage.yml` from a `workflow_run` workflow after the scheduled run (and by dispatch with a run id). A

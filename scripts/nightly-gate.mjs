@@ -3,11 +3,10 @@
 // them. A night begins at `at` in `timezone`; the first try created in it claims it, and every other try of that night
 // ends green with nothing run. A try that GitHub creates after the night's window still claims the night while no try
 // has, so a night without a run in the window still gets one. With `after`, a try also waits until that workflow's run
-// of the same night has completed, so a publication starts after the regression it follows.
+// of the same night has completed. With `after_success`, either its completion event or a scheduled try can claim
+// the night, but only after a successful regression, and the gate returns the commit it tested.
 //
-//   GATE_AT (HH:MM), GATE_TIMEZONE (IANA name), GATE_AFTER (workflow file, optional), GH_TOKEN (Actions read),
-//   GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_EVENT_NAME, GITHUB_OUTPUT, GITHUB_STEP_SUMMARY
-//   node nightly-gate.mjs                  writes run (true | false), night and reason
+//   node nightly-gate.mjs                  writes run (true | false), night, reason and tested_sha
 //   node nightly-gate.mjs --passed-over <run id>
 //                                          writes passed_over (true | false) and reason for a completed run: true for a
 //                                          green try that left the night's work to another, which nightly triage skips
@@ -23,7 +22,7 @@ export const CLAIM_STEP = "Claim the night's run";
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** Validates the caller's inputs; throws on a configuration error. */
-export function gateOptions({ at, timeZone, after = "" }) {
+export function gateOptions({ at, timeZone, after = "", afterSuccess = false }) {
   const time = String(at ?? "").trim() || "02:00";
   const match = /^([01]\d|2[0-3]):([0-5]\d)$/u.exec(time);
   if (!match) throw new Error(`at must be a local time such as 02:00, not "${time}"`);
@@ -36,7 +35,8 @@ export function gateOptions({ at, timeZone, after = "" }) {
   }
   const workflow = String(after ?? "").trim();
   if (workflow && !/^[\w.-]+\.ya?ml$/u.test(workflow)) throw new Error(`after must be a workflow file name such as full-regression.yml, not "${workflow}"`);
-  return { at: time, hour: Number(match[1]), minute: Number(match[2]), timeZone: zone, after: workflow };
+  if (afterSuccess && !workflow) throw new Error("after_success requires after to name the upstream workflow file");
+  return { at: time, hour: Number(match[1]), minute: Number(match[2]), timeZone: zone, after: workflow, afterSuccess };
 }
 
 function wallClock(ms, timeZone) {
@@ -117,30 +117,92 @@ async function runJobs(github, runId, filter) {
 
 // A rerun keeps its run's creation time, so a run from an earlier night can be deciding now: later nights' runs are
 // left out of the listing as well as earlier ones. GitHub's range includes both ends.
-async function scheduledRunsOf(github, workflow, night) {
+async function* runsOf(github, workflow, night, event) {
   const range = `${night.start}..${iso(Date.parse(night.end) - 1000)}`;
-  const listing = await github.read(`actions/workflows/${workflow}/runs?event=schedule&created=${encodeURIComponent(range)}&per_page=100`);
-  if (!Array.isArray(listing?.workflow_runs)) throw new Error(`the scheduled runs of ${workflow} are not in GitHub's shape`);
-  return listing.workflow_runs;
+  const path = `actions/workflows/${workflow}/runs?event=${event}&created=${encodeURIComponent(range)}&per_page=100`;
+  for (let page = 1; page <= 10; page++) {
+    const listing = await github.read(`${path}&page=${page}`);
+    if (!Array.isArray(listing?.workflow_runs)) throw new Error(`the ${event} runs of ${workflow} are not in GitHub's shape`);
+    yield* listing.workflow_runs;
+    if (listing.workflow_runs.length < 100 || page * 100 >= listing.total_count) return;
+  }
+  throw new Error(`workflow ${workflow} has more than 1000 ${event} runs in the night of ${night.start}`);
+}
+
+async function decideAfterSuccess({
+  github, own, event, options, night, since, parentAction, parentRunId, parentAttempt, defaultBranch, repositoryId,
+}) {
+  const hold = (reason) => ({ run: false, night: night.start, reason });
+  if (!defaultBranch || !Number.isSafeInteger(repositoryId) || repositoryId < 1) {
+    throw new Error("after_success needs the repository id and default branch");
+  }
+  const eligible = async (parent) => {
+    if (parent?.path !== `.github/workflows/${options.after}` || parent.event !== "schedule"
+      || parent.status !== "completed" || parent.conclusion !== "success" || parent.head_branch !== defaultBranch
+      || parent.head_repository?.id !== repositoryId || !/^[0-9a-f]{40}$/u.test(parent.head_sha)
+      || nightOf(parent.created_at, options).start !== night.start) return false;
+    // A rerun of failed jobs can reuse jobs from earlier attempts. A green gate alone isn't a regression.
+    const jobs = await runJobs(github, parent.id, "all");
+    return didNightWork(jobs) && jobs.some((job) => !isGateJob(job) && job.conclusion === "success");
+  };
+
+  let parent;
+  if (event === "workflow_run") {
+    if (parentAction !== "completed") return hold(`A workflow_run ${parentAction} event does not complete ${options.after}.`);
+    if (!Number.isSafeInteger(parentRunId) || parentRunId < 1 || !Number.isSafeInteger(parentAttempt) || parentAttempt < 1) {
+      throw new Error("after_success needs the completed workflow_run's id and attempt");
+    }
+    const completed = await github.read(`actions/runs/${parentRunId}`);
+    if (completed?.id === parentRunId && completed.run_attempt === parentAttempt && await eligible(completed)) parent = completed;
+  } else {
+    for await (const candidate of runsOf(github, options.after, night, "schedule")) {
+      if (await eligible(candidate)) {
+        parent = candidate;
+        break;
+      }
+    }
+  }
+  if (!parent) return hold(`No eligible successful run of ${options.after} was found for ${since}, so this try ends here.`);
+
+  for (const trigger of ["schedule", "workflow_run"]) {
+    for await (const contender of runsOf(github, own.workflow_id, night, trigger)) {
+      if ((await runJobs(github, contender.id, "all")).some(claims)) {
+        return hold(`Run ${contender.id} already does the work of ${since}, so this try ends here.`);
+      }
+    }
+  }
+  return {
+    run: true, night: night.start, testedSha: parent.head_sha,
+    reason: `Run ${parent.id} of ${options.after} passed and no run has claimed ${since}, so this try runs it.`,
+  };
 }
 
 /**
- * Decides whether this run does the night's work. `github.read(path)` reads the repository's REST API. Only a scheduled
- * run is a try; any other event runs. Returns { run, night, reason }.
+ * Decides whether this run does the night's work. `github.read(path)` reads the repository's REST API.
+ * Returns { run, night, reason, testedSha? }; only a successful dependent claim has a testedSha.
  */
-export async function decide({ github, runId, attempt, event, options }) {
-  if (event !== "schedule") return { run: true, night: "", reason: `A ${event} run is not a nightly try, so it runs.` };
+export async function decide({
+  github, runId, attempt, event, options, parentAction, parentRunId, parentAttempt, defaultBranch, repositoryId,
+}) {
+  if (event !== "schedule" && !(options.afterSuccess && event === "workflow_run")) {
+    return { run: true, night: "", reason: `A ${event} run is not a nightly try, so it runs.` };
+  }
   const own = await github.read(`actions/runs/${runId}`);
   if (own?.id !== runId || typeof own.created_at !== "string") throw new Error(`GitHub's reading of run ${runId} is not in the expected shape`);
   const night = nightOf(own.created_at, options);
   const since = `the night that began ${night.start} (${options.at} ${options.timeZone})`;
+  if (options.afterSuccess) {
+    return decideAfterSuccess({
+      github, own, event, options, night, since, parentAction, parentRunId, parentAttempt, defaultBranch, repositoryId,
+    });
+  }
 
   // A rerun of the run that claimed the night runs again: runner recovery and a person's rerun both mean that.
   const ownJobs = await runJobs(github, own.id, "all");
   if (ownJobs.some((job) => Number(job.run_attempt) < attempt && claims(job))) {
     return { run: true, night: night.start, reason: `An earlier attempt of run ${own.id} claimed ${since}, so this attempt runs it again.` };
   }
-  for (const other of await scheduledRunsOf(github, own.workflow_id, night)) {
+  for await (const other of runsOf(github, own.workflow_id, night, "schedule")) {
     if (other.id === own.id) continue;
     if (didNightWork(await runJobs(github, other.id, "all"))) {
       return { run: false, night: night.start, reason: `Run ${other.id} already does the work of ${since}, so this try ends here.` };
@@ -148,7 +210,7 @@ export async function decide({ github, runId, attempt, event, options }) {
   }
   if (options.after) {
     let running = null;
-    for (const previous of await scheduledRunsOf(github, options.after, night)) {
+    for await (const previous of runsOf(github, options.after, night, "schedule")) {
       if (!didNightWork(await runJobs(github, previous.id, "all"))) continue;
       if (previous.status === "completed") {
         return { run: true, night: night.start, reason: `No run has claimed ${since} and run ${previous.id} of ${options.after} has completed, so this try runs it.` };
@@ -190,12 +252,16 @@ async function main(argv, env) {
     if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `passed_over=${result.passedOver}\nreason=${line(result.reason)}\n`);
     return;
   }
-  const options = gateOptions({ at: env.GATE_AT, timeZone: env.GATE_TIMEZONE, after: env.GATE_AFTER });
+  const options = gateOptions({
+    at: env.GATE_AT, timeZone: env.GATE_TIMEZONE, after: env.GATE_AFTER, afterSuccess: env.GATE_AFTER_SUCCESS === "true",
+  });
   const result = await decide({
     github, runId: Number(env.GITHUB_RUN_ID), attempt: Number(env.GITHUB_RUN_ATTEMPT || 1), event: env.GITHUB_EVENT_NAME, options,
+    parentAction: env.GATE_PARENT_ACTION, parentRunId: Number(env.GATE_PARENT_RUN_ID), parentAttempt: Number(env.GATE_PARENT_ATTEMPT),
+    defaultBranch: env.GATE_DEFAULT_BRANCH, repositoryId: Number(env.GITHUB_REPOSITORY_ID),
   });
   console.log(`::notice title=Nightly gate::${line(result.reason)}`);
-  if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `run=${result.run}\nnight=${result.night}\nreason=${line(result.reason)}\n`);
+  if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `run=${result.run}\nnight=${result.night}\nreason=${line(result.reason)}\ntested_sha=${result.testedSha ?? ""}\n`);
   if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `Nightly gate: ${line(result.reason)}\n`);
 }
 
