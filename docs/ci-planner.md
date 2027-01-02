@@ -533,7 +533,7 @@ publication runs from cancelling each other, and make any Publish triage caller 
 
 ## Nightly triage
 
-Call `nightly-triage.yml` from a `workflow_run` workflow after the scheduled run (and by dispatch with a run id). A
+Call `nightly-triage.yml` from a `workflow_run` workflow after a nightly run (and by dispatch with a run id). A
 failure opens a draft pull request on `fix/nightly-<workflow id>-<UTC date>` labelled `nightly-failure`, with failing test names, 40 log
 lines per failed job, the merges since the last green night and a bisect of up to five failing test files within
 40 minutes. The bisect needs `bisect_command`, which must install what it needs and fail at the nightly head and pass at
@@ -542,6 +542,9 @@ branch starts from the newest commit of the failing run's branch, fetched just b
 commit: GitHub refuses the delivery App's push of a new branch whose workflow files differ from the default branch's,
 and the App has no `workflows` permission. Later failures and green runs become comments on the open repair for that
 workflow ([Several workflows, one caller](#several-workflows-one-caller)). It never merges.
+For a completion-triggered failure, triage uses the tested commit from the gate's successful claim and checks both
+nightly triggers for the last green run. If it cannot verify the failed run's tested commit, it reports the failure
+without a comparison. Scheduled failures still use the scheduled history and workflow heads.
 Before any of that, a run whose only failures are jobs GitHub never gave a hosted runner is rerun instead, at most twice
 by default; see [Runner recovery](#runner-recovery). A green try that the [nightly gate](#nightly-gate) held back is
 passed over before either: the recovery job reports it and the triage job is skipped. The trend folder and the last green

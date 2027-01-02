@@ -80,7 +80,7 @@ export function nightOf(createdAt, options) {
 
 const steps = (job) => (Array.isArray(job?.steps) ? job.steps : []);
 const isGateJob = (job) => typeof job?.name === "string" && (job.name === GATE_JOB || job.name.endsWith(` / ${GATE_JOB}`));
-const claims = (job) => isGateJob(job) && steps(job).some((s) => s.name === CLAIM_STEP && s.conclusion === "success");
+export const claims = (job) => isGateJob(job) && steps(job).some((s) => s.name === CLAIM_STEP && s.conclusion === "success");
 
 /**
  * Whether a run's jobs did a night's work: its gate claimed the night in some attempt, or it has jobs and no gate at

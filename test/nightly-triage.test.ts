@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { bisectFiles, failingTestNames, failureSummary, logTail, mergesBetween, planTriage, pushScaffold, scaffold, triage } from "../scripts/nightly-triage.mjs";
-import { held as heldJobs } from "./nightly-gate-readings";
+import { claimed as claimedJobs, held as heldJobs } from "./nightly-gate-readings";
 
 // A node:test spec log as GitHub prints it: timestamps and escape codes included.
 const specLog = [
@@ -241,10 +241,11 @@ function a1GitHub({ runs, jobs, pr = null, comments = [], pulls = pr ? [{ issue:
     if ((m = /^repos\/timurproko\/a1\/actions\/runs\/(\d+)\/jobs$/.exec(route)) && (jobs[Number(m[1])] ?? a1.jobs[m[1]])) return jobs[Number(m[1])] ?? a1.jobs[m[1]];
     if ((m = /^repos\/timurproko\/a1\/actions\/workflows\/(\d+)\/runs$/.exec(route))) {
       const created = q.get("created");
+      const event = q.get("event");
       return {
         workflow_runs: runs
           .filter((r) => r.workflow_id === Number(m![1]) && r.head_branch === q.get("branch") && [r.status, r.conclusion].includes(q.get("status")))
-          .filter((r) => !created || !created.startsWith("<") || r.created_at < created.slice(1))
+          .filter((r) => (!event || r.event === event) && (!created || !created.startsWith("<") || r.created_at < created.slice(1)))
           .sort((a, b) => b.created_at.localeCompare(a.created_at)),
       };
     }
@@ -327,6 +328,55 @@ describe("same-day nightly repairs", () => {
     const next = await repair(publication, [], tree, `${SHA}\trefs/heads/fix/${name}-2`);
     expect(next.pull.head).toBe(`fix/${name}-3`);
     expect(next.pull.body).toContain(`"change":"fix-${name}-3"`);
+  });
+});
+
+describe("completion-triggered nightly repairs", () => {
+  it.each(["workflow_run", "schedule"])("compares the gate-tested commits with a last green from %s", async (event) => {
+    const publication = (id: number, day: number, trigger: string, conclusion = "success") => ({
+      ...a1.publicationRuns[0], id, event: trigger, conclusion, html_url: url(id), head_sha: "a".repeat(40),
+      created_at: `2027-01-0${day}T03:48:00Z`,
+    });
+    const bad = publication(10, 4, "workflow_run", "failure");
+    const good = publication(20, 2, event);
+    const held = publication(30, 3, "workflow_run");
+    const manual = publication(40, 3, "workflow_dispatch");
+    const later = publication(50, 5, "workflow_run");
+    const old = publication(60, 1, "schedule");
+    const regressions = ["b", "c"].map((c, i) => ({
+      ...a1.fullRegressionRuns[0], id: 100 + i, conclusion: "success", head_sha: c.repeat(40),
+    }));
+    const jobs = Object.fromEntries([bad, good, held, manual, later, old].map((run) => [run.id, {
+      jobs: (run === old ? [] : run === held ? heldJobs(run.id) : claimedJobs(run.id)).map((j, i) => ({ ...j, id: run.id + i })),
+    }]));
+    const pr = { number: 1031, pull_request: {} };
+    const { client, writes } = a1GitHub({
+      runs: [bad, good, held, manual, later, old, ...regressions], jobs, pr,
+      comments: [{ body: `<!-- nightly-triage: workflow ${bad.workflow_id}, run 1 -->` }],
+    });
+    const gitCalls: string[][] = [];
+    const logs: number[] = [];
+    await triage({
+      repoName: "timurproko/a1", runId: String(bad.id), repo: ".", author: "unused",
+      clients: { repository: client, workflow: client, actions: client }, log: () => {},
+      readJobLog: async (id: number) => {
+        logs.push(id);
+        if (id !== bad.id && id !== good.id) throw new Error(`unexpected job log ${id}`);
+        const day = id === bad.id ? 4 : 2;
+        return `2027-01-0${day}T03:48:21.1234567Z Run ${id === bad.id ? 100 : 101} of full-regression.yml passed and no run has claimed the night that began 2027-01-0${day}T01:00:00Z (02:00 Europe/Warsaw), so this try runs it.\r\n`;
+      },
+      git: (...args: string[]) => {
+        gitCalls.push(args);
+        return args[0] === "log" ? "introducing-commit (#143)" : "";
+      },
+      failedTests: () => [], download: () => {},
+    });
+    const [failure, lastGreen] = regressions.map((r) => r.head_sha);
+    expect(gitCalls.find(([cmd]) => cmd === "fetch")).toContain(failure);
+    expect(gitCalls.find(([cmd]) => cmd === "log")?.at(-1)).toBe(`${lastGreen}..${failure}`);
+    expect(writes[0].body.body).toContain(`failed at ${failure.slice(0, 7)}`);
+    expect(writes[0].body.body).toContain(`Merges since the last green night (${lastGreen.slice(0, 7)})`);
+    expect(logs).toEqual([bad.id, good.id]);
   });
 });
 

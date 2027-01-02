@@ -19,7 +19,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { notRunFiles } from "./ci-failed-reporter.mjs";
-import { heldBack, passedOver } from "./nightly-gate.mjs";
+import { claims, heldBack, passedOver } from "./nightly-gate.mjs";
 import { isIgnoredJob, jobPatterns } from "./runner-recovery.mjs";
 
 export const NIGHTLY_LABEL = "nightly-failure";
@@ -173,9 +173,10 @@ function failedJobs(jobs, ignoreJobs = "") {
  */
 export function failureSummary({ workflow = "CI", conclusion = "failure", runUrl, sha, jobs = [], merges = [], bisect = [], lastGreenSha = null, trend = null }) {
   const green = conclusion === "success";
+  const commit = sha ? ` at ${sha.slice(0, 7)}` : "";
   const head = green
-    ? `Nightly ${code(workflow)} on the default branch passed at ${sha.slice(0, 7)}, but its trend judge reported a finding: ${runUrl}`
-    : `Nightly ${code(workflow)} on the default branch failed at ${sha.slice(0, 7)}: ${runUrl}`;
+    ? `Nightly ${code(workflow)} on the default branch passed${commit}, but its trend judge reported a finding: ${runUrl}`
+    : `Nightly ${code(workflow)} on the default branch failed${commit}: ${runUrl}`;
   const parts = [head, ""];
   for (const job of jobs) {
     if (job.started === false) {
@@ -189,7 +190,8 @@ export function failureSummary({ workflow = "CI", conclusion = "failure", runUrl
   if (merges.length) {
     parts.push(`### Merges since the last green night${lastGreenSha ? ` (${lastGreenSha.slice(0, 7)})` : ""}`, "", ...merges.map((m) => `- ${m}`), "");
   } else if (!lastGreenSha && !green) {
-    parts.push("### Merges since the last green night", "", "No earlier green night was found.", "");
+    parts.push("### Merges since the last green night", "", sha ? "No earlier green night was found."
+      : "The nightly gate's tested commit could not be verified, so no comparison was made.", "");
   }
   if (bisect.length) parts.push("### Bisect", "", ...bisect.map((b) => `- \`${b.file}\`: ${b.result}`), "");
   if (trend) parts.push("### Trend", "", trend, "");
@@ -229,7 +231,7 @@ export function scaffold({ change, date, workflow = "CI", conclusion = "failure"
     [`${dir}/.openspec.yaml`]: `schema: spec-driven\ncreated: ${date}\n# A fix that changes behaviour adds spec deltas and drops this line.\nskip_specs: true\n`,
     [`${dir}/proposal.md`]: [
       "## Why", "",
-      `Nightly ${code(workflow)} on the default branch at \`${sha.slice(0, 7)}\` (${runUrl}): ${cause({ conclusion, jobs, trend })}. This change starts from the recorded evidence instead of the failure email.`, "",
+      `Nightly ${code(workflow)} on the default branch${sha ? ` at \`${sha.slice(0, 7)}\`` : ""} (${runUrl}): ${cause({ conclusion, jobs, trend })}. This change starts from the recorded evidence instead of the failure email.`, "",
       "## What Changes", "", ...TRIAGE_IMPLEMENTATION_ITEMS.map((i) => `- ${i}`), "",
     ].join("\n"),
     [`${dir}/design.md`]: [
@@ -257,7 +259,7 @@ export function prBody({ change, date, workflow = "CI", conclusion = "failure", 
   ].join(" and ");
   return [
     "## Proposal", "",
-    `Fix the ${date} nightly failure of ${code(workflow)} on the default branch at [\`${sha.slice(0, 7)}\`](${runUrl}), where ${cause({ conclusion, jobs, trend })}; the detailed evidence is in the triage comment and change design.`, "",
+    `Fix the ${date} nightly failure of ${code(workflow)} on the default branch ${sha ? `at [\`${sha.slice(0, 7)}\`]` : "in this [run]"}(${runUrl}), where ${cause({ conclusion, jobs, trend })}; the detailed evidence is in the triage comment and change design.`, "",
     "## Implementation", "", ...TRIAGE_IMPLEMENTATION_ITEMS.map((item) => `- [ ] ${item}`), "",
     "## Acceptance", "",
     `- The ${date} nightly failure of ${code(workflow)} on the default branch is repaired: ${repaired}, without weakened assertions, budgets, timeouts or coverage.`, "",
@@ -430,6 +432,25 @@ function workedRuns(actionsApi, repoName, runs, count) {
   return worked;
 }
 
+async function nightlySource(run, jobs, readJobLog, readRun, log) {
+  const scheduledHead = run.event === "schedule" ? run.head_sha : null;
+  const gate = jobs.find(claims);
+  if (!gate) return scheduledHead;
+  try {
+    // GitHub doesn't expose the gate's tested_sha output on a run. The successful claim logs the exact upstream run.
+    for (const line of clean(await readJobLog(gate.id))) {
+      const parentId = /^Run (\d+) of [\w.-]+\.ya?ml passed and no run has claimed .+, so this try runs it\.$/u.exec(line)?.[1];
+      if (!parentId) continue;
+      const parent = readRun(parentId);
+      return parent?.id === Number(parentId) && /^[0-9a-f]{40}$/u.test(parent.head_sha) ? parent.head_sha : null;
+    }
+    return scheduledHead;
+  } catch (error) {
+    log(`run ${run.id}: could not read the nightly claim: ${error.message}`);
+    return null;
+  }
+}
+
 function issueComments(read, repoName, number) {
   const comments = [];
   for (let page = 1; page <= MAX_COMMENT_PAGES; page++) {
@@ -519,31 +540,49 @@ export async function triage({
     return plan;
   }
 
+  let sha = run.head_sha;
   let detailed = [];
   let merges = [];
   let lastGreenSha = null;
   const bisect = [];
   if (run.conclusion === "failure") {
-    const jobs = failedJobs(actionsApi(`repos/${repoName}/actions/runs/${run.id}/jobs?per_page=100`).jobs, ignoreJobs);
-    detailed = await Promise.all(jobs.map(async (j) => {
+    const readJobs = (id) => actionsApi(`repos/${repoName}/actions/runs/${id}/jobs?per_page=100`).jobs;
+    const jobs = readJobs(run.id);
+    detailed = await Promise.all(failedJobs(jobs, ignoreJobs).map(async (j) => {
       if (notStarted(j)) return { name: j.name, started: false, steps: [], tail: "", tests: [] };
       const text = await readJobLog(j.id);
       return { name: j.name, steps: j.steps.filter((s) => s.conclusion === "failure").map((s) => s.name), tail: logTail(text), tests: failingTestNames(text) };
     }));
-    const greens = actionsApi(`repos/${repoName}/actions/workflows/${run.workflow_id}/runs?event=schedule&branch=${run.head_branch}&status=success&per_page=100`).workflow_runs;
-    lastGreenSha = workedRuns(actionsApi, repoName, greens, 1)[0]?.head_sha ?? null;
+    const greens = (event, extra = "") => actionsApi(`repos/${repoName}/actions/workflows/${run.workflow_id}/runs?event=${event}&branch=${encodeURIComponent(run.head_branch)}&status=success&per_page=100${extra}`).workflow_runs;
+    if (run.event === "workflow_run") {
+      const readRun = (id) => actionsApi(`repos/${repoName}/actions/runs/${id}`);
+      sha = await nightlySource(run, jobs, readJobLog, readRun, log);
+      if (sha) {
+        const before = `&created=${encodeURIComponent(`<${run.created_at}`)}`;
+        const earlier = [...greens("schedule", before), ...greens("workflow_run", before)]
+          .sort((a, b) => b.created_at.localeCompare(a.created_at));
+        for (const green of earlier) {
+          const greenJobs = readJobs(green.id);
+          if (heldBack(greenJobs)) continue;
+          lastGreenSha = await nightlySource(green, greenJobs, readJobLog, readRun, log);
+          if (lastGreenSha) break;
+        }
+      }
+    } else {
+      lastGreenSha = workedRuns(actionsApi, repoName, greens("schedule"), 1)[0]?.head_sha ?? null;
+    }
     if (lastGreenSha) {
-      gitAuth("fetch", "--quiet", "origin", run.head_sha);
-      merges = mergesBetween({ repo, good: lastGreenSha, bad: run.head_sha, git });
+      gitAuth("fetch", "--quiet", "origin", sha);
+      merges = mergesBetween({ repo, good: lastGreenSha, bad: sha, git });
       const settings = fs.existsSync(path.join(repo, config)) ? JSON.parse(readFileSync(path.join(repo, config), "utf8")) : {};
       const files = failedTests(run.id);
       if (settings.bisect_command && files.length) {
-        git("checkout", "--quiet", "--detach", run.head_sha);
-        bisect.push(...bisectFiles({ repo, good: lastGreenSha, bad: run.head_sha, files, command: settings.bisect_command, setup: settings.bisect_setup_command }));
+        git("checkout", "--quiet", "--detach", sha);
+        bisect.push(...bisectFiles({ repo, good: lastGreenSha, bad: sha, files, command: settings.bisect_command, setup: settings.bisect_setup_command }));
       }
     }
   }
-  const facts = { workflow, conclusion: run.conclusion, runUrl: run.html_url, sha: run.head_sha, jobs: detailed, trend: finding };
+  const facts = { workflow, conclusion: run.conclusion, runUrl: run.html_url, sha, jobs: detailed, trend: finding };
   const summary = failureSummary({ ...facts, merges, bisect, lastGreenSha });
   const comment = (repeated) => failureComment({ summary, repeated, finding: run.conclusion === "success", record: recordLine(run) });
   if (plan === "comment-failure") {
