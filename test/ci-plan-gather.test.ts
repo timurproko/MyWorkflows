@@ -411,3 +411,21 @@ describe("gather", () => {
     });
   });
 });
+
+describe("reads coverage validation", () => {
+  it("requires walking tests to match a key, including nightly and whole jobs, but permits empty entries", async () => {
+    const { validateReads } = await import("../scripts/ci-plan.mjs");
+    const directory = mkdtempSync(join(tmpdir(), "ci-reads-"));
+    try {
+      mkdirSync(join(directory, "test"));
+      writeFileSync(join(directory, "test/a.test.js"), "await fs.readdir('x');\n");
+      writeFileSync(join(directory, "test/b.test.js"), "opendirSync('x'); glob('x');\n");
+      const files = ["test/a.test.js", "test/b.test.js"];
+      const jobs = { node: { covers: ["test/a.test.js"] }, nightly: { tests: ["test/b.test.js"], nightly_only: true } };
+      const make = (reads: unknown) => normalizeConfig({ ...raw, jobs, ...(reads === undefined ? {} : { reads }) });
+      expect(() => validateReads(make(undefined), files, directory)).not.toThrow();
+      expect(() => validateReads(make({}), files, directory)).toThrow("test/a.test.js, test/b.test.js");
+      expect(() => validateReads(make({ "test/*.test.js": [] }), files, directory)).not.toThrow();
+    } finally { rmSync(directory, { recursive: true, force: true }); }
+  });
+});

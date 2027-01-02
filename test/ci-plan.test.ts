@@ -603,3 +603,53 @@ describe("duration map file", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
+
+describe("reads declarations", () => {
+  const reader = `${CP}/test/design-tokens.test.ts`;
+  const source = `${CP}/src/server.ts`;
+  const withReads = { ...config, reads: { [`${CP}/test/design-*.test.ts`]: [`${CP}/src/**/*.ts`] }, first_run: { shared: 0 } };
+
+  it("selects matching readers outside their job inputs even for shared files", () => {
+    const plan = planCi(withReads, pull([source], { footprints: serverShared }));
+    expect(files(plan, "control-panel")).toContain(reader);
+    expect(plan.nightly.uncovered).not.toContain(source);
+    const outside = { ...withReads, reads: { [reader]: ["assets/**"] } };
+    expect(files(planCi(outside, pull(["assets/style.css"])), "control-panel")).toContain(reader);
+  });
+
+  it("selects a reader of a changed test file", () => {
+    const changed = `${CP}/test/server.test.ts`;
+    const plan = planCi({ ...config, reads: { [reader]: [changed] } }, pull([changed]));
+    expect(files(plan, "control-panel")).toContain(reader);
+    expect(files(plan, "control-panel")).toContain(changed);
+  });
+
+  it("includes readers in fix rounds and respects the minute limit", () => {
+    const previous = { failed: true, runId: 91, changedSince: [source], plan: null,
+      jobs: [{ name: "Control panel tests 1/1", conclusion: "success" }, { name: "Tool tests 1/1", conclusion: "failure" }], reports: [] };
+    expect(files(planCi(withReads, pull([source], { previous })), "control-panel")).toContain(reader);
+    const limited = planCi({ ...withReads, first_run: { shared: 0, max_minutes: 0.1 } }, pull([source]));
+    expect(limited.nightly.overLimit).toContain(reader);
+  });
+
+  it("counts a whole reader job against the minute limit", () => {
+    const test = "tools/pc-checks/pc-checks.test.mjs";
+    const whole = { ...config, jobs: { tools: { covers: [test] } }, durations: { [test]: 120 },
+      first_run: { max_minutes: 1 }, reads: { [test]: ["assets/**"] } };
+    const plan = planCi(whole, pull(["assets/page.html"]));
+    expect(plan.jobs.tools.state).toBe("skip");
+    expect(plan.nightly.overLimit).toContain(test);
+    expect(planCi({ ...whole, first_run: { max_minutes: 2 } }, pull(["assets/page.html"])).jobs.tools.state).toBe("run");
+    const measured = { ...whole, jobs: { tools: { covers: [test], duration_seconds: 30 } } };
+    expect(planCi(measured, pull(["assets/page.html"])).jobs.tools.state).toBe("run");
+    expect(planCi(whole, pull([test])).jobs.tools.state).toBe("run");
+    expect(() => planCi({ ...whole, jobs: { tools: { covers: [test], duration_seconds: 0 } } }, pull([]))).toThrow("duration_seconds");
+  });
+
+  it("reaches whole jobs and rejects malformed maps", () => {
+    const whole = { ...withReads, jobs: { tools: { covers: ["tools/**/*.test.mjs"] } }, reads: { "tools/**/*.test.mjs": ["assets/**"] } };
+    expect(planCi(whole, pull(["assets/page.html"])).jobs.tools.state).toBe("run");
+    expect(() => planCi({ ...config, reads: [] }, pull([]))).toThrow("reads must map");
+    expect(() => planCi({ ...config, reads: { "*.test.ts": "src/**" } }, pull([]))).toThrow("must be a list of strings");
+  });
+});
