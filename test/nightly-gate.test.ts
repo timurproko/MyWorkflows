@@ -32,7 +32,7 @@ type Run = { id: number; workflow_id: number; path?: string; event: string; stat
 
 /**
  * GitHub's REST API for one repository as the gate reads it: runs by id, a run's jobs (`filter=all` lists every attempt,
- * `latest` the newest of each job), and a workflow's scheduled runs, by id or file name, created within a range that
+ * `latest` the newest of each job), and a workflow's runs, by id or file name and event, created within a range that
  * includes both ends, newest first.
  */
 function github(runs: Run[], jobs: Record<number, Job[]>) {
@@ -51,15 +51,16 @@ function github(runs: Run[], jobs: Record<number, Job[]>) {
         : all;
       return { total_count: listed.length, jobs: listed };
     }
-    if ((m = /^actions\/workflows\/([^/]+)\/runs$/.exec(route)) && q.get("event") === "schedule") {
+    if ((m = /^actions\/workflows\/([^/]+)\/runs$/.exec(route)) && q.has("event")) {
       const [from, to] = q.get("created")!.split("..");
       const workflow = m[1];
-      return {
-        workflow_runs: runs
-          .filter((r) => (String(r.workflow_id) === workflow || r.path === `.github/workflows/${workflow}`) && r.event === "schedule")
-          .filter((r) => r.created_at >= from && r.created_at <= to)
-          .sort((a, b) => b.created_at.localeCompare(a.created_at)),
-      };
+      const matches = runs
+        .filter((r) => (String(r.workflow_id) === workflow || r.path === `.github/workflows/${workflow}`) && r.event === q.get("event"))
+        .filter((r) => r.created_at >= from && r.created_at <= to)
+        .sort((a, b) => b.created_at.localeCompare(a.created_at));
+      const count = Number(q.get("per_page"));
+      const start = (Number(q.get("page") ?? 1) - 1) * count;
+      return { total_count: matches.length, workflow_runs: matches.slice(start, start + count) };
     }
     throw new Error(`unexpected read ${path}`);
   };
@@ -160,6 +161,86 @@ describe("a publication that follows its regression", () => {
   });
 });
 
+describe("a publication that follows a successful regression by completion or schedule", () => {
+  const repositoryId = 123;
+  const defaultBranch = "develop";
+  const options = gateOptions({ at: "02:00", timeZone: "Europe/Warsaw", after: "full-regression.yml", afterSuccess: true });
+  // Jan 2 in Warsaw: Full regression ran 04:30–04:48; the only scheduled Publish try arrived at 04:41.
+  const regression: Run = {
+    ...a1.fullRegressionRuns[2], id: 53242378484, path: ".github/workflows/full-regression.yml",
+    head_branch: defaultBranch, head_repository: { id: repositoryId }, created_at: "2027-01-02T03:30:00Z",
+  };
+  const early: Run = {
+    ...a1.publicationRuns[0], id: 53243496086, head_sha: "a".repeat(40), created_at: "2027-01-02T03:41:00Z",
+  };
+  const completion: Run = { ...early, id: early.id + 1, event: "workflow_run", created_at: "2027-01-02T03:48:00Z" };
+  const fallback: Run = { ...early, id: early.id + 2, created_at: "2027-01-02T03:49:00Z" };
+  const pass = { run: true, night: "2027-01-02T01:00:00Z", testedSha: regression.head_sha };
+
+  function tryRun(own: Run, parent: Run, jobs: Record<number, Job[]> = {}, others: Run[] = [], parentAction = "completed") {
+    const { github: reader } = github([running(own), parent, ...others], {
+      [own.id]: deciding(own.id), [parent.id]: claimed(parent.id), ...jobs,
+    });
+    return decide({
+      github: reader, runId: own.id, attempt: 1, event: own.event, options, repositoryId, defaultBranch,
+      parentAction, parentRunId: regression.id, parentAttempt: 1,
+    });
+  }
+
+  it("replays Jan 2: the early try skips, then completion alone claims the regression's commit even after the branch moves", async () => {
+    expect(await tryRun(early, running(regression))).toMatchObject({ run: false });
+    expect(completion.head_sha).not.toBe(regression.head_sha);
+    expect(await tryRun(completion, regression, { [early.id]: held(early.id) }, [early])).toMatchObject(pass);
+    expect(await tryRun(completion, regression, { [completion.id]: claimed(completion.id) })).toMatchObject({ run: false });
+  });
+
+  it.each([
+    ["completion", completion, fallback], ["schedule", fallback, completion],
+  ] as const)("shares a single claim when %s gets the gate first", async (_, first, second) => {
+    expect(await tryRun(first, regression, { [second.id]: waiting(second.id) }, [second])).toMatchObject(pass);
+    const result = await tryRun(second, regression, { [first.id]: claimed(first.id) }, [first]);
+    expect(result).toMatchObject({ run: false, reason: expect.stringContaining(`Run ${first.id} already does the work`) });
+    expect(result).not.toHaveProperty("testedSha");
+  });
+
+  it.each([
+    ["failed", { ...regression, conclusion: "failure" }, claimed(regression.id)],
+    ["green but held back", regression, held(regression.id)],
+    ["green with no successful work job", regression, claimed(regression.id).slice(0, 1)],
+    ["from another repository", { ...regression, head_repository: { id: repositoryId + 1 } }, claimed(regression.id)],
+    ["off the default branch", { ...regression, head_branch: "feature" }, claimed(regression.id)],
+    ["not scheduled", { ...regression, event: "workflow_dispatch" }, claimed(regression.id)],
+  ] as const)("refuses a regression that is %s on both triggers", async (_, parent, jobs) => {
+    for (const own of [completion, fallback]) {
+      const result = await tryRun(own, parent, { [parent.id]: jobs });
+      expect(result).toMatchObject({ run: false });
+      expect(result).not.toHaveProperty("testedSha");
+    }
+  });
+
+  it.each([
+    ["a different workflow", { ...regression, path: ".github/workflows/other.yml" }],
+    ["a different attempt", { ...regression, run_attempt: 2 }],
+    ["a failed run", { ...regression, conclusion: "failure" }],
+  ] as const)("does not substitute another successful run for a completion from %s", async (_, parent) => {
+    const other = { ...regression, id: regression.id + 1 };
+    const jobs = { [other.id]: claimed(other.id) };
+    expect(await tryRun(completion, parent, jobs, [other])).toMatchObject({ run: false });
+    expect(await tryRun(fallback, parent, jobs, [other])).toMatchObject(pass);
+  });
+
+  it("refuses an in-progress event even if the regression has finished by the time the gate reads it", async () => {
+    expect(await tryRun(completion, regression, {}, [], "in_progress")).toMatchObject({ run: false });
+  });
+
+  it("does not give a late completion a claim on the next Warsaw night", async () => {
+    const late = { ...completion, created_at: "2027-01-03T01:00:00Z" };
+    const result = await tryRun(late, regression);
+    expect(result).toMatchObject({ run: false, night: "2027-01-03T01:00:00Z" });
+    expect(result).not.toHaveProperty("testedSha");
+  });
+});
+
 it("lets a run that is not scheduled through without reading GitHub", async () => {
   const { github: reader, reads } = github([], {});
   expect(await decide({ github: reader, runId: readings.gateRun.id, attempt: 1, event: readings.gateRun.event, options: warsaw }))
@@ -205,6 +286,19 @@ describe("the gate workflow", () => {
     expect(call.permissions).toEqual(gate.permissions);
   });
 
+  it("wires the documented dependent caller to the tested commit on both triggers", () => {
+    const docs = readFileSync("docs/ci-planner.md", "utf8").replace(/\r\n/g, "\n");
+    const section = docs.slice(docs.indexOf("\n### Start a dependent night on successful completion\n"));
+    const caller = parse(/```yaml\n([\s\S]*?)```/.exec(section)![1]);
+    expect(caller.on.workflow_run).toEqual({ workflows: ["Full regression"], types: ["completed"] });
+    expect(caller.on.schedule).toHaveLength(1);
+    expect(caller.jobs.gate.with).toMatchObject({ after: "full-regression.yml", after_success: true });
+    expect(workflow.on.workflow_call.inputs.after_success.default).toBe(false);
+    expect(workflow.on.workflow_call.outputs.tested_sha.value).toBe("${{ jobs.gate.outputs.tested_sha }}");
+    expect(gate.outputs.tested_sha).toBe("${{ steps.decide.outputs.tested_sha }}");
+    expect(caller.jobs.publish.steps[0].with.ref).toBe("${{ needs.gate.outputs.tested_sha }}");
+  });
+
   // Source: xrbuild CI run 53114606759 called the gate only on schedule events, as this guide once showed. On its pull
   // request the gate was skipped, Plan ran and succeeded, yet GitHub skipped every job that needed Plan, since a skipped
   // job anywhere before it fails a job's implicit success(), and CI required failed.
@@ -217,7 +311,7 @@ describe("the gate workflow", () => {
     expect(caller.jobs.plan.needs).toBe(id);
     expect(caller.jobs.plan.if).not.toMatch(/result == 'skipped'/);
     const unread = { read: () => { throw new Error("a run that is not a try reads nothing"); } };
-    for (const event of ["pull_request", "push", "workflow_dispatch"]) {
+    for (const event of ["pull_request", "push", "workflow_dispatch", "workflow_run"]) {
       expect((await decide({ github: unread, runId: 1, attempt: 1, event, options: warsaw })).run).toBe(true);
     }
   });

@@ -6,7 +6,9 @@ name: Nightly gate
 # `timezone`; the first try created in it claims the night, its "Claim the night's run" step succeeds and `run` is
 # true, so the caller's jobs run in that same scheduled run. Every other try of that night ends green within seconds with
 # `run` false. A try created after the night's window still claims a night no try has claimed. With `after`, a try also
-# waits until that workflow's run of the night has completed. Nightly triage passes over a try that was held back.
+# waits until that workflow's run of the night has completed. With `after_success`, a workflow_run completion and
+# a scheduled try can both claim the same night after the upstream workflow passes. Nightly triage passes over a
+# try that was held back.
 # See docs/ci-planner.md.
 on:
   workflow_call:
@@ -25,17 +27,24 @@ on:
           runs; empty runs without waiting
         type: string
         default: ""
+      after_success:
+        description: Require a successful scheduled run of after and let its workflow_run completion claim the night too
+        type: boolean
+        default: false
       tools_ref:
         description: Ref of timurproko/MyWorkflows whose script runs; keep equal to the ref in the caller's uses line
         type: string
         default: main
     outputs:
       run:
-        description: true when this run does the night's work, or is not a scheduled run; false for a held-back try
+        description: true when this run does the night's work or is not a nightly try; false for a held-back try
         value: ${{ jobs.gate.outputs.run }}
       reason:
         description: One sentence saying what was decided and why
         value: ${{ jobs.gate.outputs.reason }}
+      tested_sha:
+        description: Commit tested by the upstream run that authorized an after_success claim; otherwise empty
+        value: ${{ jobs.gate.outputs.tested_sha }}
 
 permissions: {}
 
@@ -58,6 +67,7 @@ jobs:
     outputs:
       run: ${{ steps.decide.outputs.run }}
       reason: ${{ steps.decide.outputs.reason }}
+      tested_sha: ${{ steps.decide.outputs.tested_sha }}
     steps:
       - name: Check out the gate tooling
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -78,6 +88,11 @@ jobs:
           GATE_AT: ${{ inputs.at }}
           GATE_TIMEZONE: ${{ inputs.timezone }}
           GATE_AFTER: ${{ inputs.after }}
+          GATE_AFTER_SUCCESS: ${{ inputs.after_success }}
+          GATE_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GATE_PARENT_ACTION: ${{ github.event.action }}
+          GATE_PARENT_RUN_ID: ${{ github.event.workflow_run.id }}
+          GATE_PARENT_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
         shell: bash
         run: node tools/scripts/nightly-gate.mjs
       # Its success in the run's job list is the claim later tries read, so it stays a step of this job.
