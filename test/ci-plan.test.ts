@@ -640,6 +640,9 @@ describe("reads declarations", () => {
     expect(plan.jobs.tools.state).toBe("skip");
     expect(plan.nightly.overLimit).toContain(test);
     expect(planCi({ ...whole, first_run: { max_minutes: 2 } }, pull(["assets/page.html"])).jobs.tools.state).toBe("run");
+    const measured = { ...whole, jobs: { tools: { covers: [test], duration_seconds: 30 } } };
+    expect(planCi(measured, pull(["assets/page.html"])).jobs.tools.state).toBe("run");
+    expect(() => planCi({ ...whole, jobs: { tools: { covers: [test], duration_seconds: 0 } } }, pull([]))).toThrow("duration_seconds");
   });
 
   it("reaches whole jobs and rejects malformed maps", () => {

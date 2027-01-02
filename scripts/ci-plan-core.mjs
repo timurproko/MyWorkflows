@@ -81,7 +81,11 @@ export function normalizeConfig(raw) {
       nightlyOnly: job.nightly_only === true,
       retryStep: job.retry_step,
       retryWhole: job.retry_whole === true,
+      durationSeconds: job.duration_seconds,
     };
+    if (job.duration_seconds !== undefined && (typeof job.duration_seconds !== "number" || !Number.isFinite(job.duration_seconds) || job.duration_seconds <= 0 || !normalized.jobs[id].covers)) {
+      throw new Error(`jobs.${id}.duration_seconds must be a positive number on a whole job with covers`);
+    }
     if (job.retry_step !== undefined && (typeof job.retry_step !== "string" || !job.retry_step.trim() || !normalized.jobs[id].tests?.length || normalized.jobs[id].nightlyOnly)) {
       throw new Error(`jobs.${id}.retry_step must name the ci-record step of a PR test matrix job`);
     }
@@ -539,7 +543,7 @@ export function planCi(rawConfig, ctx) {
       const files = jobTests({ ...job, tests: job.covers }, ctx.repoFiles);
       const failed = mode === "fix" && previousOutcome(job, id, ctx.previous, []).failed;
       candidates.push({ id, file: `whole:${id}`, tier: failed ? TIER.failed : TIER.direct,
-        seconds: files.reduce((sum, file) => sum + cost(file), 0), wholeFiles: files });
+        seconds: job.durationSeconds ?? files.reduce((sum, file) => sum + cost(file), 0), wholeFiles: files });
     }
   }
   const { kept, over, used } = withinMinutes(candidates.filter((c) => jobs[c.id]?.state === "run"), limit, cost);
