@@ -209,7 +209,8 @@ its first push; never publish Markdown first and add metadata in a repair push.
 Prepare the body in a file using the format below. Stage the complete change directory, including dotfiles
 (`git add -- openspec/changes/<change-id>`), then run `delivery check-body --body-file .artifacts/pr-body.md` from its
 task worktree. It supports untracked authoring, but refuses missing/ignored artifacts and partially staged plans.
-A draft is never required. With the default `planning.review: "recorded-approval"`, open no PR: the plan is approved in the agent host, then only the branch is pushed. Only where the repository selects `"draft-pr"`, or the maintainer asks for a draft on this work, commit the plan, push, and open a **draft** PR to the default
+A draft is never required. With the default `planning.review: "recorded-approval"`, open no PR: the plan is approved
+as the end of this section says, then only the branch is pushed. Only where the repository selects `"draft-pr"`, or the maintainer asks for a draft on this work, commit the plan, push, and open a **draft** PR to the default
 branch (`gh pr create --draft --body-file .artifacts/pr-body.md`).
 Both use this body:
 
@@ -264,12 +265,24 @@ Body rules, enforced by the bot:
   change, and Delivery refuses it while the branch carries one. A republished story then keeps passing, so the
   description needs no edit by hand. Run `delivery check-body --pr <number> --final` once it is published.
 
-Then hand off and **stop**. Implement only after the maintainer approves the plan and asks for the
+On the draft route, hand off and **stop**. Implement only after the maintainer approves the plan and asks for the
 implementation. One explicit instruction can do both for a plan already presented; ask only about a decision
-that is really missing. With accepted `planning.review: "recorded-approval"`, open no draft: present the checked
-plan in the agent host, whose recorded approval of that exact revision and the maintainer's answers is the gate
-before code. Once approved, push the branch without a PR so GitHub keeps the plan for another agent to continue.
-The builder starts from those approved files and answers.
+that is really missing.
+
+With accepted `planning.review: "recorded-approval"`, open no draft. A plan holds a **real choice** when it decides
+something the request leaves open: a new look, a new feature or a choice between options. Work the maintainer
+asked for, and repairs or follow-ups of it, hold none.
+
+- **No real choice:** the maintainer's request (or the agent host's task for it) is the recorded approval. Write
+  and check the plan as above where the repository uses OpenSpec, record in its `proposal.md` that the request
+  approved it, push the branch and build: the builder goes on without stopping.
+- **A real choice:** present the checked plan in the agent host and stop. The maintainer's recorded approval of
+  that revision, with their answers, is the gate before code. Once approved, push the branch.
+
+Either way the branch is pushed without a PR so GitHub keeps the plan for another agent to continue, and the
+builder starts from those plan files and the request or answers that approved them. A scope change that stays
+inside the request updates the plan and goes on; one that adds a real choice stops and asks. Reviews, checks and
+merge rules stay the same either way.
 
 ## 3. Implement, one outcome at a time
 
@@ -278,8 +291,10 @@ then tick that outcome in the PR body (`[ ]` to `[x]`, nothing else) before star
 
 - A tick means the code and tests are written. CI, broad test runs and manual validation never delay it; a later
   defect is fixed in a new commit. Never save ticks for handoff, and never tick unfinished work.
-- Adding, removing, reordering or rewording an outcome is a scope change: get approval and update the plan first.
-  Under recorded approval, the maintainer approves the changed revision in the agent host before work continues.
+- Adding, removing, reordering or rewording an outcome is a scope change: update the plan first. On the draft
+  route, get approval before work continues. Under recorded approval, a change that stays inside the request is
+  recorded in the plan and work goes on; one that adds a real choice stops until the maintainer approves the
+  changed revision in the agent host.
   Exception: in an accumulating batch, append each eligible small item as one new outcome without a plan; leave
   prior outcomes intact and tick each completed item, even if it is the last open item.
 - Build: make the change, run only the tests for what you touched, and push. No full local test suite;
@@ -303,8 +318,10 @@ For all other PRs, before ticking the **last** outcome:
 Under recorded approval, follow this order instead of steps 3 and 4. Each step finishes before the next; the
 branch already exists on GitHub, and no PR does until step 6.
 
-1. Compare the plan files and the body's Proposal and Implementation with the approved revision. Only `[ ]` to
-   `[x]` ticks may differ; any other difference waits for a new approval, and no PR is opened.
+1. Compare the plan files and the body's Proposal and Implementation with the approved revision: the plan the
+   request approved with each in-request scope change recorded in it, or the revision the maintainer approved in
+   the agent host. Only `[ ]` to `[x]` ticks may differ. Record a difference that stays inside the request in the
+   plan and compare again; one that adds a real choice waits for the maintainer's approval, and no PR is opened.
 2. Run `delivery check-body --body-file .artifacts/pr-body.md --final` and fix every refusal.
 3. Tick the last outcome in `.artifacts/pr-body.md`.
 4. `git pull`, then push the final implementation head. A pull that moves the head returns you to step 1.
@@ -340,7 +357,8 @@ batch also waits for its explicit seal and valid Acceptance. No review-approval 
    to hand off. Read `delivery base-health --repo owner/name` once before the final push and include that exact default-head
    snapshot (passing/failing/pending/missing/unknown and run links) in the report; do not poll. A green PR is not proof of green main.
    Include worktree path, branch, exact commit, change, PR, behavior, known gaps, targeted commands and results,
-   and one command the maintainer can run. Plan handoff, as a draft PR or a recorded approval, still stops for approval.
+   and one command the maintainer can run. A plan handed off as a draft PR still stops for approval; under recorded
+   approval only a plan with a real choice stops (section 2).
 3. **One combined fix round:** collect CI failures and review findings together, fix the blocking items in the
    same PR, run only the relevant tests and push once. Do not weaken tests or checks. Keep one concern per PR.
 4. **Readiness:** complete non-draft delivery with successful required checks on the current head is ready to merge, with or without review. A failed required check blocks merge; no label records readiness.

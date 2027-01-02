@@ -1,6 +1,8 @@
 # Opt-in recorded plan approval
 
 Status: approved by the maintainer before implementation; implemented in the pull request that adds this file.
+Amended since: for work without a real choice the maintainer's request is the recorded approval, so only a plan that
+holds a real choice stops for approval. The shared skill states the current rule.
 
 ## Problem and boundary
 

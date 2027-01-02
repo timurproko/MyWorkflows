@@ -82,11 +82,17 @@ the old check. No protection settings are changed.
   `matched` folder under an accepted template. Use the normal eight-hour receipt and check status before touching files;
   the resolver itself grants no standing marker and writes nothing. With no unique match or on an explicit normal-delivery
   instruction, do not infer a live scope. A marker alone never grants authorization.
-- **Plan review:** with `planning.review: "recorded-approval"`, a plan that would open as a draft PR is checked the
-  same way and approved, at its exact revision, in the agent host that records approval (such as Infinitary). The
-  first PR is the finished one, carrying plan, code, tests and story. The default is `"recorded-approval"`: a draft is never required. A repository, or the maintainer for one piece of work, opts into the draft-first
-  plan with `"draft-pr"`. Hosted checks do not see the approval; the host's record is the evidence. A small-change batch still needs a
-  draft, so a repository whose agents cannot open one selects `separate`.
+- **Plan review:** with `planning.review: "recorded-approval"`, a plan that would open as a draft PR is written and
+  checked the same way but opens no draft. For work without a real choice (what the maintainer asked for, and
+  repairs or follow-ups of it), the maintainer's request (or the agent host's task for it) is the recorded approval:
+  the builder records that in the plan and goes on without stopping. A plan that holds a real choice, such as a new
+  look, a new feature or a choice between options, is approved at its exact revision in the agent host that records
+  approval (such as Infinitary). A scope change that stays inside the request updates the plan and goes on; one that
+  adds a real choice stops and asks. The first PR is the finished one, carrying plan, code, tests and story. The
+  default is `"recorded-approval"`: a draft is never required. A repository, or the maintainer for one piece of work,
+  opts into the draft-first plan with `"draft-pr"`. Hosted checks do not see the approval; the request or the host's
+  record is the evidence. A small-change batch still needs a draft, so a repository whose agents cannot open one
+  selects `separate`.
 - **Small changes:** with `smallChanges: "batch"`, use one draft PR into the default branch on
   `chore/small-batch-<YYYYMMDD>-<n>` (UTC, positive sequence), titled `chore(delivery): batch small changes (<YYYYMMDD>-<n>)`.
   Use a single managed worktree/author at a time; each independent plan-free item gets one commit and one real checklist
