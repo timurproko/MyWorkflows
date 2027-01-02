@@ -66,10 +66,10 @@ starts scheduled runs hours late.
   files opened by a constructed path, folders walked and pages driven. A matching change selects each reader as a direct
   cover, even for a shared file, within `max_minutes`. Multiple matching keys combine. Once the map exists, every test
   in `tests` or `covers` that calls `readdir`, `opendir` or `glob` (including Sync variants) must match a key; use an
-  empty list for tests that list only scratch files. With a map, a whole job with `covers` counts the summed estimated
-  durations of its covered files against the budget. A whole job can instead set `duration_seconds` to its measured
-  total duration; keep the chosen measurements current. Without the map no such check or
-  selection occurs, and whole-job budgeting stays as before.
+  empty list for tests that list only scratch files. When reads alone reach a whole job with `covers`, its estimated
+  duration counts against the budget, using the sum of its covered files or its measured `duration_seconds`. Keep the
+  measurements current. Whole jobs that already run without reads retain their previous budgeting behavior. Without
+  the map no such check or selection occurs.
 - `global_inputs` changing makes a push to the default branch full when it would otherwise plan what the merge reaches.
   A pull request never runs everything for one: its plan summary names the changed global inputs as left for the
   nightly. `nightly_only` jobs still skip.

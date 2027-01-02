@@ -537,12 +537,18 @@ export function planCi(rawConfig, ctx) {
 
   const cost = costOf(config.durations);
   const limit = config.firstRun.maxMinutes * 60;
+  const budgetedWhole = new Set();
   if (config.reads !== null && ["reached", "fix"].includes(mode)) {
     for (const [id, job] of Object.entries(config.jobs)) {
       if (!job.covers || jobs[id].state !== "run") continue;
-      const files = jobTests({ ...job, tests: job.covers }, ctx.repoFiles);
-      const failed = mode === "fix" && previousOutcome(job, id, ctx.previous, []).failed;
-      candidates.push({ id, file: `whole:${id}`, tier: failed ? TIER.failed : TIER.direct,
+      const covering = { ...job, tests: job.covers };
+      const files = jobTests(covering, ctx.repoFiles);
+      const withoutReads = { ...index, readers: () => [] };
+      const previous = mode === "fix" ? previousOutcome(job, id, ctx.previous, []) : null;
+      const diffs = mode === "fix" && previous.unrun ? [diff, ctx.changed ?? []] : [diff];
+      if (previous?.failed || diffs.some((d) => firstRunSelection(covering, files, withoutReads, d, config.firstRun.shared).tiers.size)) continue;
+      budgetedWhole.add(id);
+      candidates.push({ id, file: `whole:${id}`, tier: TIER.direct,
         seconds: job.durationSeconds ?? files.reduce((sum, file) => sum + cost(file), 0), wholeFiles: files });
     }
   }
@@ -554,7 +560,7 @@ export function planCi(rawConfig, ctx) {
     selected[id] = jobs[id].files;
   }
   for (const [id, job] of Object.entries(jobs)) {
-    if (job.state === "run" && !config.jobs[id].tests && config.jobs[id].covers && config.reads !== null && ["reached", "fix"].includes(mode) && !kept.has(id)) {
+    if (job.state === "run" && budgetedWhole.has(id) && !kept.has(id)) {
       jobs[id] = { ...job, state: "skip", reason: `whole job is over the ${config.firstRun.maxMinutes}-minute first-run limit: left for the nightly` };
     }
     if (job.state === "run" && config.jobs[id].tests && !selected[id]) {
