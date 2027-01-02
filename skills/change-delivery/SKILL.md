@@ -252,10 +252,17 @@ Body rules, enforced by the bot:
   archive folder and its `acceptance.md`. A description republished from any saved copy therefore needs no repair.
   An older description may still carry `archive`, `acceptanceManifest` or `finalizedHead` in Automation; it keeps
   passing, each such line must still be valid, and none of them decides whether the change is finalized.
-- A description Infinitary publishes as a story is also accepted. Its `## Why`, `## What changed`,
-  `## Before and after` and `## Checked` sections come first, these sections follow as the story's own `##`
-  sections with each line escaped, and `### Risk` closes it. The bot reads only these sections, unescaped, under the
-  same rules. A story that repeats one of these headings anywhere else is read as written and refused.
+- A description Infinitary publishes as a story is also accepted, in either of its layouts. With the body handed
+  over as the story's project text (`projectText`), these sections come first as written and the story follows
+  from its `## Why`. With them handed over as the story's own sections, the story's `## Why`, `## What changed`,
+  `## Before and after` and `## Checked` come first, these sections follow with each line escaped, and
+  `### Risk` closes it. Either way the story's four headings keep that order, and the bot reads only these
+  sections, unescaped where the story escaped them, under the same rules. A story that repeats one of these
+  headings anywhere else, or text after Automation that is not a whole story, is read as written and refused.
+- To publish through such a story, hand over the checked `.artifacts/pr-body.md` whole and unchanged as its
+  project text every time the story is published. Never leave it out: a story without these sections links no
+  change, and Delivery refuses it while the branch carries one. A republished story then keeps passing, so the
+  description needs no edit by hand. Run `delivery check-body --pr <number> --final` once it is published.
 
 Then hand off and **stop**. Implement only after the maintainer approves the plan and asks for the
 implementation. One explicit instruction can do both for a plan already presented; ask only about a decision
